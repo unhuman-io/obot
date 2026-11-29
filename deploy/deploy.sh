@@ -23,6 +23,7 @@
 # Needs here: cmake, ninja, git, g++-aarch64-linux-gnu (the first build fetches libudev-zero). On the robot: ssh with a key and
 # passwordless sudo. Running it again is safe. Exit status is that of the checks.
 set -eu
+unset target config
 cpu=-1 isolate=0 reboot=0 args="" force=0 tools=1 jump="" verify_only=0 firmware="" cpu_test=0 gpu=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -38,9 +39,12 @@ while [ $# -gt 0 ]; do
         --cpu-test) cpu_test=1; shift ;;
         --gpu) gpu=1; shift ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
-        *) break ;;
+        # Options may also come after the robot and its configuration.
+        *) if [ -z "${target+x}" ]; then target="$1"; elif [ -z "${config+x}" ]; then config="$1"
+           else echo "unexpected argument $1" >&2; exit 2; fi; shift ;;
     esac
 done
+set -- ${target+"$target"} ${config+"$config"}
 target="${1:?usage: deploy.sh [options] user@host <robot.toml>}"
 config="${2:?robot configuration, e.g. config/obot1.toml}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"

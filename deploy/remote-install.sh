@@ -31,22 +31,33 @@ obot-rtd --check --config /etc/obot/robot.toml
 
 # obot-segd, the network on the GPU: built here, because it needs TensorRT as NVIDIA installs
 # it on this robot. A robot without TensorRT goes without (--gpu installs it).
-if [ "${OBOT_GPU:-0}" = 1 ] && [ ! -e /usr/include/aarch64-linux-gnu/NvInfer.h ]; then
+# libnvinfer7 links against libnvrtc but its package does not say so (the nvidia-jetpack
+# meta-package brings it in): a robot without the whole of JetPack needs cuda-nvrtc named.
+if [ "${OBOT_GPU:-0}" = 1 ] && { [ ! -e /usr/include/aarch64-linux-gnu/NvInfer.h ] ||
+        ! dpkg -s cuda-nvrtc-10-2 >/dev/null 2>&1; }; then
     echo "== TensorRT (NVIDIA's packages for this release; 3.8 GB)"
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libnvinfer-dev \
-        libnvonnxparsers-dev libnvparsers-dev libnvinfer-plugin-dev cuda-cudart-dev-10-2 >/dev/null
+        libnvonnxparsers-dev libnvparsers-dev libnvinfer-plugin-dev cuda-cudart-dev-10-2 \
+        cuda-nvrtc-10-2 >/dev/null
 fi
+# A failure here is reported at the end: obot-rtd is stopped at this point and must still
+# be started again.
+gpu_failed=0
 if [ -e /usr/include/aarch64-linux-gnu/NvInfer.h ] && [ -d "$here/gpu" ]; then
     echo "== obot-segd"
     sum="$(cat "$here"/gpu/* | sha256sum | cut -d' ' -f1)"
     if [ ! -x /usr/local/bin/obot-segd ] || [ "$(cat /usr/local/share/obot-segd.sum 2>/dev/null)" != "$sum" ]; then
-        sh "$here/gpu/build.sh" /usr/local/bin/obot-segd.new
-        mv /usr/local/bin/obot-segd.new /usr/local/bin/obot-segd
-        mkdir -p /usr/local/share && echo "$sum" > /usr/local/share/obot-segd.sum
+        if sh "$here/gpu/build.sh" /usr/local/bin/obot-segd.new; then
+            mv /usr/local/bin/obot-segd.new /usr/local/bin/obot-segd
+            mkdir -p /usr/local/share && echo "$sum" > /usr/local/share/obot-segd.sum
+        else
+            rm -f /usr/local/bin/obot-segd.new
+            gpu_failed=1
+        fi
     fi
-    if [ "${OBOT_GPU:-0}" = 1 ]; then
-        sh "$here/fetch-segmentation.sh" >/dev/null
+    if [ "$gpu_failed" = 0 ] && [ "${OBOT_GPU:-0}" = 1 ]; then
+        sh "$here/fetch-segmentation.sh" >/dev/null || gpu_failed=1
     fi
 fi
 
@@ -113,8 +124,13 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     systemctl restart obot-ui
 fi
 [ "$reboot_needed" = 1 ] && echo "REBOOT NEEDED for the CPU isolation to take effect"
+status=0
 if [ -e "$here/firmware/failed" ]; then
     echo "FIRMWARE: at least one motor board could not be loaded (see above)" >&2
-    exit 1
+    status=1
 fi
-exit 0
+if [ "$gpu_failed" = 1 ]; then
+    echo "OBOT-SEGD: could not be built or its network made ready (see above); the rest is installed" >&2
+    status=1
+fi
+exit $status
