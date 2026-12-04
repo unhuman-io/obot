@@ -261,7 +261,7 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
     }
 
     if (const auto* t = subtable(ctx, root, "top level", "base")) {
-        check_keys(ctx, *t, "[base]", {"left", "right", "wheel_radius", "track_width", "v_max", "omega_max"});
+        check_keys(ctx, *t, "[base]", {"left", "right", "wheel_radius", "track_width", "v_max", "omega_max", "accel_time"});
         c.base.present = true;
         get(ctx, *t, "[base]", "left", c.base.left);
         get(ctx, *t, "[base]", "right", c.base.right);
@@ -269,6 +269,7 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         get(ctx, *t, "[base]", "track_width", c.base.track_width);
         get(ctx, *t, "[base]", "v_max", c.base.v_max);
         get(ctx, *t, "[base]", "omega_max", c.base.omega_max);
+        get(ctx, *t, "[base]", "accel_time", c.base.accel_time);
         for (size_t i = 0; i < c.joints.size(); ++i) {
             if (c.joints[i].name == c.base.left) c.base.left_index = static_cast<int>(i);
             if (c.joints[i].name == c.base.right) c.base.right_index = static_cast<int>(i);
@@ -283,6 +284,7 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         if (!(c.base.wheel_radius > 0) || !(c.base.track_width > 0) || !(c.base.v_max > 0) || !(c.base.omega_max > 0)) {
             ctx.fail("[base]", "wheel_radius, track_width, v_max and omega_max must be positive");
         }
+        if (!(c.base.accel_time >= 0)) ctx.fail("[base]", "accel_time must not be negative");
     }
     return c;
 }

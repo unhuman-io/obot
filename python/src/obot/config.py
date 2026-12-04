@@ -83,6 +83,7 @@ class SegmentationConfig:
 @dataclass
 class TeleopConfig:
     base_speed: float = 0.6  # fraction of the base's v_max / omega_max at full stick, before the boost trigger
+    base_turn_speed: float | None = None  # the same for omega_max alone, if turning is to differ (default: base_speed)
     arm_speed: float = 0.5  # fraction of each joint's qd_max at full stick
     deadband: float = 0.12
     max_lead: float = 0.25  # how far a jogged target may run ahead of the joint, rad
@@ -167,8 +168,8 @@ def load(path: str | None = None) -> ToolsConfig:
     if "urdf" in model:
         config.urdf = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(found)), model["urdf"]))
     teleop = doc.get("teleop", {})
-    for key in ("base_speed", "arm_speed", "deadband", "max_lead", "controller_timeout_s", "cartesian_speed",
-                "pitch_speed"):
+    for key in ("base_speed", "base_turn_speed", "arm_speed", "deadband", "max_lead", "controller_timeout_s",
+                "cartesian_speed", "pitch_speed"):
         if key in teleop:
             setattr(config.teleop, key, float(teleop[key]))
     return config

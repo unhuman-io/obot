@@ -52,6 +52,20 @@ def test_nothing_moves_without_the_deadman():
     assert out.command["base_v"] == pytest.approx(0.5)      # boost reaches the base limit
 
 
+def test_turning_can_have_its_own_speed_before_the_boost():
+    from obot.config import TeleopConfig
+
+    # A base that is let go fast: slow without the trigger, and turning as it was.
+    mapper = TeleopMapper(make_info(), TeleopConfig(base_speed=0.3, base_turn_speed=0.6),
+                          base_v_max=1.0, base_omega_max=1.5)
+    out = mapper.step(pad(axes=(-1, -1, 0, 0), lb=1), active_state(), 0.02)
+    assert out.command["base_v"] == pytest.approx(0.3)
+    assert out.command["base_omega"] == pytest.approx(0.9)
+    out = mapper.step(pad(axes=(-1, -1, 0, 0), lb=1, rt=1), active_state(), 0.02)
+    assert out.command["base_v"] == pytest.approx(1.0)
+    assert out.command["base_omega"] == pytest.approx(1.5)
+
+
 def test_small_stick_deflection_is_ignored():
     mapper = TeleopMapper(make_info())
     out = mapper.step(pad(axes=(0.1, -0.1, 0.1, 0.1), lb=1), active_state(), 0.02)

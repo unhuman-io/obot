@@ -500,6 +500,41 @@ TEST_CASE("base twist: wheel speeds, direction signs and odometry") {
     CHECK(mode_of(r) == kActive);
 }
 
+TEST_CASE("base accel_time: fast driving gets up to speed, and stops, as quickly as slow driving") {
+    // The wheels have 20 rad/s^2, 2 m/s^2 at the tyre: 0.8 m/s takes 0.4 s. With 0.1 s
+    // here, speeds up to 0.2 m/s are as they were and faster ones take about 0.1 s.
+    for (const bool quick : {false, true}) {
+        CAPTURE(quick);
+        const std::string toml = std::string(kRobot) + (quick ? "accel_time = 0.1\n" : "");
+        Rig r(toml.c_str());
+        r.enable();
+        r.command.base_mode = static_cast<uint32_t>(ipc::BaseMode::Twist);
+        r.command.base_v = 0.1f;   // slow: half way after 25 ms either way
+        r.run(25);
+        CHECK(r.state.base_v > 0.02f);
+        CHECK(r.state.base_v < 0.07f);
+        r.command.base_v = 0;
+        r.run(500);
+
+        r.command.base_v = 0.8f;
+        r.run(200);
+        if (quick) CHECK(r.state.base_v == doctest::Approx(0.8f).epsilon(0.05));
+        else CHECK(r.state.base_v < 0.5f);
+        r.run(800);
+        CHECK(r.state.base_v == doctest::Approx(0.8f).epsilon(0.03));
+
+        // Stopping: 0.4 s at 2 m/s^2. Quick, the first three quarters of the speed go in
+        // 0.14 s and the rest as before, 0.24 s in all.
+        r.command.base_v = 0;
+        r.run(300);
+        if (quick) CHECK(std::fabs(r.state.base_v) < 0.03f);
+        else CHECK(r.state.base_v > 0.1f);
+        r.run(400);
+        CHECK(std::fabs(r.state.base_v) < 0.02f);
+        CHECK(mode_of(r) == kActive);
+    }
+}
+
 TEST_CASE("velocity mode slows to a stop at a joint limit instead of running into it") {
     Rig r;
     r.enable();

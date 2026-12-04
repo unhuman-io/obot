@@ -183,6 +183,21 @@ Controller layout (Xbox or any controller the browser reports with the standard 
 
 | **X** | switch to Cartesian mode and back: right stick moves the tool forward / back and rolls the wrist, the D-pad raises / lowers and pitches it. Needs `[arm]` in the configuration; moves that would leave the joint limits or the reach are not made. |
 
+How fast full stick is without the trigger is set in the configuration, as a part of the
+base's limits (`v_max` and `omega_max` in `[base]`, which the daemon holds every command
+to):
+
+```toml
+[teleop]
+base_speed = 0.6            # of v_max, and of omega_max
+# base_turn_speed = 0.6     # of omega_max, where turning is to differ
+```
+
+The wheels' speed is changed no faster than their `qdd_max`, so a higher speed takes
+longer to reach and to stop from. `accel_time` in `[base]` (seconds) bounds that time: a
+wheel that is asked for, or has, a speed which would take longer gets as much more
+acceleration as it needs, and slower driving stays as it is.
+
 Without a controller the page takes the keyboard: hold Shift as the deadman, W A S D to
 drive, arrow keys for the arm, Space to disable.
 

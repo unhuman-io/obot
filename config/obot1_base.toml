@@ -67,10 +67,23 @@ wheel_radius = 0.125          # m, 250 mm tyre
 track_width = 0.3845          # m. Between the tyre centres it is 0.38756 (CAD); turning on the spot the
                               # base turns 0.8 % more than that gives, measured with the depth camera
                               # over six turns (three each way, the same both ways).
-v_max = 0.5
+v_max = 1.0                   # m/s. That is each wheel at its qd_max (8 rad/s): turning at this speed,
+                              # the outer wheel stays at that, and the base goes slower and turns less
+                              # than it was told.
 omega_max = 1.5
+accel_time = 0.27             # s. The wheels' qdd_max is 1.9 m/s^2 at the tyre, which this leaves as it
+                              # is up to 0.5 m/s. Faster than that, the base gets up to speed, and
+                              # stops, in about this time: 3.7 m/s^2 at 1.0 m/s. (0.16 was tried on
+                              # obot v1 and found too fast.) The wheel firmware has a limit of its
+                              # own, acceleration_limit in its parameters, which has to be above this.
 
 # --- Operator tools (read by the Python side, ignored by obot-rtd) ----------------------
+
+# Driving with a controller: full stick is 0.3 m/s and 0.9 rad/s, and with the right
+# trigger pulled it goes up to the limits above, 1.0 m/s and 1.5 rad/s.
+[teleop]
+base_speed = 0.3              # of v_max
+base_turn_speed = 0.6         # of omega_max
 
 [[camera]]
 name = "front"

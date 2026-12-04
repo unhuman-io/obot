@@ -185,9 +185,12 @@ class TeleopMapper:
             command["base_mode"] = BaseMode.TWIST
             if deadman:
                 c = self.config
+                # The trigger goes from the configured part of each limit up to the limit.
+                turn_speed = c.base_speed if c.base_turn_speed is None else c.base_turn_speed
                 scale = c.base_speed + (1.0 - c.base_speed) * pad.buttons[BTN_RT]
+                turn = turn_speed + (1.0 - turn_speed) * pad.buttons[BTN_RT]
                 command["base_v"] = -self._stick(pad.axes[AXIS_LY]) * scale * self.base_v_max
-                command["base_omega"] = -self._stick(pad.axes[AXIS_LX]) * scale * self.base_omega_max
+                command["base_omega"] = -self._stick(pad.axes[AXIS_LX]) * turn * self.base_omega_max
 
         # Rates for the four joints of the selected group, each in -1..1.
         rates = (

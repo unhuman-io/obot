@@ -27,6 +27,18 @@ template <typename J>
 float measured_velocity(const J& j) {
     return std::clamp(j.driver.status().qd, -j.cfg.qd_max, j.cfg.qd_max);
 }
+
+// How fast a joint's velocity setpoint may change: its qdd_max. A wheel of a base with
+// accel_time gets more while it is asked for, or has, a speed that at qdd_max would take
+// longer than that to reach or to stop from, so that driving fast answers as quickly as
+// driving slowly does, and stops as quickly.
+float velocity_accel(const RobotConfig& config, size_t index, float target, float current) {
+    const float qdd_max = config.joints[index].qdd_max;
+    const BaseConfig& base = config.base;
+    if (!base.present || !(base.accel_time > 0)) return qdd_max;
+    if (static_cast<int>(index) != base.left_index && static_cast<int>(index) != base.right_index) return qdd_max;
+    return std::max(qdd_max, std::max(std::fabs(target), std::fabs(current)) / base.accel_time);
+}
 }  // namespace
 
 Runtime::Runtime(const RobotConfig& config) : config_(config) {
@@ -160,7 +172,7 @@ void Runtime::command_joint(Joint& j, size_t index, bool fresh, float dt) {
             dc.tau = 0;
         } else if (previous == JointMode::Velocity) {
             dc.mode = JointMode::Velocity;
-            dc.qd = j.velocity_limiter.update(0, c.qdd_max, dt);
+            dc.qd = j.velocity_limiter.update(0, velocity_accel(config_, index, 0, j.velocity_limiter.value()), dt);
             dc.kd = c.kd;
             j.position_filter.reset(st.q, measured_velocity(j));
         } else if (previous == JointMode::Torque || previous == JointMode::Damped) {
@@ -206,7 +218,8 @@ void Runtime::command_joint(Joint& j, size_t index, bool fresh, float dt) {
                 target = std::max(target, -std::sqrt(2.0f * c.qdd_max * down));
             }
             dc.mode = JointMode::Velocity;
-            dc.qd = j.velocity_limiter.update(target, c.qdd_max, dt);
+            dc.qd = j.velocity_limiter.update(
+                target, velocity_accel(config_, index, target, j.velocity_limiter.value()), dt);
             dc.kd = c.kd;
             dc.tau = std::clamp(tau, -c.tau_max, c.tau_max);
             j.position_filter.reset(st.q, measured_velocity(j));

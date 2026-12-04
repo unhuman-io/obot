@@ -63,6 +63,7 @@ struct BaseConfig {
     float track_width = 0.3f;   // m, between wheel centres
     float v_max = 0.5f;         // m/s
     float omega_max = 1.5f;     // rad/s
+    float accel_time = 0;       // s; 0: the wheels' qdd_max alone limits their acceleration
 };
 
 struct RtConfig {
