@@ -261,7 +261,8 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
     }
 
     if (const auto* t = subtable(ctx, root, "top level", "base")) {
-        check_keys(ctx, *t, "[base]", {"left", "right", "wheel_radius", "track_width", "v_max", "omega_max", "accel_time"});
+        check_keys(ctx, *t, "[base]",
+                   {"left", "right", "wheel_radius", "track_width", "v_max", "omega_max", "accel_time"});
         c.base.present = true;
         get(ctx, *t, "[base]", "left", c.base.left);
         get(ctx, *t, "[base]", "right", c.base.right);

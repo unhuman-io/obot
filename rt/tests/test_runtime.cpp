@@ -509,7 +509,7 @@ TEST_CASE("base accel_time: fast driving gets up to speed, and stops, as quickly
         Rig r(toml.c_str());
         r.enable();
         r.command.base_mode = static_cast<uint32_t>(ipc::BaseMode::Twist);
-        r.command.base_v = 0.1f;   // slow: half way after 25 ms either way
+        r.command.base_v = 0.1f;  // slow: half way after 25 ms either way
         r.run(25);
         CHECK(r.state.base_v > 0.02f);
         CHECK(r.state.base_v < 0.07f);
@@ -518,8 +518,10 @@ TEST_CASE("base accel_time: fast driving gets up to speed, and stops, as quickly
 
         r.command.base_v = 0.8f;
         r.run(200);
-        if (quick) CHECK(r.state.base_v == doctest::Approx(0.8f).epsilon(0.05));
-        else CHECK(r.state.base_v < 0.5f);
+        if (quick)
+            CHECK(r.state.base_v == doctest::Approx(0.8f).epsilon(0.05));
+        else
+            CHECK(r.state.base_v < 0.5f);
         r.run(800);
         CHECK(r.state.base_v == doctest::Approx(0.8f).epsilon(0.03));
 
@@ -527,8 +529,10 @@ TEST_CASE("base accel_time: fast driving gets up to speed, and stops, as quickly
         // 0.14 s and the rest as before, 0.24 s in all.
         r.command.base_v = 0;
         r.run(300);
-        if (quick) CHECK(std::fabs(r.state.base_v) < 0.03f);
-        else CHECK(r.state.base_v > 0.1f);
+        if (quick)
+            CHECK(std::fabs(r.state.base_v) < 0.03f);
+        else
+            CHECK(r.state.base_v > 0.1f);
         r.run(400);
         CHECK(std::fabs(r.state.base_v) < 0.02f);
         CHECK(mode_of(r) == kActive);

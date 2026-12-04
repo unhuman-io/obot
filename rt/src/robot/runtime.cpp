@@ -218,8 +218,8 @@ void Runtime::command_joint(Joint& j, size_t index, bool fresh, float dt) {
                 target = std::max(target, -std::sqrt(2.0f * c.qdd_max * down));
             }
             dc.mode = JointMode::Velocity;
-            dc.qd = j.velocity_limiter.update(
-                target, velocity_accel(config_, index, target, j.velocity_limiter.value()), dt);
+            dc.qd = j.velocity_limiter.update(target,
+                                              velocity_accel(config_, index, target, j.velocity_limiter.value()), dt);
             dc.kd = c.kd;
             dc.tau = std::clamp(tau, -c.tau_max, c.tau_max);
             j.position_filter.reset(st.q, measured_velocity(j));
