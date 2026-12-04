@@ -39,7 +39,7 @@ OBOT_NAVD="$bin/obot-navd" "$work/venv/bin/obot" --config "$config" --shm-name "
     --port "$port" --replay-cameras room >"$work/ui.log" 2>&1 &
 ui=$!
 n=0
-until curl -fs -m 2 "http://127.0.0.1:$port/api/info" >/dev/null 2>&1; do
+until curl -fs -m 2 -o "$work/info.json" "http://127.0.0.1:$port/api/info" 2>/dev/null; do
     n=$((n + 1))
     if [ "$n" -gt 60 ] || ! kill -0 "$ui" 2>/dev/null; then
         echo "the page server did not start:" >&2
@@ -48,7 +48,24 @@ until curl -fs -m 2 "http://127.0.0.1:$port/api/info" >/dev/null 2>&1; do
     fi
     sleep 1
 done
-sleep 25   # the replayed cameras draw their pictures first, and that is not what is measured
+# The replayed cameras draw their pictures first, a minute of one processor on a Jetson Nano
+# and longer next to other work, and that is not what is measured: wait until each has one.
+cameras="$("$work/venv/bin/python" -c 'import json, sys, urllib.parse
+print(" ".join(urllib.parse.quote(name) for name in json.load(sys.stdin).get("cameras", [])))' \
+    < "$work/info.json")"
+for camera in $cameras; do
+    n=0
+    until curl -fs -m 5 -o /dev/null "http://127.0.0.1:$port/camera/$camera.jpg"; do
+        n=$((n + 1))
+        if [ "$n" -gt 120 ] || ! kill -0 "$ui" 2>/dev/null; then
+            echo "camera $camera has no picture after $n tries:" >&2
+            tail -20 "$work/ui.log" >&2
+            exit 2
+        fi
+        sleep 2
+    done
+done
+sleep 10   # (and until nobody is looking any more)
 
 status=0
 "$work/venv/bin/obot" cpu-test --url "http://127.0.0.1:$port" "$@" || status=$?
