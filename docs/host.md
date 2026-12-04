@@ -30,7 +30,8 @@ What runs on the robot's computer, without ROS.
 - **`os/`** builds the robot's operating system image.
 - **`config/`** holds one file per robot: `obot3.toml` (Orin, CAN) and `obot1.toml`
   (Jetson Nano, USB), plus `bench_wheel.toml`, a single wheel board on USB for checking
-  the daemon against real hardware.
+  the daemon against real hardware, and `tv.toml`, the test rig: a Jetson Nano with
+  cameras and no motor boards, run with simulated actuators.
 
 ## Try it without a robot
 
