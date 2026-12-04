@@ -200,6 +200,23 @@ while something is held is therefore treated as released; a wired controller or 
 wireless adapter, which report a loss at once, are the better choice. This is a
 convenience stop, not a safety function: the robot needs a hardware emergency stop.
 
+A Bluetooth controller is paired with the robot once, with `sudo bluetoothctl` there:
+`scan on`, and when the controller (in its pairing mode) shows up with its address,
+`scan off`, `pair ADDRESS`, `trust ADDRESS`, `connect ADDRESS`. It then connects by itself
+when it is switched on, and `obot ui --joystick` takes it within a second. Two things to
+know:
+
+- An Xbox controller keeps connecting and dropping on older kernels (the Jetson Nano's
+  4.9) until ERTM is off: `echo 1 | sudo tee /sys/module/bluetooth/parameters/disable_ertm`,
+  which lasts until the next boot.
+- The same controller numbers its buttons and axes differently over Bluetooth than on a
+  cable. The layout is made of what the kernel calls each control, which covers Xbox
+  controllers both ways; with any other controller, run `obot teleop --show` and press
+  each control before driving with it, the deadman first.
+  An Xbox controller's View button (clear faults) is the Back key of a keyboard to such a
+  kernel. It is read from the controller's event device, which the `input` group may read
+  (the operator page's service is in it).
+
 Whoever can reach the port can drive the robot. On a network you do not control use
 `obot ui --token SECRET` and open `http://<robot>:8080/?token=SECRET`.
 

@@ -1,10 +1,21 @@
 """A controller plugged into (or paired with) the robot, through the Linux joystick API.
 
 Reads /dev/input/jsN with nothing but the standard library and converts to the standard
-gamepad layout used by obot.teleop.mapper. The mapping below is the kernel's for Xbox
-controllers (xpad over USB or the wireless dongle, and Bluetooth through hid-generic /
-xpadneo); other controllers may number their axes differently, which `obot teleop --show`
-makes visible.
+gamepad layout used by obot.teleop.mapper.
+
+The joystick API numbers a controller's axes and buttons in the order of the kernel's
+names for them, leaving out those it does not have, so the same number is a different
+thing on different controllers. An Xbox controller on USB or the wireless dongle (xpad)
+has LB as button 4; the same controller paired over Bluetooth, on a kernel that takes it
+as a plain HID gamepad (hid-generic, as on the Jetson Nano), has LB as button 6 and Y as
+button 4. The kernel's names are therefore asked for when the controller is opened and
+the layout is made of those (`layout`). Controllers that name their controls some other
+way still come out wrong, which `obot teleop --show` makes visible: try that before
+driving with a controller for the first time.
+
+That kernel also takes the controller's View button for the Back key of a keyboard, and
+keys are not part of the joystick API: it is read from the controller's event device
+beside it (/dev/input/eventN, which needs the `input` group).
 """
 
 from __future__ import annotations
@@ -17,16 +28,59 @@ from . import mapper
 from .mapper import GamepadState
 
 _EVENT = struct.Struct("<IhBB")  # time ms, value, type, number
+_INPUT_EVENT = struct.Struct("llHHi")  # struct input_event: time (two longs), type, code, value
+_EV_KEY, _KEY_BACK = 1, 158
 _TYPE_BUTTON, _TYPE_AXIS, _TYPE_INIT = 0x01, 0x02, 0x80
 
-# js axis number -> what it is.
-_AXES = {0: "lx", 1: "ly", 2: "lt", 3: "rx", 4: "ry", 5: "rt", 6: "dpad_x", 7: "dpad_y"}
-# js button number -> standard button index.
-_BUTTONS = {
-    0: mapper.BTN_A, 1: mapper.BTN_B, 2: mapper.BTN_X, 3: mapper.BTN_Y,
-    4: mapper.BTN_LB, 5: mapper.BTN_RB, 6: mapper.BTN_BACK, 7: mapper.BTN_START,
-    9: mapper.BTN_LS, 10: mapper.BTN_RS,
+# The kernel's names (linux/input-event-codes.h) for the axes and buttons used here.
+ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_GAS, ABS_BRAKE, ABS_HAT0X, ABS_HAT0Y = 0, 1, 2, 3, 4, 5, 9, 10, 16, 17
+_BUTTON_CODES = {
+    0x130: mapper.BTN_A, 0x131: mapper.BTN_B, 0x133: mapper.BTN_X, 0x134: mapper.BTN_Y,
+    0x136: mapper.BTN_LB, 0x137: mapper.BTN_RB, 0x13A: mapper.BTN_BACK, 0x13B: mapper.BTN_START,
+    0x13D: mapper.BTN_LS, 0x13E: mapper.BTN_RS,
 }  # fmt: skip
+# Two ways of naming the sticks and triggers. Xbox controllers through xpad or xpadneo
+# have the right stick as RX / RY and the triggers as Z / RZ. A plain HID gamepad has the
+# right stick as Z / RZ and the triggers as GAS / BRAKE.
+_AXES_XPAD = {ABS_X: "lx", ABS_Y: "ly", ABS_Z: "lt", ABS_RX: "rx", ABS_RY: "ry", ABS_RZ: "rt"}
+_AXES_HID = {ABS_X: "lx", ABS_Y: "ly", ABS_Z: "rx", ABS_RZ: "ry", ABS_GAS: "rt", ABS_BRAKE: "lt"}
+_AXES_DPAD = {ABS_HAT0X: "dpad_x", ABS_HAT0Y: "dpad_y"}
+
+# What an Xbox controller through xpad has, in the joystick API's order: the layout taken
+# when the kernel cannot be asked.
+XPAD_AXES = [ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y]
+XPAD_BUTTONS = [0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x13C, 0x13D, 0x13E]
+
+_JSIOCGAXES, _JSIOCGBUTTONS = 0x80016A11, 0x80016A12   # how many axes, buttons
+_JSIOCGAXMAP, _JSIOCGBTNMAP = 0x80406A32, 0x84006A34   # the kernel's name of each: u8[64], u16[512]
+
+
+def layout(axis_codes: list[int], button_codes: list[int]) -> tuple[dict[str, int], dict[int, int]]:
+    """From the kernel's names of a controller's axes and buttons, in the joystick API's
+    order: which axis number is which control ("lx", "lt", "dpad_x", ...), and which
+    button number is which standard button."""
+    names = _AXES_XPAD if ABS_RX in axis_codes and ABS_RY in axis_codes else _AXES_HID
+    names = {**names, **_AXES_DPAD}
+    axes = {names[code]: number for number, code in enumerate(axis_codes) if code in names}
+    buttons = {number: _BUTTON_CODES[code] for number, code in enumerate(button_codes) if code in _BUTTON_CODES}
+    return axes, buttons
+
+
+def _codes(fd: int) -> tuple[list[int], list[int]]:
+    """The kernel's names of the axes and buttons of an open joystick device."""
+    try:
+        import fcntl
+
+        count, axis_map, button_map = bytearray(1), bytearray(64), bytearray(1024)
+        fcntl.ioctl(fd, _JSIOCGAXES, count)
+        axes = count[0]
+        fcntl.ioctl(fd, _JSIOCGBUTTONS, count)
+        buttons = count[0]
+        fcntl.ioctl(fd, _JSIOCGAXMAP, axis_map)
+        fcntl.ioctl(fd, _JSIOCGBTNMAP, button_map)
+    except (ImportError, OSError):   # not a joystick device (a test's pipe)
+        return XPAD_AXES, XPAD_BUTTONS
+    return list(axis_map[:axes]), list(struct.unpack_from(f"<{buttons}H", button_map))
 
 
 def find_joystick() -> str | None:
@@ -34,20 +88,61 @@ def find_joystick() -> str | None:
     return devices[0] if devices else None
 
 
+def find_keys(joystick: str) -> str | None:
+    """The event device of the controller that this joystick device belongs to."""
+    events = glob.glob(f"/sys/class/input/{os.path.basename(joystick)}/device/event*")
+    return f"/dev/input/{os.path.basename(events[0])}" if events else None
+
+
 class Joystick:
-    def __init__(self, path: str | None = None):
+    def __init__(self, path: str | None = None, keys: str | None = None):
+        """`keys` is the event device to read the View button from where it comes as a
+        key; default: the one of the same controller."""
         self.path = path or find_joystick()
         if not self.path:
             raise FileNotFoundError("no joystick found under /dev/input/js*")
         self._fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        self.axis_codes, self.button_codes = _codes(self._fd)
+        self._axes, self._buttons = layout(self.axis_codes, self.button_codes)
         self._raw_axes: dict[int, float] = {}
         self._raw_buttons: dict[int, bool] = {}
+        self._back_key = False
+        self._keys_fd = -1
+        keys = keys or find_keys(self.path)
+        if keys:
+            try:
+                self._keys_fd = os.open(keys, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:   # not allowed to read it: the controller works without
+                pass
         self.connected = True
 
     def close(self) -> None:
         if self._fd >= 0:
             os.close(self._fd)
             self._fd = -1
+        self._close_keys()
+
+    def _close_keys(self) -> None:
+        if self._keys_fd >= 0:
+            os.close(self._keys_fd)
+            self._keys_fd = -1
+        self._back_key = False
+
+    def _poll_keys(self) -> None:
+        while self._keys_fd >= 0:
+            try:
+                data = os.read(self._keys_fd, _INPUT_EVENT.size * 64)
+            except BlockingIOError:
+                return
+            except OSError:
+                data = b""
+            if not data:
+                self._close_keys()
+                return
+            for offset in range(0, len(data) - _INPUT_EVENT.size + 1, _INPUT_EVENT.size):
+                _, _, kind, code, value = _INPUT_EVENT.unpack_from(data, offset)
+                if kind == _EV_KEY and code == _KEY_BACK:
+                    self._back_key = value != 0
 
     def poll(self) -> GamepadState:
         """Apply every pending event and return the current state.
@@ -73,20 +168,24 @@ class Joystick:
                     self._raw_axes[number] = value / 32767.0
                 elif kind == _TYPE_BUTTON:
                     self._raw_buttons[number] = bool(value)
+        self._poll_keys()
         return self.state()
 
     def state(self) -> GamepadState:
         pad = GamepadState()
         if not self.connected:
             return pad
-        named = {name: self._raw_axes.get(number, 0.0) for number, name in _AXES.items()}
+        named = {name: self._raw_axes.get(self._axes.get(name), 0.0)
+                 for name in ("lx", "ly", "rx", "ry", "dpad_x", "dpad_y")}
         pad.axes = [named["lx"], named["ly"], named["rx"], named["ry"]]
-        for number, index in _BUTTONS.items():
+        for number, index in self._buttons.items():
             pad.buttons[index] = 1.0 if self._raw_buttons.get(number) else 0.0
+        if self._back_key:
+            pad.buttons[mapper.BTN_BACK] = 1.0
         # Triggers rest at -1 and reach +1 when pulled; a trigger that has not moved since
         # the controller was opened reports 0.
         for name, index in (("lt", mapper.BTN_LT), ("rt", mapper.BTN_RT)):
-            raw = self._raw_axes.get({"lt": 2, "rt": 5}[name])
+            raw = self._raw_axes.get(self._axes.get(name))
             pad.buttons[index] = 0.0 if raw is None else (raw + 1.0) / 2.0
         pad.buttons[mapper.BTN_LEFT] = 1.0 if named["dpad_x"] < -0.5 else 0.0
         pad.buttons[mapper.BTN_RIGHT] = 1.0 if named["dpad_x"] > 0.5 else 0.0
