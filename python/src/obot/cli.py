@@ -178,6 +178,37 @@ def cmd_map_test(args) -> int:
     return asyncio.run(maptest.run(args.url, args.turns, not args.no_drive, out, limits))
 
 
+def cmd_collect(args) -> int:
+    """Tell the page server to keep the cameras' pictures (ui/collect.py), or to stop."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    url = args.url.rstrip("/") + "/api/collect" + (f"?token={args.token}" if args.token else "")
+    body = None
+    if args.what != "status":
+        body = json.dumps({"on": args.what == "start", "name": args.name or ""}).encode()
+    try:
+        request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            said = json.load(response)
+    except urllib.error.HTTPError as e:
+        print(f"obot collect: the page server says: {e.code} {e.read().decode(errors='replace').strip()}",
+              file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as e:
+        print(f"obot collect: no answer from the page server at {args.url} ({e})", file=sys.stderr)
+        return 2
+    if said["folder"] is None:
+        print("not keeping pictures" + (f": {said['stopped']}" if said["stopped"] else ""))
+    else:
+        print(("keeping pictures in " if said["on"] else "kept in ") + said["folder"]
+              + f": {said['frames']} moments, {said['pictures']} pictures, {said['mb']:g} MB"
+              + (f" (it ended by itself: {said['stopped']})" if said["stopped"] else ""))
+    print(f"{said['free_mb']} MB free on that disk")
+    return 0 if said["on"] == (args.what == "start") or args.what == "status" else 1
+
+
 def cmd_cpu_test(args) -> int:
     import asyncio
 
@@ -254,6 +285,18 @@ def main(argv: list[str] | None = None) -> int:
     map_test.set_defaults(func=cmd_map_test)
 
     from .ui.cputest import LIMITS as CPU_LIMITS
+
+    collect = sub.add_parser(
+        "collect", help="keep the cameras' pictures while the robot is driven about, to train networks on",
+        description="Tells the running page server to write the cameras' pictures to a folder each time the "
+                    "base has moved or turned a little, with where it was (start), to end that (stop), or "
+                    "says how it stands (status). The folder is ~/.local/state/obot/datasets/<time>[-NAME] on "
+                    "the page server's computer. Moves nothing.")
+    collect.add_argument("what", choices=("start", "stop", "status"))
+    collect.add_argument("name", nargs="?", help="start: a word to add to the folder's name")
+    collect.add_argument("--url", default="http://127.0.0.1:8080", help="the page server (default: this machine's)")
+    collect.add_argument("--token", help="the page server's token, if it has one")
+    collect.set_defaults(func=cmd_collect)
 
     cpu_test = sub.add_parser(
         "cpu-test", help="on the robot: how much of a processor the page server, obot-navd and obot-rtd use",

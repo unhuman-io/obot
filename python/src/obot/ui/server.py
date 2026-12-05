@@ -96,6 +96,7 @@ class UiServer:
         self.world = None  # the 3D map of the surroundings, if there is a depth camera
         self.nav = None  # drives the base to a point on that map
         self.labels = None  # what a network on the GPU says the things on it are
+        self.collector = None  # keeps the cameras' pictures, for training networks on
         self._nav_sent = False
         self._nav_enable = 0.0
         self._map_frame: str | None = None
@@ -125,6 +126,8 @@ class UiServer:
         app.router.add_get("/api/world", self._world)
         app.router.add_get("/api/grid", self._grid)
         app.router.add_get("/api/labels", self._labels)
+        app.router.add_get("/api/collect", self._collect)
+        app.router.add_post("/api/collect", self._collect)
         app.router.add_get("/model/{path:.*}", self._mesh)
         app.router.add_static("/static", STATIC)
         app.on_startup.append(self._start)
@@ -170,6 +173,30 @@ class UiServer:
             "plot_signals": plots.signals(info.joint_names) if info else [],
             "plot_rates": [r for r in plots.RATES if info and r <= round(1 / info.period_s)],
         }
+
+    async def _collect(self, request: web.Request) -> web.Response:
+        """Keeping pictures for training (ui/collect.py). GET: how that stands. POST
+        {"on": true, "name": "...", "auto": true} begins a run (auto false: pictures only
+        when asked), {"on": false} ends it, {"keep": true} keeps the pictures of this moment."""
+        if self.collector is None:
+            raise web.HTTPNotFound(text="there are no cameras")
+        loop = asyncio.get_running_loop()
+        if request.method == "POST":
+            try:
+                body = await request.json()
+                if body.get("keep"):
+                    return web.json_response(await loop.run_in_executor(None, self.collector.keep_now))
+                on, name, auto = bool(body["on"]), str(body.get("name", "")), bool(body.get("auto", True))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise web.HTTPBadRequest(text='expected {"on": true or false, "name": "..."}') from None
+            if on:
+                self.collector.labels = self.labels
+                self.collector.about = {"robot": self.robot.info.name if self.robot else None}
+                said = await loop.run_in_executor(None, self.collector.start, name, auto)
+            else:
+                said = await loop.run_in_executor(None, self.collector.stop)
+            return web.json_response(said)
+        return web.json_response(await loop.run_in_executor(None, self.collector.describe))
 
     async def _labels(self, request: web.Request) -> web.Response:
         """What the segmentation network says: of the newest picture, and of the map's squares."""
@@ -332,6 +359,10 @@ class UiServer:
 
                 self.nav = Navigator(self.world)
                 self._start_labels()
+            if self.cameras:
+                from .collect import Collector
+
+                self.collector = Collector(self.config, self.cameras, self.world, self.labels)
         self._task = asyncio.create_task(self._loop())
 
     def _start_labels(self) -> None:
@@ -354,6 +385,8 @@ class UiServer:
         self._task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._task
+        if self.collector:
+            self.collector.stop()
         if self.labels:
             self.labels.stop()
         if self.world:

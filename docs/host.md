@@ -170,6 +170,7 @@ obot record run.mcap        # every state record; opens in Foxglove, PlotJuggler
 obot viz                    # live plots of every joint and the control loop in the Rerun viewer
 obot map-test               # on the robot: it turns and drives by itself, and its map is checked
 obot cpu-test               # on the robot: what the software costs in processor time
+obot collect start | stop   # on the robot: keep the cameras' pictures, to train networks on
 ```
 
 Controller layout (Xbox or any controller the browser reports with the standard mapping):
@@ -523,6 +524,27 @@ The parts:
   `/var/lib/obot/models` and makes it ready.
 - A robot without any of it goes without: the page server says so once in its log.
 - In tests, `tests/fake/obot-segd` stands in for it: no GPU there.
+
+### Pictures to train on: `obot collect`
+
+```
+obot collect start garage    # on the robot, with the page server running; then drive it about
+obot collect status
+obot collect stop
+```
+
+While it is on, the page server writes the newest picture of every camera to a folder each
+time the base has moved 15 cm or turned 10 degrees since it last did (and every 20 s while
+it stands; not while it turns faster than 1 rad/s, when pictures are blurred): colour as
+JPEG, depth as 16 bit PNG in millimetres. `frames.jsonl` there has a line for each such
+moment with where the base was, on the map and by the wheels alone, and for each picture
+the pose of its camera when it was taken; `run.json` says what the cameras are. What the
+segmentation network said at that moment is kept too, if one runs. A run is
+`~/.local/state/obot/datasets/<time>-garage`; a quarter of an hour of driving is about
+1 GB. It never writes with less than 2 GB left on the disk, and ends the run there.
+
+What is done with the pictures, on a computer with a GPU of its own, is in `ml/README.md`:
+a large network labels them, and the small one the robot runs is trained on that.
 
 ### What it costs in processor time: `obot cpu-test`
 
