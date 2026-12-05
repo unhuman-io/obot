@@ -4,7 +4,7 @@ import struct
 import pytest
 
 from obot.teleop import mapper as m
-from obot.teleop.joystick import XPAD_AXES, XPAD_BUTTONS, Joystick, layout
+from obot.teleop.joystick import XBOX_BLUETOOTH_BUTTONS, XPAD_AXES, XPAD_BUTTONS, Joystick, layout
 
 EVENT = struct.Struct("<IhBB")
 BUTTON, AXIS, INIT = 0x01, 0x02, 0x80
@@ -122,3 +122,74 @@ def test_the_view_button_that_comes_as_a_key(tmp_path):
 def test_missing_device():
     with pytest.raises(FileNotFoundError):
         Joystick("/dev/input/obot-no-such-js")
+
+
+# What the kernel names of an Xbox controller over Bluetooth taken as a plain HID gamepad.
+BLUETOOTH_AXES = [0, 1, 2, 5, 9, 10, 16, 17, 40]
+
+
+def bluetooth(device):
+    joystick, writer = device
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    return joystick, writer
+
+
+def press(joystick, writer, number):
+    send(writer, BUTTON, number, 1)
+    pad = joystick.poll()
+    send(writer, BUTTON, number, 0)
+    joystick.poll()
+    return pad
+
+
+def test_a_bluetooth_controller_that_sends_its_buttons_as_it_names_them(device):
+    joystick, writer = bluetooth(device)
+    assert joystick.order is None
+    assert press(joystick, writer, 4).pressed(m.BTN_Y)        # believed, until a button tells otherwise
+    assert press(joystick, writer, 6).pressed(m.BTN_LB)
+    assert joystick.order is None
+    assert press(joystick, writer, 11).pressed(m.BTN_START)   # Menu: a button only this way
+    assert joystick.order == "names"
+    assert press(joystick, writer, 7).pressed(m.BTN_RB)       # and RB stays RB from then on
+    assert joystick.order == "names"
+
+
+def test_a_bluetooth_controller_that_sends_its_buttons_one_after_another(device):
+    """As r1's did on 2026-12-05: LB came as the button named Y, the emergency stop, and
+    neither View nor Menu as anything that undoes it."""
+    joystick, writer = bluetooth(device)
+    assert press(joystick, writer, 4).pressed(m.BTN_Y)        # LB, taken for Y: the robot stops
+    pad = press(joystick, writer, 7)                          # Menu, while the robot is not enabled
+    assert joystick.order == "numbers"
+    assert pad.pressed(m.BTN_START) and not pad.pressed(m.BTN_RB)
+    assert press(joystick, writer, 6).pressed(m.BTN_BACK)     # View clears the stop
+    pad = press(joystick, writer, 4)
+    assert pad.pressed(m.BTN_LB) and not pad.pressed(m.BTN_Y)
+    assert press(joystick, writer, 3).pressed(m.BTN_Y)
+    assert press(joystick, writer, 1).pressed(m.BTN_B)        # B is B both ways
+
+
+def test_which_way_a_bluetooth_controller_sends_its_buttons_is_told_by_the_buttons(device):
+    joystick, writer = bluetooth(device)
+    for number in (2, 5, 8, 9):                               # X, RB and the sticks, in order
+        joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+        press(joystick, writer, number)
+        assert joystick.order == "numbers", number
+    # RB by name does not, while the robot is enabled; a later button can still tell.
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    joystick.robot_active = True
+    assert press(joystick, writer, 7).pressed(m.BTN_RB)
+    assert joystick.order is None
+    assert press(joystick, writer, 4).pressed(m.BTN_Y)        # so Y is still the emergency stop
+    press(joystick, writer, 13)
+    assert joystick.order == "names"
+    # What was taken one way is taken the other when a button says so.
+    press(joystick, writer, 2)
+    assert joystick.order == "numbers"
+
+
+def test_other_controllers_are_what_the_kernel_names_them(device):
+    joystick, writer = device
+    assert joystick.order == "names" and not joystick.two_orders
+    assert press(joystick, writer, 7).pressed(m.BTN_START)
+    assert joystick.order == "names"

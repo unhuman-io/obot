@@ -669,6 +669,8 @@ class UiServer:
 
             self._poll_joystick()
             state = self.robot.state()
+            if self.joystick is not None and state is not None:
+                self.joystick.robot_active = int(state["mode"]) == RobotMode.ACTIVE
             if state is not None and self._map_frame is None:
                 self._take_up_map(state)
             if tick % (TICK_HZ * 120) == 0:

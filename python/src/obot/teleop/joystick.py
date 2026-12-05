@@ -16,6 +16,16 @@ driving with a controller for the first time.
 That kernel also takes the controller's View button for the Back key of a keyboard, and
 keys are not part of the joystick API: it is read from the controller's event device
 beside it (/dev/input/eventN, which needs the `input` group).
+
+And the names are not always true. That Xbox controller over Bluetooth names fifteen
+buttons, and from one connection to the next sends either what it names (Y is button 4, LB
+6, Menu 11, View as the Back key), or its ten buttons one after another whatever they are
+named (A B X Y LB RB View Menu and the two sticks: LB is button 4, View 6, Menu 7): seen on
+one controller, the first way when it had just been paired, the second when it connected
+by itself after the robot started. Read the first way, the second has LB as the emergency
+stop and no button that clears it. Nothing says which it is but the buttons themselves:
+some numbers are a button only one way (`Joystick.order`). Until one of those is pressed
+the names are believed, which is the safe way round: the emergency stop of either is one.
 """
 
 from __future__ import annotations
@@ -23,6 +33,7 @@ from __future__ import annotations
 import glob
 import os
 import struct
+import sys
 
 from . import mapper
 from .mapper import GamepadState
@@ -45,6 +56,14 @@ _BUTTON_CODES = {
 _AXES_XPAD = {ABS_X: "lx", ABS_Y: "ly", ABS_Z: "lt", ABS_RX: "rx", ABS_RY: "ry", ABS_RZ: "rt"}
 _AXES_HID = {ABS_X: "lx", ABS_Y: "ly", ABS_Z: "rx", ABS_RZ: "ry", ABS_GAS: "rt", ABS_BRAKE: "lt"}
 _AXES_DPAD = {ABS_HAT0X: "dpad_x", ABS_HAT0Y: "dpad_y"}
+
+# An Xbox controller over Bluetooth as a plain HID gamepad (see above): the fifteen buttons
+# it names, the ten it may send one after another instead, and the numbers that are a
+# button only one way. (10 and 12 are left out: where its Xbox button comes is not known.)
+XBOX_BLUETOOTH_BUTTONS = list(range(0x130, 0x13F))
+_IN_ORDER = [mapper.BTN_A, mapper.BTN_B, mapper.BTN_X, mapper.BTN_Y, mapper.BTN_LB, mapper.BTN_RB,
+             mapper.BTN_BACK, mapper.BTN_START, mapper.BTN_LS, mapper.BTN_RS]
+_ONLY_IN_ORDER, _ONLY_BY_NAME, _MENU_IN_ORDER = (2, 5, 8, 9), (11, 13, 14), 7
 
 # What an Xbox controller through xpad has, in the joystick API's order: the layout taken
 # when the kernel cannot be asked.
@@ -102,8 +121,10 @@ class Joystick:
         if not self.path:
             raise FileNotFoundError("no joystick found under /dev/input/js*")
         self._fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
-        self.axis_codes, self.button_codes = _codes(self._fd)
-        self._axes, self._buttons = layout(self.axis_codes, self.button_codes)
+        # Whether the robot is enabled, for whoever knows (the page server, obot teleop):
+        # only while it is not does a press of button 7 say the buttons come in order.
+        self.robot_active = False
+        self.use_codes(*_codes(self._fd))
         self._raw_axes: dict[int, float] = {}
         self._raw_buttons: dict[int, bool] = {}
         self._back_key = False
@@ -115,6 +136,24 @@ class Joystick:
             except OSError:   # not allowed to read it: the controller works without
                 pass
         self.connected = True
+
+    def use_codes(self, axis_codes: list[int], button_codes: list[int]) -> None:
+        """Take the layout from the kernel's names of the axes and buttons."""
+        self.axis_codes, self.button_codes = axis_codes, button_codes
+        self._axes, self._by_name = layout(axis_codes, button_codes)
+        self._buttons = self._by_name
+        # "names", "numbers" or None: which way an Xbox controller over Bluetooth sends
+        # its buttons, once a button has told; "names" for every other controller.
+        self.two_orders = button_codes == XBOX_BLUETOOTH_BUTTONS and ABS_RX not in axis_codes
+        self.order = None if self.two_orders else "names"
+
+    def _tells(self, order: str) -> None:
+        if self.two_orders and order != self.order:
+            self.order = order
+            self._buttons = self._by_name if order == "names" else dict(enumerate(_IN_ORDER))
+            print(f"obot: the controller {self.path} sends its buttons "
+                  + ("as it names them" if order == "names" else "one after another, not as it names them"),
+                  file=sys.stderr, flush=True)
 
     def close(self) -> None:
         if self._fd >= 0:
@@ -143,6 +182,8 @@ class Joystick:
                 _, _, kind, code, value = _INPUT_EVENT.unpack_from(data, offset)
                 if kind == _EV_KEY and code == _KEY_BACK:
                     self._back_key = value != 0
+                    if value:
+                        self._tells("names")
 
     def poll(self) -> GamepadState:
         """Apply every pending event and return the current state.
@@ -168,6 +209,14 @@ class Joystick:
                     self._raw_axes[number] = value / 32767.0
                 elif kind == _TYPE_BUTTON:
                     self._raw_buttons[number] = bool(value)
+                    if value and self.two_orders:
+                        # (Menu in order is RB by name, and RB does nothing to a robot
+                        # that is not enabled: whoever presses it then means Menu.)
+                        if number in _ONLY_IN_ORDER or (
+                                number == _MENU_IN_ORDER and self.order is None and not self.robot_active):
+                            self._tells("numbers")
+                        elif number in _ONLY_BY_NAME:
+                            self._tells("names")
         self._poll_keys()
         return self.state()
 

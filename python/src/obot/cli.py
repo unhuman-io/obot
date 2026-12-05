@@ -136,7 +136,9 @@ def cmd_teleop(args) -> int:
         next_tick = time.monotonic()
         watch = InputWatch(tools.teleop.controller_timeout_s)
         while robot.alive() and joystick.connected:
-            out = mapper.step(watch.filter(joystick.poll(), time.monotonic()), robot.state(), dt)
+            state = robot.state()
+            joystick.robot_active = state is not None and int(state["mode"]) == RobotMode.ACTIVE
+            out = mapper.step(watch.filter(joystick.poll(), time.monotonic()), state, dt)
             robot.send(out.command, out.request)
             next_tick += dt
             time.sleep(max(0.0, next_tick - time.monotonic()))
