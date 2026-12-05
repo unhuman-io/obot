@@ -350,9 +350,22 @@ How it decides:
 - It only drives where it has *seen the floor to be free*, and keeps the middle of the
   wheel axis 0.30 m from everything in the map and 0.32 m from floor it has not seen. The
   base is 0.45 m wide at the wheels, so that is 7 cm either side, less a few for how well
-  it follows the plan. **A gap has to be about 0.65 m wide to be driven through.** The map
-  starts empty, and the camera looks forward only, so at first what it knows is a wedge in
-  front of the robot.
+  it follows the plan. **A gap has to be about 0.65 m wide to be driven through.** That is
+  more than the base needs going straight; it is what it needs where
+  it turns on the spot, with the corners of its wheels 0.26 m from the middle, and a plan
+  does not yet keep its turns out of narrow places. The map starts empty, and the camera
+  looks forward only, so at first what it knows is a wedge in front of the robot.
+- What is low and far is not taken for a thing. A floor is not flat, and the base does not
+  stand level on it, to the 5 cm that tell a thing from the floor: seen from a camera 14 cm
+  above it, two degrees of either are 9 cm at 2.5 m (measured in a garage: the floor's
+  slope as the camera sees it varies by that much with where the base stands and which
+  way it looks). So a reading has to be 5 cm above the floor within 0.75 m of the camera
+  and 4 cm more for every metre beyond to count as something standing there. What is
+  higher than floor and lower than that is not known to be either: the base keeps off it
+  as off any floor it has not seen, and finds out from closer. In the 3D map, cells lower
+  than 16 cm count as in the way only where the floor plan has seen something from close
+  enough. Before this, on a recorded drive through that garage, a quarter of the floor
+  seen beyond 2 m counted as things, each with its margin around it.
 - The base is not round: behind the wheels a narrow tail carries the caster, and swings
   out 0.375 m when the base turns on the spot. A plan treats the base as a disc of half
   its width, which is right for driving straight through a gap, and prefers places with

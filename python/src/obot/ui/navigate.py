@@ -38,6 +38,15 @@ FOOTPRINT = ((-0.125, 0.125, 0.224),   # the wheels and what is between them
 # few more. A gap has to be twice this wide to be driven through, and a little for where
 # the squares of the plan happen to lie: 0.64 m. (Whichever way the base faces, its wheels
 # and all between them stay within 0.26 m of the middle of the axis; only the tail does not.)
+#
+# Why not less, for a base 0.45 m wide: a plan does not know which way the base faces, and
+# the base turns on the spot wherever the plan has a corner. The corners of the wheels are
+# 0.257 m from the middle of the axis, so at 0.28 they pass 2.4 cm from a thing next to a
+# place where it turns (tried in the simulated room; at 0.30 it is 3.4 cm), and a map is
+# good to about 3 cm. Straight through a gap, 0.224 m and a little would do: narrower gaps
+# need a plan that keeps its turns out of them, which this one does not do yet. (Steering
+# for a nearer point where it is tight follows the plan to a centimetre instead of 2.5,
+# but with it one drive in the tests no longer comes to an end: not taken either.)
 RADIUS = 0.30  # m
 # Turning on the spot the tail swings round at 0.375 m: where there is less room than this
 # the base can pass, but a plan avoids having to turn there (and before every move the

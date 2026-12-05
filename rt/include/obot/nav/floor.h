@@ -14,9 +14,17 @@ namespace obot::nav {
 
 // What stands in the base's way counts between these heights above the floor (what is
 // lower the wheels roll over), within this much either side of the middle of the base.
+//
+// z_low is for what is seen from close by. A floor is not flat, and a base does not stand
+// level on it, to those 5 cm: from a camera 14 cm above the floor two degrees of either are
+// 9 cm at 2.5 m. So a reading farther than rise_from from the camera has to be higher by
+// `rise` for every metre more to count as something standing there (see FloorSeen::see),
+// and z_sure is where that ends at the range the camera is used to: from there on a thing
+// counts wherever it was seen from.
 struct Way {
     double half_width = 0.26;
     double z_low = 0.05, z_high = 0.7;
+    double rise = 0.04, rise_from = 0.75, z_sure = 0.16;
 };
 
 // How far ahead of the middle of the wheel axis the nearest thing in the base's way is, m

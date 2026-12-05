@@ -267,8 +267,18 @@ class WorldView:
         mount = self.mounts[camera.name]
         p = world.apply(mount @ world.OPTICAL, points)
         floor = np.abs(p[:, 2]) < 0.04
-        thing = (p[:, 2] > self.WAY_HEIGHT[0]) & (p[:, 2] < self.WAY_HEIGHT[1])
-        use = floor | thing
+        # A floor is not flat, and a base does not stand level on it, to the 5 cm that tell a
+        # thing from the floor: from a camera 14 cm above it, two degrees of either are 9 cm
+        # at 2.5 m. So the farther a reading is, the higher it has to be to count as
+        # something standing there. What is higher than floor and not high enough for that
+        # is not known to be either: nothing is remembered there, and the floor behind it
+        # is not taken to be free because of what was seen across it. From closer it shows.
+        height = p[:, 2].astype(np.float64)
+        away = np.hypot(p[:, 0].astype(np.float64) - mount[0, 3], p[:, 1].astype(np.float64) - mount[1, 3])
+        low = self.WAY_HEIGHT[0] + self.RISE * np.maximum(0.0, away - self.RISE_FROM)
+        thing = (height > low) & (height < self.WAY_HEIGHT[1])
+        unclear = ~floor & ~thing & (height > 0.0) & (height < self.WAY_HEIGHT[1])
+        use = floor | thing | unclear
         x, y, yaw = self.base_pose(taken)
         c, s = math.cos(yaw), math.sin(yaw)
         side = 2 * self.SEEN_HALF + 1
@@ -348,8 +358,8 @@ class WorldView:
     def obstacles(self) -> np.ndarray:
         """Where the base cannot drive, (x, y) each: what stands there in the 3D map now, and
         what the floor plan remembers to stand there."""
-        now = self.map.obstacles(*self.WAY_HEIGHT)
         remembered = self.remembered()
+        now = self._standing(remembered)
         # Where the 3D map has the thing, it says where to 3 cm. What is only remembered is
         # known to a square of 6 cm: all of the square counts (nine places, a voxel apart).
         if len(now) and len(remembered):
@@ -360,6 +370,31 @@ class WorldView:
             remembered = remembered[~np.isin(key(remembered.astype(np.int64)), key(seen_now))]
         spread = np.array([(a, b) for a in (0.0, 0.5, 1.0) for b in (0.0, 0.5, 1.0)])
         return np.concatenate([now, ((remembered[:, None, :] + spread[None]) * self.SEEN_CELL).reshape(-1, 2)])
+
+    def _standing(self, remembered: np.ndarray, corners: bool = True) -> np.ndarray:
+        """Where the 3D map has something in the base's way, (x, y) each. What is at least
+        SURE_HEIGHT high counts from wherever it was seen. What is lower only counts in the
+        squares where the floor plan remembers something: that is where it was seen to
+        stand from close enough to tell it from the floor (see _see_floor).
+
+        A voxel is 3 cm wide and a square 6: `corners` takes a low voxel for being in every
+        square that one of its corners is in, otherwise in the one its middle is in."""
+        low, high = self.WAY_HEIGHT
+        sure = self.map.obstacles(self.SURE_HEIGHT, high)
+        maybe = self.map.obstacles(low, self.SURE_HEIGHT)
+        if len(maybe) and len(remembered):
+            key = lambda squares: squares[..., 0] * 100_003 + squares[..., 1]  # noqa: E731
+            if corners:
+                offsets = np.array([(-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5)]) * self.map.voxel * 0.999
+            else:
+                offsets = np.zeros((1, 2))
+            squares = np.floor((maybe[:, None, :] + offsets[None]) / self.SEEN_CELL).astype(np.int64)
+            maybe = maybe[np.isin(key(squares), key(remembered.astype(np.int64))).any(axis=1)]
+        else:
+            maybe = maybe[:0]
+        if not len(maybe):
+            return sure
+        return np.unique(np.concatenate([sure, maybe]), axis=0)
 
     GRID_MAGIC = 0x3147424F  # "OBG1"
 
@@ -380,7 +415,8 @@ class WorldView:
 
         cell, half = self.SEEN_CELL, self.SEEN_HALF
         occupied = np.zeros_like(self._seen)
-        things = self.map.obstacles(*self.WAY_HEIGHT)
+        rows, columns = np.nonzero(self._things >= self.THERE)
+        things = self._standing(np.stack([columns, rows], axis=1) - half, corners=False)
         if len(things):
             index = np.floor(things / cell).astype(np.int64) + half
             ok = np.all((index >= 0) & (index <= 2 * half), axis=1)
@@ -415,6 +451,10 @@ class WorldView:
 
     WAY_HALF_WIDTH = 0.245  # m: half the width of the base (0.224), and a little
     WAY_HEIGHT = (0.05, 0.7)  # m above the floor: what is lower the wheels roll over
+    # ... seen from close by. A reading farther than RISE_FROM from the camera has to be
+    # higher by RISE for every metre more; at the 3.5 m the camera is used to, that is
+    # SURE_HEIGHT, from which on a thing counts wherever it was seen from.
+    RISE, RISE_FROM, SURE_HEIGHT = 0.04, 0.75, 0.16
 
     def _look_ahead(self, camera: CameraConfig, points: np.ndarray, stamp: float,
                     depth: np.ndarray) -> None:

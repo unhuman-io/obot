@@ -144,6 +144,45 @@ def test_the_same_map_from_the_same_pictures(room, tmp_path):
         native.close()
 
 
+def test_what_is_low_and_far_is_not_taken_for_a_thing_until_it_is_seen_from_close_by(monkeypatch):
+    """A floor is not flat to the 5 cm that tell a thing from it, seen from 14 cm above it at
+    2.5 m: there a reading has to be higher to count. Both keep the map the same way."""
+    low_far = ((2.6, 0.0, 0.035), (0.3, 0.5, 0.07), (90, 90, 90))       # 7 cm high, 2.45 m ahead
+    low_near = ((0.9, 0.5, 0.035), (0.2, 0.3, 0.07), (90, 90, 90))      # the same height, 0.8 m away
+    tall_far = ((2.6, -0.9, 0.15), (0.3, 0.3, 0.3), (90, 90, 90))       # 30 cm high, as far as the first
+    monkeypatch.setattr(scene, "BOXES", (low_far, low_near, tall_far))
+    config, views = both()
+    try:
+        def at(view, x, y, reach=0.12):
+            """Does this view have something to keep clear of within `reach` of (x, y)?"""
+            places = view.obstacles()
+            return bool(len(places)) and bool((np.hypot(places[:, 0] - x, places[:, 1] - y) < reach).any())
+
+        def free(view, x, y):
+            i, j = int(math.floor(x / view.SEEN_CELL)), int(math.floor(y / view.SEEN_CELL))
+            return bool(view.known((i, j), (1, 1))[0, 0])
+
+        for _ in range(6):
+            show(config, views, (0.0, 0.0, 0.0))
+        for view, _, _ in views:
+            assert at(view, 2.48, -0.9) and at(view, 0.82, 0.5)          # the tall one, and the low one close by
+            assert not at(view, 2.5, 0.0, reach=0.25)                    # the low one far away: not known to be a thing
+            assert free(view, 1.5, 0.0)                                  # the floor on the way to it is free,
+            assert not free(view, 2.6, 0.0) and not free(view, 3.1, 0.0)  # where it is and behind it is not
+        # ... and from a metre in front of it, it is one.
+        for x in np.arange(0.1, 1.55, 0.1):
+            show(config, views, (float(x), 0.0, 0.0))
+        for view, _, _ in views:
+            assert at(view, 2.48, 0.0)
+        (python, _, _), (native, _, _) = views
+        cells_a = np.frombuffer(python.grid(), np.uint8, offset=24)
+        cells_b = np.frombuffer(native.grid(), np.uint8, offset=24)
+        assert python.grid()[:24] == native.grid()[:24] and (cells_a != cells_b).mean() < 0.002
+        assert (cells_a == 2).sum() > 20
+    finally:
+        views[1][0].close()
+
+
 def test_a_full_map_forgets_the_same(room):
     config, views = both(max_voxels=20000)
     (python, _, _), (native, _, _) = views

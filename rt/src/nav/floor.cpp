@@ -104,14 +104,20 @@ Agreement FloorSeen::see(const std::vector<float>& base_points, double mount_x, 
     std::vector<std::pair<long, double>> standing;  // the square, and how far the reading was from the camera
     for (std::size_t i = 0; i + 2 < base_points.size(); i += 3) {
         const double z = base_points[i + 2];
-        const bool floor = std::fabs(z) < 0.04;
-        const bool thing = z > way.z_low && z < way.z_high;
-        if (!floor && !thing) {
-            continue;
-        }
         const double bx = base_points[i], by = base_points[i + 1];
         const double dx = bx - mount_x, dy = by - mount_y;
-        readings.push_back({std::lrint(std::atan2(dy, dx) / step), std::hypot(dx, dy), dx, dy, floor});
+        const double away = std::hypot(dx, dy);
+        const bool floor = std::fabs(z) < 0.04;
+        // The farther, the higher a reading has to be to count as something standing there.
+        // What is higher than floor and not high enough for that is not known to be either:
+        // nothing is remembered there, but the floor behind it is not taken to be free
+        // because of what was seen across it.
+        const bool thing = z > way.z_low + way.rise * std::max(0.0, away - way.rise_from) && z < way.z_high;
+        const bool unclear = !floor && !thing && z > 0.0 && z < way.z_high;
+        if (!floor && !thing && !unclear) {
+            continue;
+        }
+        readings.push_back({std::lrint(std::atan2(dy, dx) / step), away, dx, dy, floor});
         if (thing) {
             const long at = square(x + c * bx - s * by, y + s * bx + c * by);
             if (at >= 0) {
@@ -215,11 +221,20 @@ std::vector<uint8_t> FloorSeen::known(int i0, int j0, int width, int height) con
 std::vector<uint8_t> FloorSeen::grid(const VoxelMap& map, const Way& way, double keep_clear) const {
     constexpr uint32_t magic = 0x3147424Fu;  // "OBG1"
     std::vector<uint8_t> occupied(seen_.size(), 0);
-    for (const auto& [ix, iy] : map.obstacles(way.z_low, way.z_high)) {
-        const long i = static_cast<long>(std::floor(ix * map.voxel() / cell_)) + half_;
-        const long j = static_cast<long>(std::floor(iy * map.voxel() / cell_)) + half_;
-        if (i >= 0 && i < side_ && j >= 0 && j < side_) {
-            occupied[static_cast<std::size_t>(j) * side_ + i] = 1;
+    // What is at least z_sure high counts from wherever it was seen. What is lower only
+    // counts in the squares where something is remembered: that is where it was seen to
+    // stand from close enough to tell it from the floor.
+    for (const bool sure : {true, false}) {
+        const auto places = sure ? map.obstacles(way.z_sure, way.z_high) : map.obstacles(way.z_low, way.z_sure);
+        for (const auto& [ix, iy] : places) {
+            const long i = static_cast<long>(std::floor(ix * map.voxel() / cell_)) + half_;
+            const long j = static_cast<long>(std::floor(iy * map.voxel() / cell_)) + half_;
+            if (i >= 0 && i < side_ && j >= 0 && j < side_) {
+                const std::size_t at = static_cast<std::size_t>(j) * side_ + i;
+                if (sure || things_[at] >= kThere) {
+                    occupied[at] = 1;
+                }
+            }
         }
     }
     long a = side_, b = -1, c = side_, d = -1;  // rows a..b, columns c..d that have anything
