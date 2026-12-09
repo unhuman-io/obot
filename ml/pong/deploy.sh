@@ -4,10 +4,12 @@
 #   deploy.sh [HOST] [KVASER_USB.KO]        HOST: default root@192.168.0.5
 #
 # Needs here: obot-rtd and motor_util for aarch64, linked statically (RTD=, MOTOR_UTIL=; deploy/deploy.sh
-# builds the first), and the image's build directory (gpu/build.sh).
+# builds the first; for the second, motor-realtime's develop configured with -DBUILD_SHARED_LIBS=OFF and
+# -static against libudev-zero), and the image's build directory (gpu/build.sh). motor_util also goes to
+# /usr/bin, so that it is there for whoever logs in.
 set -eu
 here="$(dirname "$(readlink -f "$0")")"; repo="$here/../.."; host="${1:-root@192.168.0.5}"; ko="${2:-}"
-rtd="${RTD:-$repo/rt/build/deploy-aarch64/obot-rtd}"; mu="${MOTOR_UTIL:-$HOME/.cache/obot-build/mu-aarch64/motor_util}"
+rtd="${RTD:-$repo/rt/build/deploy-aarch64/obot-rtd}"; mu="${MOTOR_UTIL:-$HOME/.cache/obot-build/mu-develop-aarch64/src/motor/motor_util}"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; b="$work/pong"; mkdir -p "$b/python"
 cp -r "$here"/{play,page,court,score}.py "$here"/{page.html,court.png,digits.png,corners.onnx,net} \
     "$here"/{pong,start,rig,install}.sh "$here/pong.service" "$repo/config/pong.toml" "$rtd" "$mu" "$b"
@@ -21,4 +23,4 @@ if ! ssh "$host" '[ -d pong/site/cv2 ]'; then      # the image has no pip: its P
     for w in "$work"/wheels/*.whl; do python3 -m zipfile -e "$w" "$b/site"; done
 fi
 ssh "$host" 'systemctl stop pong 2> /dev/null; mkdir -p pong'
-tar cf - -C "$work" pong | ssh "$host" "tar xf - && cd pong && ./install.sh ${ko:+kvaser_usb.ko} && modprobe kvaser_usb && systemctl start pong"
+tar cf - -C "$work" pong | ssh "$host" "tar xf - && cp pong/motor_util /usr/bin/ && cd pong && ./install.sh ${ko:+kvaser_usb.ko} && modprobe kvaser_usb && systemctl start pong"
