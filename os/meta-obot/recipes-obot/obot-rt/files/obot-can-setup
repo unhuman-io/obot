@@ -3,8 +3,47 @@
 # obot-rtd is the single source of truth for them: it prints the commands, this runs them.
 config="${1:-/etc/obot/robot.toml}"
 commands="$(/usr/bin/obot-rtd --config "$config" --print-can-setup)" || exit 1
+
+# The M.2 CAN FD card (driver ctucanfd_pci, os/README.md) needs its own words for the same rates:
+# - its core runs from 80 MHz and the driver says 100 MHz, so it has to be asked for 5/4 of each
+#   rate (the factor is taken from the clock the driver reports, should it ever say 80 MHz);
+# - the data phase is sampled at 70 %, the arbitration phase at 75 %, with the widest jump the
+#   kernel allows for each: the motor drivers' data phase is 8.095 Mbit/s, not 8, and at the
+#   kernel's usual sample point the card acknowledges none of their frames.
+# The kernel divides the bit, so the jump widths are read back from what it chose.
+CTUCAN_CLOCK=80000000
+ctucan_timing() {   # interface, bit rate, data bit rate or nothing
+    clock="$(ip -details link show "$1" | sed -n 's/.* clock \([0-9][0-9]*\).*/\1/p')"
+    [ -n "$clock" ] || clock=100000000
+    rates="bitrate $(($2 * clock / CTUCAN_CLOCK)) sample-point 0.75"
+    [ -z "$3" ] || rates="$rates dbitrate $(($3 * clock / CTUCAN_CLOCK)) dsample-point 0.7"
+    fd="off"; [ -z "$3" ] || fd="on"
+    ip link set "$1" type can $rates fd $fd restart-ms 100 || return 1
+    seen="$(ip -details link show "$1")"
+    jump="$(echo "$seen" | sed -n 's/.* phase-seg2 \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    djump="$(echo "$seen" | sed -n 's/.* dphase-seg2 \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    [ -n "$jump" ] || return 0
+    [ "$jump" -le 31 ] || jump=31                       # the core's limit
+    wide="$(echo "$rates" | sed "s/ sample-point 0.75/& sjw $jump/")"
+    [ -z "$djump" ] || [ -z "$3" ] || wide="$wide dsjw $djump"
+    ip link set "$1" type can $wide fd $fd restart-ms 100 && return 0
+    echo "obot-can-setup: $1: the kernel's own jump widths are kept" >&2
+    ip link set "$1" type can $rates fd $fd restart-ms 100
+}
+
 echo "$commands" | while read -r line; do
     [ -n "$line" ] || continue
+    # ip link set IF type can bitrate N [dbitrate M] fd on|off restart-ms 100
+    set -- $line
+    if [ "$5" = type ] && [ "$(basename "$(readlink -f "/sys/class/net/$4/device/driver")")" = ctucanfd_pci ]; then
+        data=; [ "$9" != dbitrate ] || data="${10}"
+        if ctucan_timing "$4" "$8" "$data"; then
+            echo "obot-can-setup: $4: $(ip -details link show "$4" | grep bitrate | tr -s ' \t\n' ' ')"
+        else
+            echo "obot-can-setup: failed: $line (for the M.2 CAN FD card)" >&2
+        fi
+        continue
+    fi
     # An interface that is not there (adapter unplugged) must not stop the others;
     # obot-rtd reports a missing interface itself when it starts.
     if $line; then

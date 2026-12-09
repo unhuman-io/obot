@@ -65,6 +65,30 @@ The image is a development image: root logs in without a password on the serial 
 and over ssh. Remove `EXTRA_IMAGE_FEATURES` in `kas/obot.yml` before the robot leaves the
 bench.
 
+## The M.2 CAN FD card
+
+The four-port card of [leemagnusson/fpga](https://github.com/leemagnusson/fpga/tree/main/litefury_canfd)
+(`artix_m2_canfd`: an Artix-7 with four CTU CAN FD cores, PCI ID `1760:ff00`) goes into the
+M.2 key M slot. `meta-obot/recipes-kernel/ctucanfd-fpga2` builds its driver, the copy in that
+repository's `litefury_canfd/sw/driver`, at the commit in `SRCREV`:
+
+- **Modules** `ctucanfd` and `ctucanfd_pci`, loaded by udev when the card is there. The
+  kernel's own driver of that name is not built. The copy is written for Linux 7.0;
+  `0001-ctucanfd-build-on-Linux-6.8-to-6.19-too.patch` is what our 6.8 needs. When `SRCREV`
+  moves, set the recipe's version to `CTUCANFD_FPGA2_VERSION` of `ctucanfd.h`, and drop the
+  patch once that repository has it.
+- **Names:** `m2can0` to `m2can3`, in the order of the card's connectors (a udev rule), so they
+  do not depend on what else is called `can0`. Use those in `/etc/obot/robot.toml`.
+- **Bit rates:** `obot-can-setup` knows the card. Its core runs from 80 MHz while the driver
+  says 100 MHz, so the kernel is asked for 5/4 of each rate (`ip` then shows 1.25 Mbit/s for
+  1 Mbit/s on the wire), sampled at 75 % and, in the data phase, 70 %, with the widest jump:
+  the same division as that repository's `sw/can-up.sh`. By hand:
+  `ip link set m2can0 type can bitrate 1250000 sample-point 0.75 sjw 20 dbitrate 10000000 dsample-point 0.7 dsjw 3 fd on`.
+- **`ctucanfd-flash`** (that repository's `sw/flash.py`): `ctucanfd-flash info` for the running
+  FPGA image, its temperature and supplies, `ctucanfd-flash update top.bin` for a new one.
+
+Not run with a card yet: the modules compile and load on the image's kernel, nothing more.
+
 ## Not verified on hardware
 
 The image has been built but not booted. In particular: the CAN pins of the Orin Nano

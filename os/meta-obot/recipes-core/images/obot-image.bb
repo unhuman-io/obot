@@ -16,6 +16,8 @@ IMAGE_INSTALL:append = " \
     kernel-modules \
 "
 IMAGE_INSTALL:append:tegra = " nvidia-kernel-oot-canbus tegra-tools-tegrastats"
+# The M.2 CAN FD card: its driver (not the kernel's own ctucanfd), interface names, flash tool.
+IMAGE_INSTALL:append = " ctucanfd-fpga2 ctucanfd-fpga2-tools"
 
 # Containers with GPU access. The container images expect CUDA, cuDNN and TensorRT from
 # the host (see meta-tegra docs/NVIDIA-Container-Runtime-support.md).
