@@ -33,6 +33,7 @@
   dl div { box-shadow: 0 0 0 1px var(--line); padding: 10px 14px; } dt { font-size: .85rem; } dd { margin: 0; font-variant-numeric: tabular-nums; }
   .good { color: var(--green); } .warn { color: var(--amber); } .bad { color: var(--red); }
   [hidden] { display: none !important; }
+  #lostlink { color: var(--dim); font-size: .9rem; } #lostlink:hover { color: inherit; }
 </style>
 <main>
   <header><h1>Pong: motor against machine</h1><span id="mode" role="status">connecting</span></header>
@@ -44,6 +45,7 @@
     <button id="enable">Enable</button><button id="disable">Disable</button>
     <button id="clear" hidden>Clear</button><button id="stop">Stop</button>
   </div>
+  <a id="lostlink" href="/lost">Videos of the points the motor lost</a>
   <div id="note"></div>
   <figure><canvas id="picture" width="1280" height="720" role="img" aria-label="The webcam's picture of the court"></canvas><svg viewBox="0 0 1280 720"><polygon id="court" points=""/></svg>
     <span id="stale" hidden></span></figure>

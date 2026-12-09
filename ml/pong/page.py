@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import contextlib
 import glob
+import html
 import json
 import os
 import time
@@ -21,10 +22,29 @@ from obot.client import NotRunning, Request, Robot, RobotMode
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHARED = "/dev/shm/pong"
+LOST = os.path.join(HERE, "lost")  # clips.py's videos
 GPU_LOAD = glob.glob("/sys/devices/platform/*/17000000.gpu/load")
 REQUESTS = {"enable": Request.ENABLE, "disable": Request.DISABLE, "stop": Request.ESTOP, "clear": Request.CLEAR_FAULTS}
 JOINT_FAULTS = ("the motor does not answer", "the drive reports a fault", "joint beyond its range",
                 "joint too fast", "motor too hot")  # fmt: skip
+
+
+LOST_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pong: lost points</title><style>
+body { font: 15px system-ui, sans-serif; margin: 1rem; display: flex; gap: 1.5rem; flex-wrap: wrap; }
+video { max-width: 100%; width: 640px; background: #000; } ul { margin: 0; padding-left: 1.2rem; }
+</style></head><body>
+<div><h1>Lost points</h1><p><a href="/">back</a> &middot; COUNT videos, newest first. Green: where the player
+wanted the paddle; yellow: where it was.</p>FIRST</div><ul>ROWS</ul>
+<script>for (const a of document.querySelectorAll("li a")) a.onclick = (e) => {
+  e.preventDefault(); const v = document.querySelector("video"); v.src = a.href; v.play(); };</script>
+</body></html>"""
+
+
+def when(name):
+    """20261209-143005.webm: 2026-12-09 14:30:05"""
+    return f"{name[:4]}-{name[4:6]}-{name[6:8]} {name[9:11]}:{name[11:13]}:{name[13:15]}"
 
 
 class Page:
@@ -126,6 +146,20 @@ class Page:
                 await sender
         return ws
 
+    async def lost(self, request):
+        """The videos of lost points, newest first."""
+        names = []
+        with contextlib.suppress(OSError):
+            names = sorted((f for f in os.listdir(LOST) if f.endswith(".webm") and ".part" not in f), reverse=True)
+        rows = "".join(f'<li><a href="lost/{html.escape(n)}">{when(n)}</a>' for n in names)
+        first = (
+            f'<video controls autoplay muted src="lost/{html.escape(names[0])}"></video>'
+            if names
+            else "<p>None yet.</p>"
+        )
+        text = LOST_PAGE.replace("COUNT", str(len(names))).replace("FIRST", first).replace("ROWS", rows)
+        return web.Response(content_type="text/html", headers={"Cache-Control": "no-store"}, text=text)
+
     async def index(self, request):
         return web.FileResponse(os.path.join(HERE, "page.html"), headers={"Cache-Control": "no-cache"})
 
@@ -142,6 +176,9 @@ def main():
     app.router.add_get("/status", page.status)
     app.router.add_get("/pictures", page.pictures)
     app.router.add_post("/press/{what}", page.press)
+    app.router.add_get("/lost", page.lost)
+    os.makedirs(LOST, exist_ok=True)
+    app.router.add_static("/lost/", LOST)
 
     async def start(app):
         app["load"] = asyncio.create_task(page.watch_load())

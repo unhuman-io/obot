@@ -18,6 +18,11 @@ page: stop the service, then `pong.sh [net|track] [SECONDS] [RECORDING]`.
 - **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The pictures are pushed over a
   websocket as they come, and the page connects anew when they stop. Points are read off the
   display (`score.py`), and counted only while playing.
+- **Lost points on video:** while playing, `clips.py` keeps the last 8 s of pictures; when the
+  machine's score goes up it writes `~/pong/lost/DATE-TIME.webm` (6 s before the score changed,
+  1.5 s after; the camera's picture above the straightened court, our target in green, the
+  paddle in yellow), in a thread of lowest priority: about 6 s of 1.3 CPUs and 1 MB each. The
+  newest 300 are kept. http://RIG:8081/lost shows them.
 - **Frame rate:** the player answers to every picture and looks back in steps of 1/30 s, so it can take
   60 a second. It asks for 60 (1280 x 720), and the C922 agrees, but sends 30 whatever its exposure, gain
   and other settings; the same on two computers. A camera that does send 60 has not been tried.

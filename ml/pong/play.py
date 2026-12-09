@@ -31,6 +31,7 @@ import time
 
 import cv2
 import numpy as np
+from clips import Clips
 from court import Court
 from obot.client import JointMode, Request, Robot, RobotMode
 from obot.ui.segment import Segd
@@ -346,6 +347,7 @@ class Player:
         self.home = find_home(self.robot, args.shm)
         self.where, self.score = Where(self.policy.size), Score()
         self.report = Report(self.policy, self.where, self.score)
+        self.clips = Clips()
         self.source, self.command = None, self.robot.new_command()
         self.command["joint_mode"][0] = JointMode.POSITION
 
@@ -428,12 +430,18 @@ class Player:
                 self.report.tell()
                 continue
             last = t
+            lost = self.score.points[1]
             court = self.look(jpeg, t, playing=True)
+            if self.score.points[1] > lost:
+                self.clips.lost(t)
             paddle = float(np.clip(180.0 - PX * (q - self.home), YMIN, YMAX))
             y = None if court is None else self.policy(court, taken, paddle)
             if y is not None and np.isfinite(y):
                 goal = float(np.clip(y, YMIN, YMAX))
             self.go(goal)
+            s = self.score
+            self.clips.add(jpeg, t, (*self.where.map, self.where.size), goal, paddle,
+                           f"{s.ours} : {s.machine}" if s.ours is not None else "")  # fmt: skip
             took = time.time() - t
             self.report.picture(jpeg, t, took)
             self.report.tell()
@@ -442,6 +450,7 @@ class Player:
                 frames.append((taken, 0, video.tell(), jpeg.size))
                 video.write(jpeg.tobytes())
                 states.append(np.abs(self.robot.read()["qd"][:, 0]).max(initial=0))
+        self.clips.forget()
         if log:
             a = np.array(log)
             print(f"{len(a)} pictures at {len(a) / (a[-1, 0] - a[0, 0]):.1f}/s, {np.median(a[:, 3]) * 1e3:.1f} ms each "
