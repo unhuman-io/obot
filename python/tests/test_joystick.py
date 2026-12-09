@@ -188,6 +188,42 @@ def test_which_way_a_bluetooth_controller_sends_its_buttons_is_told_by_the_butto
     assert joystick.order == "numbers"
 
 
+def test_which_way_a_controller_sent_its_buttons_is_remembered(device, tmp_path):
+    joystick, writer = device
+    joystick._remembered = str(tmp_path / "state" / "controllers.json")
+    joystick.uniq, joystick.where = "ec:83:50:aa:c2:29", "boot1 /sys/devices/hci0:256/input3"
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    assert joystick.order is None and press(joystick, writer, 4).pressed(m.BTN_Y)   # never seen: its names
+    press(joystick, writer, 7)                                                      # Menu, in order
+    assert joystick.order == "numbers"
+
+    # The page server starts again with the controller still on: the same connection. Known.
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    assert joystick.order == "numbers"
+    assert press(joystick, writer, 4).pressed(m.BTN_LB)
+
+    # It connects anew (the robot was off): assumed to be as it was, so LB does not stop
+    # the robot, and what a button tells still counts.
+    joystick.where = "boot2 /sys/devices/hci0:12/input5"
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    assert joystick.order is None
+    pad = press(joystick, writer, 4)
+    assert pad.pressed(m.BTN_LB) and not pad.pressed(m.BTN_Y)
+    assert press(joystick, writer, 11).pressed(m.BTN_START)                         # Menu, by name
+    assert joystick.order == "names"
+    assert press(joystick, writer, 4).pressed(m.BTN_Y)
+
+    # And that is remembered in its turn; another controller is not this one.
+    joystick.where = "boot3 /sys/devices/hci0:40/input7"
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    assert press(joystick, writer, 4).pressed(m.BTN_Y)
+    press(joystick, writer, 2)
+    assert joystick.order == "numbers"
+    joystick.uniq, joystick.where = "11:22:33:44:55:66", "boot3 /sys/devices/hci0:41/input8"
+    joystick.use_codes(BLUETOOTH_AXES, XBOX_BLUETOOTH_BUTTONS)
+    assert joystick.order is None and press(joystick, writer, 4).pressed(m.BTN_Y)
+
+
 def test_other_controllers_are_what_the_kernel_names_them(device):
     joystick, writer = device
     assert joystick.order == "names" and not joystick.two_orders

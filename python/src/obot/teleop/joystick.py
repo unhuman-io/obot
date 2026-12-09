@@ -24,13 +24,18 @@ named (A B X Y LB RB View Menu and the two sticks: LB is button 4, View 6, Menu 
 one controller, the first way when it had just been paired, the second when it connected
 by itself after the robot started. Read the first way, the second has LB as the emergency
 stop and no button that clears it. Nothing says which it is but the buttons themselves:
-some numbers are a button only one way (`Joystick.order`). Until one of those is pressed
-the names are believed, which is the safe way round: the emergency stop of either is one.
+some numbers are a button only one way (`Joystick.order`). Which way a controller sent
+them is remembered (`REMEMBERED`): for the same connection it is then known (the page
+server started again, the controller still on), and for a new one it is what is assumed
+until a button tells, since a controller mostly connects the way it did. A controller
+never seen is believed its names, which is the safe way round: the emergency stop of
+either order is one.
 """
 
 from __future__ import annotations
 
 import glob
+import json
 import os
 import struct
 import sys
@@ -64,6 +69,24 @@ XBOX_BLUETOOTH_BUTTONS = list(range(0x130, 0x13F))
 _IN_ORDER = [mapper.BTN_A, mapper.BTN_B, mapper.BTN_X, mapper.BTN_Y, mapper.BTN_LB, mapper.BTN_RB,
              mapper.BTN_BACK, mapper.BTN_START, mapper.BTN_LS, mapper.BTN_RS]
 _ONLY_IN_ORDER, _ONLY_BY_NAME, _MENU_IN_ORDER = (2, 5, 8, 9), (11, 13, 14), 7
+
+# Which way each controller sent its buttons, by its address: {"order": ..., "where": ...}.
+REMEMBERED = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "obot",
+                          "controllers.json")
+
+
+def connection(joystick: str) -> tuple[str, str]:
+    """Of the controller behind a joystick device: its address (what it is, whenever it
+    connects) and where it is connected (which differs every time it connects), or "", ""."""
+    device = f"/sys/class/input/{os.path.basename(joystick)}/device"
+    try:
+        with open(f"{device}/uniq") as f:
+            uniq = f.read().strip()
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return uniq, f.read().strip() + " " + os.path.realpath(device)
+    except OSError:
+        return "", ""
+
 
 # What an Xbox controller through xpad has, in the joystick API's order: the layout taken
 # when the kernel cannot be asked.
@@ -114,13 +137,16 @@ def find_keys(joystick: str) -> str | None:
 
 
 class Joystick:
-    def __init__(self, path: str | None = None, keys: str | None = None):
+    def __init__(self, path: str | None = None, keys: str | None = None, remembered: str = REMEMBERED):
         """`keys` is the event device to read the View button from where it comes as a
-        key; default: the one of the same controller."""
+        key; default: the one of the same controller. `remembered`: the file that keeps
+        which way controllers sent their buttons."""
         self.path = path or find_joystick()
         if not self.path:
             raise FileNotFoundError("no joystick found under /dev/input/js*")
         self._fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        self._remembered = remembered
+        self.uniq, self.where = connection(self.path)
         # Whether the robot is enabled, for whoever knows (the page server, obot teleop):
         # only while it is not does a press of button 7 say the buttons come in order.
         self.robot_active = False
@@ -146,6 +172,19 @@ class Joystick:
         # its buttons, once a button has told; "names" for every other controller.
         self.two_orders = button_codes == XBOX_BLUETOOTH_BUTTONS and ABS_RX not in axis_codes
         self.order = None if self.two_orders else "names"
+        if self.two_orders and self.uniq:
+            try:
+                with open(self._remembered) as f:
+                    last = json.load(f).get(self.uniq) or {}
+            except (OSError, ValueError):
+                last = {}
+            if last.get("order") in ("names", "numbers"):
+                if last.get("where") == self.where:   # the same connection: it is known
+                    self._tells(last["order"])
+                elif last["order"] == "numbers":      # another: assumed, until a button tells
+                    self._buttons = dict(enumerate(_IN_ORDER))
+                    print(f"obot: the controller {self.path} is taken to send its buttons one after another, "
+                          "as it last did", file=sys.stderr, flush=True)
 
     def _tells(self, order: str) -> None:
         if self.two_orders and order != self.order:
@@ -154,6 +193,20 @@ class Joystick:
             print(f"obot: the controller {self.path} sends its buttons "
                   + ("as it names them" if order == "names" else "one after another, not as it names them"),
                   file=sys.stderr, flush=True)
+            if self.uniq:
+                try:
+                    try:
+                        with open(self._remembered) as f:
+                            known = json.load(f)
+                    except (OSError, ValueError):
+                        known = {}
+                    known[self.uniq] = {"order": order, "where": self.where}
+                    os.makedirs(os.path.dirname(self._remembered), exist_ok=True)
+                    with open(self._remembered + ".part", "w") as f:
+                        json.dump(known, f, indent=1)
+                    os.replace(self._remembered + ".part", self._remembered)
+                except OSError:   # (not remembered, then: the buttons tell again next time)
+                    pass
 
     def close(self) -> None:
         if self._fd >= 0:
