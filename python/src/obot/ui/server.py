@@ -290,8 +290,12 @@ class UiServer:
                         turns = data.get("turns")
                         if turns is None:
                             self.nav.look_around()
-                        elif self._number(turns) and 0.1 <= abs(turns) <= 10:
+                        elif self._number(turns) and 0.01 <= abs(turns) <= 10:
                             self.nav.look_around(float(turns))
+                    elif data.get("action") == "back":
+                        distance = data.get("distance")
+                        if self._number(distance) and 0.02 <= distance <= 0.5:   # (navigate.MAX_BACK)
+                            self.nav.back(float(distance))
                     elif data.get("action") == "explore":
                         radius = data.get("radius", 4.0)
                         if self._number(radius) and 0.5 <= radius <= 20:

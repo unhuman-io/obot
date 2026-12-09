@@ -347,13 +347,13 @@ let navArmed = false, navLast = null;
 function showNav(nav) {
   navLast = nav;
   if (window.obotModel && window.obotModel.setNav) window.obotModel.setNav(nav);
-  $("nav-stop").disabled = !nav || !(nav.exploring || ["planning", "driving", "looking"].includes(nav.state));
+  $("nav-stop").disabled = !nav || !(nav.exploring || ["planning", "driving", "looking", "backing"].includes(nav.state));
   $("nav-explore").classList.toggle("active", !!(nav && nav.exploring));
 }
 function navNote() {
   if (navArmed) return "click a place on the floor to drive there";
   if (!navLast || navLast.state === "idle") return navLast && navLast.note ? navLast.note : "";
-  const what = { planning: "finding a way", driving: "driving there", looking: "looking around", arrived: "arrived",
+  const what = { planning: "finding a way", driving: "driving there", looking: "looking around", backing: "backing up", arrived: "arrived",
                  failed: "did not get there" }[navLast.state] || navLast.state;
   if (navLast.exploring) return "mapping by itself: " + (navLast.note.replace(/^mapping: /, "") || what);
   if (navLast.state === "arrived" && navLast.note) return navLast.note;

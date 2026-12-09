@@ -220,6 +220,53 @@ def test_does_not_turn_where_its_tail_would_hit(monkeypatch):
     assert body_gap(np.array(sim.went)) > 0.005 and went[-1, 0] > 0.5
 
 
+def test_backs_out_of_where_it_cannot_turn(monkeypatch):
+    # The same passage. Driven in and told to back up, it backs out the way it came.
+    passage = (((0.5, 0.36, 0.5), (1.6, 0.02, 1.0), (90, 90, 90)), ((0.5, -0.36, 0.5), (1.6, 0.02, 1.0), (90, 90, 90)),
+               ((1.31, 0.0, 0.5), (0.02, 0.74, 1.0), (90, 90, 90)))
+    monkeypatch.setattr(scene, "BOXES", passage)
+    sim = Sim(start=(-1.5, 0.0, 0.0))
+    sim.go(0.85, 0.0, seconds=300)
+    assert sim.nav.state == "arrived"
+    # Straight, slowly, as far as it was told, touching nothing.
+    x, y, yaw = sim.x, sim.y, sim.yaw
+    sim.nav.back(0.5)
+    assert sim.nav.active and sim.nav.state == "backing"
+    went = sim.run(60)
+    assert sim.nav.state == "arrived", sim.nav.describe()
+    gone = (x - sim.x) * math.cos(yaw) + (y - sim.y) * math.sin(yaw)
+    speed = np.hypot(*np.diff(went[:, :2], axis=0).T) / 0.02
+    print(f"backed {gone * 100:.1f} cm at {speed.max():.2f} m/s at most, least room {body_gap(went) * 100:.1f} cm")
+    assert gone == pytest.approx(0.5, abs=0.01) and abs(sim.yaw - yaw) < 1e-6
+    assert speed.max() <= navigate.V_BACK + 1e-6 and body_gap(went) > 0.005
+    # And not farther than MAX_BACK, however far it is told.
+    sim.nav.back(3.0)
+    went = sim.run(60)
+    assert sim.nav.state == "arrived"
+    assert np.hypot(*(went[-1, :2] - went[0, :2])) == pytest.approx(navigate.MAX_BACK, abs=0.01)
+
+
+def test_does_not_back_into_what_the_map_has_behind_it(monkeypatch):
+    # Something the base has seen stands 20 cm behind its tail. Back 10 cm: it goes. Back
+    # 30 cm from there: it does not set out.
+    monkeypatch.setattr(scene, "BOXES", ())
+    sim = Sim()
+    post = np.array([(x, y, z) for x in (-0.60, -0.57) for y in (-0.03, 0.0, 0.03) for z in (0.09, 0.15, 0.21)])
+    for _ in range(5):                                                   # (it cannot see behind itself)
+        sim.view.map.integrate(post)
+    sim.nav.back(0.1)
+    went = sim.run(30)
+    assert sim.nav.state == "arrived" and went[-1, 0] == pytest.approx(-0.1, abs=0.01)
+    sim.nav.back(0.3)
+    went = sim.run(30)
+    assert sim.nav.state == "failed" and sim.nav.note == "no room behind"
+    assert went[-1, 0] == pytest.approx(-0.1, abs=0.01)                  # where it was
+    # A drive somewhere else ends the backing, and so does stopping.
+    sim.nav.back(0.05)
+    sim.nav.cancel()
+    assert not sim.nav.active and sim.nav.step(0.02) == (0.0, 0.0)
+
+
 def test_turns_the_long_way_round_when_the_tail_would_hit_the_short_way(monkeypatch):
     # Something small stands behind the base to its left, where its tail would swing
     # through if it turned right. The goal is to the right. It turns left, three quarters
@@ -376,6 +423,17 @@ async def test_page_server_drives_to_a_clicked_point_and_keeps_the_map(robot, da
         await asyncio.sleep(0.3)
         assert abs(robot.state()["base_v"]) < 0.02                       # and stands still now
 
+        # Told to back up, it does: straight backwards, as far as told.
+        x, y, yaw = (await next_state(ws, lambda s: True))["odom"]
+        await ws.send_json({"type": "nav", "action": "back", "distance": 0.15})
+        await next_state(ws, lambda s: s["nav"]["state"] == "backing" and s["base_v"] < -0.02, timeout=20)
+        state = await next_state(ws, lambda s: s["nav"]["state"] in ("arrived", "failed"), timeout=30)
+        assert state["nav"]["state"] == "arrived", state["nav"]
+        await asyncio.sleep(0.3)
+        x1, y1, yaw1 = (await next_state(ws, lambda s: True))["odom"]
+        assert (x - x1) * math.cos(yaw) + (y - y1) * math.sin(yaw) == pytest.approx(0.15, abs=0.03)
+        assert abs(yaw1 - yaw) < 0.05
+
         # On the way to another point someone moves a stick: the drive is over.
         await ws.send_json({"type": "nav", "action": "goto", "x": 0.0, "y": -1.0})
         await next_state(ws, lambda s: s["nav"]["state"] == "driving" and abs(s["base_omega"]) > 0.1, timeout=20)
@@ -386,7 +444,8 @@ async def test_page_server_drives_to_a_clicked_point_and_keeps_the_map(robot, da
         assert "took the controls" in state["nav"]["note"]
 
         # Nonsense is ignored.
-        for bad in ({"action": "goto", "x": "a", "y": 0}, {"action": "goto", "x": 1e9, "y": 0}, {"action": "fly"}):
+        for bad in ({"action": "goto", "x": "a", "y": 0}, {"action": "goto", "x": 1e9, "y": 0}, {"action": "fly"},
+                    {"action": "back", "distance": 5}, {"action": "back"}):
             await ws.send_json({"type": "nav", **bad})
         await asyncio.sleep(0.2)
         assert ui.nav.state == "idle"

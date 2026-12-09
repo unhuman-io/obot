@@ -3,7 +3,7 @@
 
     python ml/pilot.py URL look [--out FILE.jpg]     one picture of everything, and where it stands
     python ml/pilot.py URL forward 0.6               drive that far ahead (m), then stand
-    python ml/pilot.py URL turn 45                   turn on the spot (degrees, left is positive; 36 at least)
+    python ml/pilot.py URL turn 45                   turn on the spot (degrees, left is positive; 5 at least)
     python ml/pilot.py URL goto 1.2 -0.4             drive to a place on the map
     python ml/pilot.py URL newmap                    forget the map and start a new one from here
     python ml/pilot.py URL begin NAME                keep pictures only when told to (`keep`)
@@ -215,8 +215,8 @@ async def run(args) -> int:
                     message = {"action": "goto", "x": x + args.amount * math.cos(yaw),
                                "y": y + args.amount * math.sin(yaw)}
                 elif args.what == "turn":
-                    if abs(args.amount) < 36:
-                        print("a turn is 36 degrees at least")
+                    if abs(args.amount) < 5:
+                        print("a turn is 5 degrees at least")
                         return 2
                     message = {"action": "look", "turns": args.amount / 360.0}
                 else:
