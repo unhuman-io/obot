@@ -85,8 +85,8 @@ struct Eye {
         int32_t before = 3;
         for (int k = 0; k < head[2]; k++) {
             int32_t c[5];  // in, out, kernel, stride, padding
-            if (!f.read(reinterpret_cast<char*>(c), sizeof c) || c[0] != before || c[1] < 1 || c[1] > 1024 || c[2] < 1 ||
-                c[2] > 15 || c[3] < 1 || c[3] > 8 || c[4] < 0 || c[4] > 8) {
+            if (!f.read(reinterpret_cast<char*>(c), sizeof c) || c[0] != before || c[1] < 1 || c[1] > 1024 ||
+                c[2] < 1 || c[2] > 15 || c[3] < 1 || c[3] > 8 || c[4] < 0 || c[4] > 8) {
                 return false;
             }
             before = c[1];
@@ -130,7 +130,8 @@ struct Eye {
         const std::size_t pixels = static_cast<std::size_t>(width) * height;
         for (std::size_t c = 0; c < 3; c++) {
             float* plane = in.data() + c * pixels;
-            for (std::size_t p = 0; p < pixels; p++) plane[p] = bgr[p * 3 + c] * (5.0f / 255.0f) - 0.5f;  // (x - 0.1) * 5
+            for (std::size_t p = 0; p < pixels; p++)
+                plane[p] = bgr[p * 3 + c] * (5.0f / 255.0f) - 0.5f;  // (x - 0.1) * 5
         }
         return cudaMemcpy(gpu_in, in.data(), in.size() * 4, cudaMemcpyHostToDevice) == 0 &&
                context->enqueueV3(stream) && cudaStreamSynchronize(stream) == 0 &&
