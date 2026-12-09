@@ -1,0 +1,512 @@
+"""Plays pong on the rig: camera pictures in, the paddle joint's position out, through obot-rtd.
+
+    python play.py net|track --serve
+    python play.py net|track [--seconds 60] [--record DIR]
+
+obot-rtd (config/pong.toml, started by start.sh) owns the motor: this is a client like any
+other. It sends a position target with every picture; the daemon keeps the speed and
+acceleration limits and the 500 Hz of CAN traffic that keeps the display in its game, and
+holds the joint when this program stops sending.
+
+With --serve it runs until stopped and does not enable the joint: it plays whenever somebody
+else has, with the Enable button of page.py. Disable and Stop there end the play, and are
+never answered by enabling again. Without, it enables the joint itself and plays for a while.
+
+`track` is a hand-written player to compare with: it finds the orange ball, extrapolates
+its path and puts the middle of the paddle there.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import glob
+import json
+import os
+import signal
+import struct
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+from court import Court
+from obot.client import JointMode, Request, Robot, RobotMode
+from obot.ui.segment import Segd
+from score import Score
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PX = 297.3  # court pixels per joint rad; a positive joint angle moves the paddle up
+SHARED = "/dev/shm/pong"  # for page.py: status.json, picture.jpg; and from it: watched
+CAMERA = ((0x9A090C, 0), (0x9A090A, 0),  # no autofocus; focus far
+          (0x9A0901, 1), (0x9A0903, 0), (0x9A0902, 156),  # exposure by hand, the frame rate kept, 15.6 ms
+          (0x980913, 130), (0x98090C, 0), (0x98091A, 4500))  # fmt: skip # gain; white balance by hand, 4500 K
+PICTURES, APART = 12, 1 / 30  # what the network looks at: the last pictures 1/30 s apart, as it was trained
+YMIN, YMAX = 33.0, 326.0  # the paddle's middle, court pixels (the court is 640 x 360)
+
+
+class Track:
+    size = (640, 360)
+    name, runs_on = "hand-written, finds the ball by its colour", "CPU"
+
+    def __init__(self):
+        self.forget()
+
+    def forget(self):
+        self.seen = []
+
+    def __call__(self, court, t, paddle):
+        d = cv2.subtract(court[..., 2], court[..., 0])
+        d[:, :4] = d[:, -4:] = 0
+        d[:5] = d[-5:] = 0
+        _, v, _, (x, y) = cv2.minMaxLoc(d)
+        if v < 22:
+            self.seen = self.seen[-3:]
+            return None
+        x0, y0 = max(0, x - 9), max(0, y - 5)
+        w = d[y0 : y + 6, x0 : x + 10].astype(np.float32)
+        w[w <= 12] = 0
+        ys, xs = np.mgrid[: w.shape[0], : w.shape[1]]
+        bx, by = x0 + (xs * w).sum() / w.sum(), y0 + (ys * w).sum() / w.sum()
+        self.seen = [p for p in self.seen if t - p[0] < 0.16] + [(t, bx, by)]
+        if len(self.seen) < 4:
+            return None
+        a = np.array(self.seen)
+        vx = np.polyfit(a[:, 0] - t, a[:, 1], 1)[0]
+        vy = np.polyfit(a[:, 0] - t, a[:, 2], 1)[0]
+        if vx > -40:
+            return 180.0
+        span = 348.0
+        z = (by + vy * (bx - 14) / -vx - 6) % (2 * span)
+        return (2 * span - z if z > span else z) + 6
+
+
+def height(score):
+    """One score for each of 64 heights: the mean of those round the best one."""
+    best = int(score.argmax())
+    near = slice(max(0, best - 3), best + 4)
+    p = np.exp(score[near] - score[best])
+    return float((p * np.linspace(YMIN, YMAX, len(score))[near]).sum() / p.sum())
+
+
+class GpuEye(Segd):
+    """gpu/pong_eye.cpp, which is talked to like obot-segd."""
+
+    def __call__(self, court):
+        return np.frombuffer(self._ask(3, court.tobytes()), np.float32).reshape(-1, self.rows, self.columns)
+
+
+class CpuEye:
+    def __init__(self, path):
+        self.net = cv2.dnn.readNetFromONNX(path)
+
+    def __call__(self, court):
+        self.net.setInput(court.transpose(2, 0, 1)[None].astype(np.float32) / 255)
+        return self.net.forward()[0]
+
+
+class Net:
+    """The trained network, a folder: its eye (eye.bin for the GPU, eye.onnx for the CPU) says where ball and
+    paddles are in one picture; the small rest (player.npz), from the last pictures' answers, where to go.
+    It answers to every picture, however many there are a second, but looks back in the steps it was trained with."""
+
+    size = (320, 180)
+    name = "neural network"
+
+    def __init__(self, folder):
+        try:
+            self.eye, self.runs_on = GpuEye(os.path.join(HERE, "pong-eye"), os.path.join(folder, "eye.bin")), "GPU"
+        except (OSError, RuntimeError) as e:
+            print(f"no GPU, on the CPU instead: {e}", flush=True)
+            self.eye, self.runs_on = CpuEye(os.path.join(folder, "eye.onnx")), "CPU"
+        with np.load(os.path.join(folder, "player.npz")) as f:
+            self.layers = [(f[f"f_{k}_weight"], f[f"f_{k}_bias"]) for k in (0, 2, 4, 6)]
+        self.forget()
+
+    def forget(self):
+        self.seen = []  # (time, the ball's x and y, the machine's paddle, ours, the joint), all -1..1
+
+    def look(self, court):
+        """The middle of each of the eye's maps."""
+        maps = self.eye(court)
+        p = np.exp(maps - maps.max((1, 2), keepdims=True))
+        p /= p.sum((1, 2), keepdims=True)
+        x = p[0].sum(0) @ np.linspace(-1, 1, p.shape[2], dtype=np.float32)
+        return [x, *(p.sum(2) @ np.linspace(-1, 1, p.shape[1], dtype=np.float32))]
+
+    def back(self, t):
+        """What was seen now, 1/30 s ago, 2/30 s ago ...; zeros from before the play."""
+        a = np.float64(self.seen)
+        ago = t - APART * np.arange(PICTURES)
+        near = np.abs(a[:, 0] - ago[:, None]).argmin(1)
+        x = a[near, 1:].astype(np.float32)
+        x[ago < a[0, 0] - APART / 2] = 0
+        return x
+
+    def __call__(self, court, t, paddle):
+        self.seen = [s for s in self.seen if t - s[0] < APART * (PICTURES + 1)]
+        self.seen.append((t, *self.look(court), (paddle - 180) / 180))
+        m = self.back(t)
+        x = np.concatenate([m[:1], (m[:-1] - m[1:]) * 8]).ravel()
+        for k, (w, b) in enumerate(self.layers):
+            x = w @ x + b
+            if k < len(self.layers) - 1:
+                x = np.maximum(x, 0)
+        return height(x)
+
+
+class Where:
+    """Where the court is in the picture. Looked for when the court's lines and letters are no longer where they
+    were, next to the game; otherwise only now and then."""
+
+    LIKE = 0.85
+
+    def __init__(self, size):
+        self.size, self.court, self.lock = size, Court(), threading.Condition()
+        self.picture, self.mark, self.found, self.looks, self.moves = None, None, False, 0, 0
+        self.bad, self.checked, self.looked, self.busy = 0, 0.0, 0.0, False
+        self._use(self.court.corners)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _use(self, corners):
+        w, h = self.size
+        self.corners = np.float32(corners)
+        # Averaged down from twice the size if the camera shows the court much larger than it is wanted.
+        wide = np.linalg.norm(self.corners[1] - self.corners[0]) / 2
+        self.ss = 2 if wide > 1.8 * w else 1
+        to = np.float32([[0, 0], [w, 0], [w, h], [0, h]]) * self.ss
+        self.map = (cv2.getPerspectiveTransform(self.corners / 2, to), self.ss)
+
+    def straight(self, picture):
+        """The court from the front, of a picture 640 wide."""
+        w, h = self.size
+        m, ss = self.map
+        court = cv2.warpPerspective(picture, m, (w * ss, h * ss))
+        return cv2.resize(court, (w, h), interpolation=cv2.INTER_AREA) if ss > 1 else court
+
+    def _edges(self, court):
+        g = cv2.resize(court, (320, 180))[..., 1].astype(np.float32)
+        return np.concatenate([g[:11].ravel(), g[169:].ravel()])  # the lines, the title, the names
+
+    def check(self, picture, court, t):
+        """Call with every picture: does next to nothing most of the time."""
+        if t - self.checked < 0.15 or self.busy:
+            return
+        self.checked = t
+        ok = False
+        if self.mark is not None:
+            e = self._edges(court)
+            ok = e.std() > 1 and float(np.corrcoef(e, self.mark)[0, 1]) > self.LIKE
+        self.bad = 0 if ok else self.bad + 1
+        if ok:
+            self.found = True
+        if t - self.looked > (10 if ok else 0.25) and (ok or self.bad >= 2 or self.mark is None):
+            with self.lock:
+                self.looked, self.busy, self.picture = t, True, picture
+                self.lock.notify()
+
+    def _run(self):
+        while True:
+            with self.lock:
+                self.lock.wait_for(lambda: self.picture is not None)
+                picture, self.picture = self.picture, None
+            self.looks += 1
+            if self.court.update(picture):
+                if np.abs(self.court.corners - self.corners).max() > 2.5:  # less is the finder's own noise
+                    self.moves += 1
+                    self._use(self.court.corners)
+                self.mark, self.found = self._edges(self.straight(picture)), True
+            elif self.bad >= 2:
+                self.found = False
+            self.busy = False
+
+
+class Webcam:
+    """The JPEGs as they come from the webcam, always the newest, each with the time it was taken. The webcam has
+    60 a second only at this size."""
+
+    name = "1280 x 720"
+
+    def __init__(self):
+        device = os.path.realpath(glob.glob("/dev/v4l/by-id/usb-046d*index0")[0])
+        self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2, [
+            cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"), cv2.CAP_PROP_FRAME_WIDTH, 1280,
+            cv2.CAP_PROP_FRAME_HEIGHT, 720, cv2.CAP_PROP_FPS, 60])  # fmt: skip
+        if not self.cap.isOpened():
+            raise OSError(f"{device}: cannot open the webcam")
+        self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
+        # A short exposure, for a sharp ball, with gain to make up for it.
+        with open(device, "rb+", buffering=0) as f:
+            for control, value in CAMERA:
+                try:
+                    fcntl.ioctl(f, 0xC008561C, struct.pack("<Ii", control, value))  # VIDIOC_S_CTRL
+                except OSError as e:
+                    print(f"webcam: control {control:#x}: {e}", flush=True)
+        self.new, self.jpeg, self.stop = threading.Condition(), None, False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while not self.stop:
+            ok, jpeg = self.cap.read()
+            if not ok:
+                time.sleep(0.05)
+                continue
+            with self.new:
+                self.jpeg = np.asarray(jpeg).ravel().copy(), self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1e3
+                self.new.notify()
+
+    def read(self, timeout=0.2):
+        with self.new:
+            self.new.wait_for(lambda: self.jpeg is not None, timeout)
+            jpeg, self.jpeg = self.jpeg, None
+        return jpeg
+
+    def close(self):
+        self.stop = True
+        self.thread.join(3)
+        self.cap.release()
+
+
+def decode(jpeg):
+    """640 x 360: half the size costs far less to decode, and is enough."""
+    picture = cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2)
+    return picture if picture is not None and picture.shape[:2] == (360, 640) else None
+
+
+def put(name, data):
+    path = f"{SHARED}/{name}"
+    with open(path + ".part", "wb") as f:
+        f.write(data)
+    os.replace(path + ".part", path)
+
+
+class Report:
+    """What page.py shows."""
+
+    def __init__(self, policy, where, score):
+        self.policy, self.where, self.score = policy, where, score
+        self.times, self.took, self.told, self.looked, self.eyes = [], [], 0.0, 0.0, False
+        self.camera, self.waiting = "none", ""
+
+    def watched(self):
+        """Has page.py somebody to show the pictures to?"""
+        t = time.time()
+        if t - self.looked > 0.25:
+            self.looked = t
+            try:
+                self.eyes = t - os.stat(f"{SHARED}/watched").st_mtime < 3
+            except OSError:
+                self.eyes = False
+        return self.eyes
+
+    def picture(self, jpeg, t, took=None):
+        self.times = [x for x in self.times if t - x < 2] + [t]
+        if took is not None:
+            self.took = self.took[-60:] + [took]
+        if self.watched():
+            put("picture.jpg", memoryview(jpeg))
+
+    def tell(self, force=False):
+        t = time.time()
+        if t - self.told < 0.5 and not force:
+            return
+        self.told, s = t, self.score
+        put("status.json", json.dumps({
+            "time": t, "policy": self.policy.name, "runs_on": self.policy.runs_on, "camera": self.camera,
+            "fps": round(len(self.times) / 2), "ms": round(1e3 * float(np.median(self.took))) if self.took else None,
+            "court": bool(self.where.found), "corners": self.where.corners.round().astype(int).tolist(),
+            "waiting": self.waiting,
+            "score": {"ours": s.ours, "machine": s.machine, "won": s.won, "lost": s.lost, "points": s.points},
+        }).encode())  # fmt: skip
+
+
+def find_home(robot, shm):
+    """The display takes the joint's angle at the start of its game as the middle of the court, and the game
+    starts with the daemon: so that angle is noted once for each daemon."""
+    path = f"/dev/shm/{shm}.home"
+    if os.path.exists(path):
+        with open(path) as f:
+            pid, q = f.read().split()
+        if int(pid) == robot.daemon_pid:
+            return float(q)
+    home = float(robot.state()["q"][0])
+    with open(path, "w") as f:
+        f.write(f"{robot.daemon_pid} {home}")
+    return home
+
+
+class Player:
+    def __init__(self, args):
+        self.args, self.policy = args, Track() if args.policy == "track" else Net(args.policy)
+        self.robot = Robot(args.shm)
+        if self.robot.wait_for(lambda s: s["mode"] != RobotMode.INIT, 3) is None:
+            sys.exit("the daemon is not ready")
+        self.home = find_home(self.robot, args.shm)
+        self.where, self.score = Where(self.policy.size), Score()
+        self.report = Report(self.policy, self.where, self.score)
+        self.source, self.command = None, self.robot.new_command()
+        self.command["joint_mode"][0] = JointMode.POSITION
+
+    def go(self, y, request=Request.NONE):
+        self.command["q"][0] = self.home + (180.0 - y) / PX
+        self.robot.send(self.command, request)
+
+    def mode(self):
+        """The daemon's mode; ends the program if there is no use going on."""
+        if not self.robot.alive():
+            sys.exit("the daemon has stopped")
+        state = self.robot.state()
+        if state["joint_fault"][0] & 1:
+            # The board was off, and has to find its electrical zero again before it may be
+            # enabled. start.sh does that.
+            sys.exit("the motor does not answer: starting anew")
+        return state["mode"], float(state["q"][0])
+
+    def use(self, source):
+        if self.source is not None:
+            self.source.close()
+        self.source = source
+        self.report.camera = source.name if source else "none"
+
+    def take_webcam(self):
+        if self.source is None:
+            try:
+                self.use(Webcam())
+            except (OSError, IndexError) as e:
+                print("webcam:", e, flush=True)
+        self.report.waiting = "" if self.source else "No webcam"
+        return self.source is not None
+
+    def look(self, jpeg, t, playing=False):
+        """One picture: straightened, the score read now and then."""
+        picture = decode(jpeg)
+        if picture is None:
+            return None
+        court = self.where.straight(picture)
+        self.where.check(picture, court, t)
+        if t - self.score_read > 0.15 and self.where.found:
+            self.score_read = t
+            small = court if court.shape[0] == 180 else cv2.resize(court, (320, 180), interpolation=cv2.INTER_AREA)
+            s = self.score
+            before = s.won, s.lost, list(s.points)
+            s.read(small)
+            if not playing:  # the game goes on without us: those points are nobody's merit
+                s.won, s.lost, s.points = before
+        return court
+
+    score_read = 0.0
+
+    def play(self, seconds=None, record=None):
+        """Until the joint is no longer enabled, or for that long."""
+        if not self.take_webcam():
+            time.sleep(0.5)
+            return
+        self.policy.forget()
+        video, frames, log, states = None, [], [], []
+        if record:
+            os.makedirs(record, exist_ok=True)
+            video = open(os.path.join(record, "frames.bin"), "wb")
+        if seconds:
+            self.go(180.0, Request.ENABLE)
+        goal, start, last = 180.0, time.time(), time.time()
+        self.robot.read()
+        while not seconds or time.time() - start < seconds:
+            jpeg, taken = self.source.read() or (None, 0)
+            t = time.time()
+            mode, q = self.mode()
+            if mode != RobotMode.ACTIVE and (not seconds or t - start > 0.5):
+                break
+            if jpeg is None:
+                if t - last > 2:  # nothing is sent, so the daemon holds the joint
+                    print("no pictures: opening the webcam again", flush=True)
+                    last = t
+                    self.use(None)
+                    if not self.take_webcam():
+                        sys.exit("no webcam")
+                self.report.tell()
+                continue
+            last = t
+            court = self.look(jpeg, t, playing=True)
+            paddle = float(np.clip(180.0 - PX * (q - self.home), YMIN, YMAX))
+            y = None if court is None else self.policy(court, taken, paddle)
+            if y is not None and np.isfinite(y):
+                goal = float(np.clip(y, YMIN, YMAX))
+            self.go(goal)
+            took = time.time() - t
+            self.report.picture(jpeg, t, took)
+            self.report.tell()
+            if video:
+                log.append((t, goal, paddle, took))
+                frames.append((taken, 0, video.tell(), jpeg.size))
+                video.write(jpeg.tobytes())
+                states.append(np.abs(self.robot.read()["qd"][:, 0]).max(initial=0))
+        if log:
+            a = np.array(log)
+            print(f"{len(a)} pictures at {len(a) / (a[-1, 0] - a[0, 0]):.1f}/s, {np.median(a[:, 3]) * 1e3:.1f} ms each "
+                  f"(worst {a[:, 3].max() * 1e3:.0f}), joint speed up to {max(states):.2f} rad/s")  # fmt: skip
+            video.close()
+            np.savez(os.path.join(record, "log.npz"), frames=np.array(frames), targets=a, home=self.home,
+                     corners=self.where.corners)  # fmt: skip
+        s = self.score
+        print(f"points {s.points[0]} : {s.points[1]}, matches {s.won} : {s.lost}; court looked for {self.where.looks} "
+              f"times, moved {self.where.moves}", flush=True)  # fmt: skip
+
+    def serve(self):
+        checked = tried = 0.0
+        while True:
+            mode, _ = self.mode()
+            if mode == RobotMode.ACTIVE:
+                print(time.strftime("%H:%M:%S"), "playing", flush=True)
+                self.play()
+                print(time.strftime("%H:%M:%S"), "not enabled", flush=True)
+                continue
+            self.report.tell()
+            t = time.time()
+            if self.source is None:
+                if t - tried > 2:
+                    tried = t
+                    self.take_webcam()
+                time.sleep(0.05)
+                continue
+            jpeg, _ = self.source.read() or (None, 0)
+            if jpeg is None:
+                if t - tried > 2:
+                    self.use(None)  # unplugged? opened anew
+                continue
+            tried = t
+            self.report.picture(jpeg, t)
+            if t - checked > (0.2 if self.report.watched() else 3):
+                checked = t
+                self.look(jpeg, t)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("policy")
+    ap.add_argument("--serve", action="store_true", help="play whenever the joint has been enabled by somebody else")
+    ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--record", metavar="DIR")
+    ap.add_argument("--shm", default="obot_pong")
+    args = ap.parse_args()
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda *a: sys.exit(1))
+    cv2.setNumThreads(1)
+    os.makedirs(SHARED, exist_ok=True)
+    player = Player(args)
+    try:
+        if args.serve:
+            player.serve()
+        else:
+            player.play(args.seconds, args.record)
+    finally:
+        player.robot.disable()
+        player.use(None)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("stopped")

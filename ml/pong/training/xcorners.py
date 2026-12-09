@@ -1,0 +1,2 @@
+import sys; from corners import *
+n=Finder(); n.load_state_dict(torch.load(sys.argv[1],map_location='cpu')); n.eval(); x=torch.rand(1,3,180,320); torch.onnx.export(n,x,sys.argv[2],input_names=['picture'],output_names=['corners'],opset_version=17,dynamo=False); c=cv2.dnn.readNetFromONNX(sys.argv[2]); c.setInput(x.numpy()); print('difference',np.abs(c.forward().ravel()-n(x).detach().numpy().ravel()).max())

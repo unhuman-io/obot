@@ -1,0 +1,30 @@
+#!/bin/bash
+# Runs on the rig: the CAN interface, the drive's current limit, its electrical zero, then
+# the pong daemon in the foreground. Ctrl-C (or SIGTERM) leaves the motor open.
+#
+#   start.sh [OBOT_RTD [CONFIG]]
+set -eu
+rtd="${1:-obot-rtd}"; config="${2:-/etc/obot/pong.toml}"; amps=1.5
+. "$(dirname "$(readlink -f "$0")")/rig.sh"; can=$CAN
+ask() { motor_util -f $can --no-list --set-api "$1" | tail -1; }
+lock() { motor_util -f $can --no-list set --mode "$1" --current "$2" > /dev/null; }
+
+# Sending at 8 Mbit/s reaches this board only with the data sample point at 0.6 or earlier.
+if ! ip -d link show $can | grep -q "UP.*" || ! ip -d link show $can | grep -q "dbitrate 8000000 dsample-point 0.500"; then
+    ip link set $can down
+    ip link set $can type can bitrate 1000000 sample-point 0.7 sjw 10 \
+        dbitrate 8000000 dsample-point 0.5 dsjw 2 fd on restart-ms 100
+    ip link set $can txqueuelen 100 up
+    sleep 0.3
+fi
+ask "max=$amps" > /dev/null
+if [ "$(ask electrical_zero_pos)" = 0 ]; then
+    # The drive does not know its electrical zero after a power-up: hold one phase and let it look.
+    echo "phase lock"
+    trap 'lock open 0' EXIT
+    for a in 0.3 0.6 0.9 1.2 1.5 1.5 1.5; do lock phase_lock $a; sleep 0.3; done
+    lock open 0
+    trap - EXIT
+    [ "$(ask electrical_zero_pos)" != 0 ] || { echo "phase lock failed" >&2; exit 1; }
+fi
+exec "$rtd" --config "$config"

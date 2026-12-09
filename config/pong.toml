@@ -1,0 +1,40 @@
+# The pong rig: one T-Motor with the obot3 tmotor_driver firmware, node 3 on the CAN
+# adapter of an AGX Orin, next to a display that plays pong ("JOINT RALLY") while a node answers commands
+# at more than 60 Hz. The joint moves the left paddle. See docs/pong.md.
+#
+# Its own shared memory name, so it runs next to the robot's own daemon.
+
+[robot]
+name = "pong"
+shm_name = "obot_pong"
+period_us = 2000              # 500 Hz
+command_timeout_ms = 150
+comm_timeout_cycles = 25      # 50 ms
+
+[rt]
+cpu = 7                       # the isolated CPU 11 is off in the Orin's default power mode
+priority = 70
+
+[[bus]]
+name = "can"
+interface = "kvaser0"
+bitrate = 1000000
+data_bitrate = 8000000
+
+[[joint]]
+name = "paddle"
+bus = "can"
+id = 3
+gear_ratio = 6.0
+torque_constant = 0.05        # N m / A, VERIFY: only used to report torque
+position_controller = "drive" # this firmware has no STATE controller
+velocity_filter_hz = 30       # its own velocity is raw encoder steps, 14 rad/s at standstill
+idle = "open"
+q_min = -3.0                  # rad. The motor is free to spin: these only bound a mistake.
+q_max = 3.0
+limit_margin = 0.3
+qd_max = 1.5                  # rad/s and rad/s^2: the motor is not mounted, so it is kept gentle
+qdd_max = 8.0
+tau_max = 1.0
+kp = 1.0                      # not used by the drive's controller; its current limit is its `max`
+kd = 0.1

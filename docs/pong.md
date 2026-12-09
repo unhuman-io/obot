@@ -1,0 +1,65 @@
+# Pong
+
+A motor on CAN moves the left paddle of a pong game on a display; a webcam looks at the
+display; a network decides from the pictures where the paddle goes. On an AGX Orin with the
+image of `os/`, a Kvaser U100 and a Logitech C922.
+
+    webcam -> play.py: court.py finds the court, the network says a height
+           -> shared memory -> obot-rtd (config/pong.toml), 500 Hz -> CAN -> node 3 -> display
+
+**Use:** open http://RIG:8081/ and press Enable; Disable or Stop ends it. The service `pong`
+(`ml/pong/pong.sh serve`) starts with the rig and never enables the joint itself. Without the
+page: stop the service, then `pong.sh [net|track] [SECONDS] [RECORDING]`.
+`ml/pong/deploy.sh [HOST] [KVASER_USB.KO]` installs it all from the PC that built the image;
+`install.sh --remove` in `~/pong` on the rig undoes it.
+
+## Things to know
+
+- **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The pictures are pushed over a
+  websocket as they come, and the page connects anew when they stop. Points are read off the
+  display (`score.py`), and counted only while playing.
+- **Frame rate:** the player answers to every picture and looks back in steps of 1/30 s, so it can take
+  60 a second. It asks for 60 (1280 x 720), and the C922 agrees, but sends 30 whatever its exposure, gain
+  and other settings; the same on two computers. A camera that does send 60 has not been tried.
+- **Camera position:** `court.py` finds the court, with a small network (`corners.onnx`,
+  `training/corners.py`) and the court's lines. On recorded pictures turned and tilted at random by
+  computer: found in about 84 % (87-91 % up to 30 degrees, 72 % from 90 to 180), more than 8 px off
+  in 2 %. The whole court has to be in view.
+- **Kvaser U100:** Linux 6.8's own `kvaser_usb`, which the image did not have (it is in `obot-can.cfg`
+  now). `install.sh` names it `kvaser0`: as `can2` the robot's own daemon would take it for the base.
+- **8 Mbit/s** reaches the board only with the data sample point at 0.6 or earlier (0.7: nothing), with this adapter and with a PCAN-USB FD.
+  `start.sh` sets 0.5. `motor_util -f kvaser0` works.
+- **Firmware** (`obot3_tmotor_driver`): no STATE controller, so `position_controller = "drive"`;
+  its velocity is raw encoder steps, so `velocity_filter_hz`. It has no command timeout: if the
+  daemon is killed (not stopped), the motor keeps its last position target. After each power-up
+  it needs a phase lock, which `start.sh` does: the motor may twitch then.
+- **Limits:** 1.5 rad/s, 8 rad/s^2, 1.5 A, because the motor is not mounted.
+
+## The network
+
+The machine's paddle follows the ball's height at no more than about 180 px/s (the court is
+640 x 360), and the ball can climb at 300. So it is beaten by taking the ball away from the
+paddle's middle. Outgoing vertical speed is about 1.07 x incoming + 7.4 x offset, up to 300.
+
+`training/` (paths are those of the PC it was made on; recordings in `~/obot-data/pong`):
+`sim.py` is the game as fitted to recordings, with a planner that chooses the offset;
+`render.py` draws it as the webcam sees it. `eye.py` trains a small convolutional network to
+say where ball and paddles are, on rendered pictures only. `head.py` trains the player, on
+the eye's last 12 answers and the joint's position, to do as the planner does in games it
+plays itself. `export.py` joins the two into one ONNX file.
+
+| on the real display | points | time |
+|---|---|---|
+| `track`, hand-written: the paddle's middle to where the ball will be | 15 : 3 | 375 s |
+| network, on the CPU | 11 : 0 | 120 s |
+| network, its eye on the GPU | 11 : 0 | 120 s |
+| the same on the Orin | 13 : 0 | 125 s |
+| the same, looking back by time | 14 : 0 | 122 s |
+
+The network's score is read off the display's digits. The first three were on a Jetson Nano, where this began.
+
+## On the GPU
+
+`net/` is the network in two parts (`training/gpu.py`): `eye.bin` runs in `pong-eye` (`gpu/`, TensorRT 10),
+`player.npz` in numpy. If the GPU cannot be used the player says so and runs `eye.onnx` on the CPU. On the
+Orin: 8 ms a picture with decoding and all, under half a core for everything, the page included.

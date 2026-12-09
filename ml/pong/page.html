@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pong</title>
+<style>
+  :root { color-scheme: dark; --line: #26304a; --dim: #93a0bd; --green: #a5d68c; --amber: #f0b45a; --red: #f0746a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b1020; color: #e8ecf6; font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 1060px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; justify-content: space-between; }
+  h1 { font-size: 1.25rem; margin: 0; }
+  #mode { font-weight: 600; }
+  #score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; text-align: center;
+           border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+  #score b { font-size: 3rem; line-height: 1.1; display: block; font-variant-numeric: tabular-nums; }
+  #score small, dt, #note { color: var(--dim); }
+  #us b { color: var(--green); }
+  figure { margin: 0; position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; }
+  figure canvas { width: 100%; height: 100%; display: block; object-fit: contain; }
+  figure svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  polygon { fill: none; stroke: var(--green); stroke-width: 3; stroke-dasharray: 10 8; }
+  polygon.lost { stroke: var(--amber); }
+  #stale { position: absolute; left: 12px; bottom: 12px; background: #000c; color: var(--amber); padding: 4px 10px; border-radius: 6px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+  button { font: inherit; font-weight: 600; min-height: 48px; padding: 0 26px; border-radius: 8px; border: 1px solid var(--line);
+           background: #18213a; color: inherit; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  button:focus-visible { outline: 3px solid #8db4ff; outline-offset: 2px; }
+  #enable { background: #2c6b35; } #stop { background: #a5322b; margin-left: auto; }
+  dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 1px;
+       background: #111830; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  dl div { box-shadow: 0 0 0 1px var(--line); padding: 10px 14px; } dt { font-size: .85rem; } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .good { color: var(--green); } .warn { color: var(--amber); } .bad { color: var(--red); }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <header><h1>Pong: motor against machine</h1><span id="mode" role="status">connecting</span></header>
+  <section id="score" aria-label="Score">
+    <div id="us"><b>–</b>Motor<br><small id="uswon"></small></div><small id="points"></small>
+    <div id="them"><b>–</b>Machine<br><small id="themwon"></small></div>
+  </section>
+  <div class="buttons">
+    <button id="enable">Enable</button><button id="disable">Disable</button>
+    <button id="clear" hidden>Clear</button><button id="stop">Stop</button>
+  </div>
+  <div id="note"></div>
+  <figure><canvas id="picture" width="1280" height="720" role="img" aria-label="The webcam's picture of the court"></canvas><svg viewBox="0 0 1280 720"><polygon id="court" points=""/></svg>
+    <span id="stale" hidden></span></figure>
+  <dl id="facts"></dl>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const MODES = { off: ["Motor daemon not running", "bad"], init: ["Starting", "warn"], idle: ["Ready, motor off", ""],
+                active: ["Playing", "good"], fault: ["Fault", "bad"], estop: ["Stopped", "bad"] };
+for (const what of ["enable", "disable", "stop", "clear"])
+  $(what).onclick = async () => {
+    try {
+      const r = await fetch("/press/" + what, { method: "POST" });
+      if (!r.ok) $("note").textContent = await r.text();
+    } catch { $("note").textContent = "The rig did not get that: no connection."; }
+    refresh();
+  };
+
+function facts(rows) {
+  $("facts").replaceChildren(...rows.filter(Boolean).map(([name, value, look]) => {
+    const div = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name; dd.textContent = value; dd.className = look || ""; div.append(dt, dd); return div;
+  }));
+}
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("/status", { signal: AbortSignal.timeout(3000) })).json(); }
+  catch { $("mode").textContent = "No connection to the rig"; $("mode").className = "bad"; return; }
+  const m = s.motor, p = s.player && s.player.age < 5 ? s.player : null, [text, look] = MODES[m.mode] || [m.mode, ""];
+  const playing = m.mode === "active";
+  $("mode").textContent = playing && p && p.waiting ? p.waiting : text; $("mode").className = look;
+  $("enable").disabled = m.mode !== "idle" || !p; $("disable").disabled = !playing;
+  $("clear").hidden = m.mode !== "fault" && m.mode !== "estop"; $("stop").disabled = m.mode === "off";
+  $("note").textContent = m.fault ? "Fault: " + m.fault + ". Press Clear, then Enable."
+    : m.mode === "estop" ? "Press Clear, then Enable, to play again."
+    : !p ? "The player is not running. It starts again by itself within some seconds." : "";
+  const score = p && p.score;
+  $("us").firstChild.textContent = score && score.ours !== null ? score.ours : "–";
+  $("them").firstChild.textContent = score && score.machine !== null ? score.machine : "–";
+  $("uswon").textContent = score ? "matches won: " + score.won : ""; $("themwon").textContent = score ? "matches won: " + score.lost : "";
+  $("points").textContent = score ? `points while playing ${score.points[0]} : ${score.points[1]}` : "";
+  const c = p && p.corners;
+  $("court").setAttribute("points", c ? c.map((q) => q.join(",")).join(" ") : ""); $("court").classList.toggle("lost", !!p && !p.court);
+  facts([
+    p && ["Network runs on", p.runs_on, p.runs_on === "GPU" ? "good" : "warn"],
+    p && ["Player", p.policy],
+    p && ["Network", playing ? `${p.fps} pictures a second, ${p.ms} ms each` : "waits for Enable"],
+    p && ["Court", p.court ? "found" : "looking for it: the whole court has to be in view", p.court ? "good" : "warn"],
+    p && ["Webcam", p.waiting || `${p.camera}, ${p.fps} a second`],
+    ["This page shows", `${shown.length} pictures a second`],
+    m.mode !== "off" && ["Motor", `${m.position} rad, ${m.speed} rad/s`],
+    m.mode !== "off" && ["Motor control", `obot-rtd, ${m.rate} Hz on CAN`],
+    s.cpu.length && ["CPU cores", s.cpu.map((v) => v + "\u00a0%").join("  "), s.cpu.slice(0, 3).every((v) => v > 90) ? "warn" : ""],
+    s.gpu !== null && ["GPU", s.gpu + " %"],
+  ]);
+}
+
+// The pictures are pushed; each is answered once it is on the screen. If they stop, the connection is made anew.
+let socket = null, newest = performance.now(), heard = 0, shown = [];
+const canvas = $("picture").getContext("2d", { alpha: false, desynchronized: true });
+function connect() {
+  const ws = socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/pictures");
+  ws.binaryType = "blob"; heard = performance.now();
+  ws.onmessage = async (e) => {
+    heard = performance.now();
+    try {
+      const picture = await createImageBitmap(e.data);
+      canvas.drawImage(picture, 0, 0, 1280, 720); picture.close(); newest = performance.now(); shown.push(newest);
+    } catch { /* a broken picture: the next one will do */ }
+    if (ws.readyState === 1) ws.send("");
+  };
+  ws.onclose = () => { if (socket === ws) socket = null; };
+}
+setInterval(() => {
+  if (document.hidden) { if (socket) { socket.close(); socket = null; } newest = performance.now(); return; }
+  if (socket && performance.now() - heard > 3000) { socket.close(); socket = null; }
+  if (!socket) connect();
+}, 500);
+setInterval(() => {
+  const now = performance.now(), age = (now - newest) / 1000;
+  shown = shown.filter((t) => now - t < 1000);
+  $("stale").hidden = age < 2; $("stale").textContent = `No new picture for ${Math.round(age)} s`;
+}, 100);
+connect(); refresh(); setInterval(refresh, 500);
+</script>
+</html>
