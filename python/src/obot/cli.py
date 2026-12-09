@@ -115,6 +115,32 @@ def cmd_ui(args) -> int:
     return 0
 
 
+def cmd_voice(args) -> int:
+    import asyncio
+
+    from .voice import audio
+
+    audio.use_newer_runtime()   # (may start this program again: before anything else)
+    tools = config_module.load(args.config)
+    if args.say:
+        speaker = audio.Speaker(args.device or tools.voice.device or audio.find_device(), tools.voice.voice,
+                                tools.voice.rate, piper=tools.voice.piper)
+        speaker.wait_for_piper()
+        speaker.say(args.say, urgent=True)
+        time.sleep(0.2)
+        speaker.wait()
+        for error in (speaker.error, speaker.piper_error):
+            if error:
+                print(f"obot voice: {error}", file=sys.stderr)
+        return 1 if speaker.error else 0
+    from .voice import service
+
+    try:
+        return asyncio.run(service.run(tools.voice, args.url, args.device, args.hear, args.keep_sound))
+    except KeyboardInterrupt:
+        return 0
+
+
 def cmd_teleop(args) -> int:
     from .teleop.joystick import Joystick
     from .teleop.mapper import InputWatch, TeleopMapper
@@ -246,6 +272,19 @@ def main(argv: list[str] | None = None) -> int:
                          "room as the cameras would see it turning on the spot; FILE.npz plays depth pictures "
                          "recorded on a robot (and a test pattern for colour)")
     ui.set_defaults(func=cmd_ui)
+
+    voice = sub.add_parser("voice", help="spoken commands, and what happens said aloud (with obot ui running)")
+    voice.add_argument("--url", default="http://127.0.0.1:8080", help="the page server (http://127.0.0.1:8080)")
+    voice.add_argument("--device", help="ALSA device of the microphone and loudspeaker (default: [voice] device, "
+                                        "or the first USB sound card)")
+    voice.add_argument("--say", metavar="TEXT", help="say this and end: is the loudspeaker heard?")
+    voice.add_argument("--hear", metavar="FILE.wav", help="take this recording for the microphone, do what it "
+                                                          "says, and end")
+    voice.add_argument("--keep-sound", metavar="FOLDER", help="keep what the microphone hears there (2 MB a "
+                                                              "minute, 300 MB at most), with what was heard, "
+                                                              "said and how the base moved: to find out why "
+                                                              "something was not understood")
+    voice.set_defaults(func=cmd_voice)
 
     teleop = sub.add_parser("teleop", help="drive with a controller connected to this machine")
     teleop.add_argument("--joystick", help="device, e.g. /dev/input/js0 (default: first found)")

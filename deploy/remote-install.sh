@@ -7,6 +7,7 @@
 #   OBOT_FORCE_CONFIG  1: replace an existing /etc/obot/robot.toml
 #   OBOT_TOOLS    1: install the Python tools and the operator page service
 #   OBOT_GPU      1: install TensorRT, and fetch the segmentation network and make it ready
+#   OBOT_VOICE    1: install what obot voice needs and its service (kept on later deployments)
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 user="${SUDO_USER:?run with sudo from the login user}"
@@ -66,14 +67,24 @@ id obot >/dev/null 2>&1 || useradd --system --no-create-home --gid obot --shell 
 usermod -aG obot "$user"
 install -m 0644 "$here/obot-rtd.service" /etc/systemd/system/obot-rtd.service
 
+# obot voice: asked for now, or installed by an earlier deployment.
+voice=0 voice_failed=0
+if [ "${OBOT_TOOLS:-1}" = 1 ] && { [ "${OBOT_VOICE:-0}" = 1 ] || [ -d /var/lib/obot/voice ]; }; then
+    voice=1
+    echo "== voice"
+    sh "$here/fetch-voice.sh" >/dev/null || voice_failed=1
+fi
+extras="ui,log"
+[ "$voice" = 1 ] && extras="ui,log,voice"
+
 if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     echo "== python tools"
     # The OS's own Python may be too old (3.6 on L4T R32); uv brings one.
-    sudo -u "$user" -H sh -c '
+    sudo -u "$user" -H OBOT_EXTRAS="$extras" sh -c '
         set -e
         [ -x "$HOME/.local/bin/uv" ] || curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1
         [ -x "$HOME/obot-venv/bin/python" ] || "$HOME/.local/bin/uv" venv -q --python 3.12 "$HOME/obot-venv"
-        install="$HOME/.local/bin/uv pip install -q -p $HOME/obot-venv --reinstall-package obot '"$here"'/python[ui,log]"
+        install="$HOME/.local/bin/uv pip install -q -p $HOME/obot-venv --reinstall-package obot '"$here"'/python[$OBOT_EXTRAS]"
         # A robot without internet access can still be updated from what uv has cached.
         # If neither works the environment itself may be damaged (an install cut short by
         # a power loss leaves empty files): build it again once.
@@ -85,6 +96,10 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
         }
     '
     sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-ui.service" > /etc/systemd/system/obot-ui.service
+    if [ "$voice" = 1 ]; then
+        sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-voice.service" \
+            > /etc/systemd/system/obot-voice.service
+    fi
 fi
 
 reboot_needed=0
@@ -122,11 +137,19 @@ systemctl restart obot-rtd
 if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     systemctl enable -q obot-ui
     systemctl restart obot-ui
+    if [ "$voice" = 1 ]; then
+        systemctl enable -q obot-voice
+        systemctl restart obot-voice
+    fi
 fi
 [ "$reboot_needed" = 1 ] && echo "REBOOT NEEDED for the CPU isolation to take effect"
 status=0
 if [ -e "$here/firmware/failed" ]; then
     echo "FIRMWARE: at least one motor board could not be loaded (see above)" >&2
+    status=1
+fi
+if [ "$voice_failed" = 1 ]; then
+    echo "VOICE: what obot voice needs could not be fetched (see above); the rest is installed" >&2
     status=1
 fi
 if [ "$gpu_failed" = 1 ]; then

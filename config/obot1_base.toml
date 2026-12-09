@@ -131,6 +131,14 @@ color = "d435"                # colours the 3D points
 model = "/var/lib/obot/models/FCN-ResNet18-SUN-RGBD-512x400/fcn_resnet18.onnx"
 rate = 3.0                    # pictures a second (one takes the GPU 40 ms on a Jetson Nano)
 
+# Spoken commands and announcements (obot voice; deploy.sh --voice installs it): "robot
+# forward one meter", "stop"; and it says when the robot stops, arrives or cannot go on.
+# The microphone and loudspeaker are the first USB sound card unless `device` names one.
+[voice]
+name = "robot"                # what a command begins with
+battery_low = 34.0            # V: "battery low" is said below this. A guess for a 10-cell
+                              # pack (42 V full): set it to what this robot's battery needs
+
 # The map of what the depth cameras have seen. These are the defaults.
 [world]
 voxel = 0.03                  # m: size of a map cell

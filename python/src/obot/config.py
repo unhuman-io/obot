@@ -104,6 +104,31 @@ class ArmConfig:
 
 
 @dataclass
+class VoiceConfig:
+    """Spoken commands and announcements ([voice] in the configuration; `obot voice`)."""
+
+    name: str = "robot"  # what a command begins with ("robot forward one meter")
+    # Words the recogniser gives for the name when it mishears it ("around" for "r one"): they
+    # count as the name at the start of a sentence that is a command
+    heard_as: list[str] = field(default_factory=list)
+    # Do not listen while speaking: for a microphone that hears the robot's own loudspeaker (a
+    # speakerphone takes that out itself, and can then hear "stop" while the robot talks)
+    mute_while_speaking: bool = False
+    device: str = ""  # ALSA device of the microphone and loudspeaker (default: the first USB sound card)
+    model: str = "/var/lib/obot/voice/vosk-model-small-en-us-0.15"  # the recogniser's model (deploy.sh --voice)
+    # A second recogniser that hears each finished sentence again and gets it right more often (Whisper,
+    # as CTranslate2 has it): used if the folder and CTranslate2 are there
+    whisper: str = "/var/lib/obot/voice/whisper-tiny.en"
+    whisper_threads: int = 3
+    # Piper's voice (an .onnx file): what speaks, if it and Piper are installed (deploy.sh --voice)
+    piper: str = "/var/lib/obot/voice/en_US-lessac-medium.onnx"
+    voice: str = "en-us"  # espeak-ng's voice: what speaks otherwise
+    rate: int = 160  # words a minute, of espeak-ng
+    battery_low: float = 0.0  # V: said when the motor boards measure less (0: never)
+    explore_radius: float = 4.0  # m: how far "explore" maps from where the robot stands
+
+
+@dataclass
 class ToolsConfig:
     shm_name: str = "obot"
     base_v_max: float = 0.5
@@ -114,6 +139,7 @@ class ToolsConfig:
     urdf: str | None = None  # robot model for the operator page, [model] urdf = "..."
     world: WorldConfig = field(default_factory=WorldConfig)
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
 
 
 def find_config(path: str | None = None) -> str | None:
@@ -160,6 +186,14 @@ def load(path: str | None = None) -> ToolsConfig:
     for key, kind in (("model", str), ("engine", str), ("rate", float), ("camera", str)):
         if key in segmentation:
             setattr(config.segmentation, key, kind(segmentation[key]))
+    voice = doc.get("voice", {})
+    for key, kind in (("name", str), ("heard_as", list), ("mute_while_speaking", bool), ("device", str), ("model", str),
+                      ("whisper", str), ("whisper_threads", int),
+                      ("piper", str), ("voice", str), ("rate", int),
+                      ("battery_low", float), ("explore_radius", float)):
+        if key in voice:
+            setattr(config.voice, key, kind(voice[key]))
+    config.voice.name = config.voice.name.lower()
     arm = doc.get("arm")
     if arm and arm.get("type") == "planar3r":
         config.arm = ArmConfig(list(arm["joints"]), [float(v) for v in arm["lengths"]],

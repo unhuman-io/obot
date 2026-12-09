@@ -14,6 +14,10 @@ dependencies = ["numpy>=1.22", "tomli>=2; python_version < '3.11'"]
 [project.optional-dependencies]
 ui = ["aiohttp>=3.9", "opencv-python-headless>=4.8"]
 log = ["mcap>=1.1", "protobuf>=4.25"]
+# (huggingface-hub is only there for tokenizers, and from 0.26 on wants a package that has to be built
+# from Rust source on an older Linux for ARM: ten minutes of a Jetson Nano, and a toolchain)
+voice = ["aiohttp>=3.9", "vosk>=0.3.44", "piper-tts>=1.3", "ctranslate2>=4.0", "tokenizers>=0.15",
+         "huggingface-hub<0.26"]
 realsense = ["pyrealsense2>=2.55"]
 viz = ["rerun-sdk>=0.23; python_version >= '3.11'"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6"]

@@ -171,6 +171,7 @@ obot viz                    # live plots of every joint and the control loop in 
 obot map-test               # on the robot: it turns and drives by itself, and its map is checked
 obot cpu-test               # on the robot: what the software costs in processor time
 obot collect start | stop   # on the robot: keep the cameras' pictures, to train networks on
+obot voice                  # on the robot: spoken commands, and what happens said aloud
 ```
 
 Controller layout (Xbox or any controller the browser reports with the standard mapping):
@@ -233,6 +234,17 @@ know:
   An Xbox controller's View button (clear faults) is the Back key of a keyboard to such a
   kernel. It is read from the controller's event device, which the `input` group may read
   (the operator page's service is in it).
+- Over Bluetooth an Xbox controller also sends its buttons in one of two orders, and
+  which changes from one connection to the next: as the kernel names them (LB is button
+  6, Menu 11), or one after another (LB is button 4, which the kernel names Y, the
+  emergency stop; Menu 7). Seen on one controller: the first when it had just been
+  paired, the second whenever it connected by itself. Which it is shows in the buttons
+  that are pressed (some numbers are a button only one way; Menu settles it either way),
+  is remembered for each controller (`~/.local/state/obot/controllers.json`), and is
+  assumed the next time it connects. A controller never seen is believed its names: if
+  holding LB stops the robot (emergency stop), press View, then Menu, and it is known
+  from then on. The page server's log says which way it took a controller. B disables
+  either way.
 
 Whoever can reach the port can drive the robot. On a network you do not control use
 `obot ui --token SECRET` and open `http://<robot>:8080/?token=SECRET`.
@@ -372,14 +384,20 @@ How it decides:
   its width, which is right for driving straight through a gap, and prefers places with
   room to turn. Before every move the base's whole outline is checked against the map for
   the next half second of it: a turn that the tail has no room for is not made. In a
-  passage too narrow to turn round in, the robot says "no room to turn here" (it does not
-  drive backwards, because the camera looks forwards).
+  passage too narrow to turn round in, the robot says "no room to turn here" (on a drive
+  to a place it does not go backwards, because the camera looks forwards).
 - To a place it has not seen a way to, it plans as if the unseen were free, drives the
   part of that way it has seen, and plans again from there with what the camera saw on
   the way. If there is nothing to drive, it looks around once; then it gives up and says
   why under the view.
 - It only ever drives forwards, because that is where the camera looks, and turns on the
   spot. Speeds are 0.25 m/s and 0.7 rad/s at most.
+- Backwards it goes only when told to (`{"type": "nav", "action": "back", "distance":
+  0.1}` on the websocket; "robot back ten centimeters" by voice): straight, at 0.1 m/s,
+  half a metre at most. All it knows of what is behind it is what the map has there from
+  when it came that way or looked; where the map has something in the way of its outline
+  on any of the stretch it does not set out ("no room behind"). What came to stand there
+  since, it does not know of. It is how to get it out of a place it cannot turn in.
 - Whatever the plan says, it does not drive on when the depth camera sees something less
   than 0.22 m in front of the base, when the middle of the depth picture has no readings
   (a depth camera cannot see what is right in front of it), or when no pictures arrive.
@@ -545,6 +563,163 @@ segmentation network said at that moment is kept too, if one runs. A run is
 
 What is done with the pictures, on a computer with a GPU of its own, is in `ml/README.md`:
 a large network labels them, and the small one the robot runs is trained on that.
+
+### Talking to it: `obot voice`
+
+```
+deploy/deploy.sh --voice ...   # once per robot: the synthesiser, the recogniser's model, the service
+```
+
+With a microphone and a loudspeaker on the robot (a USB speakerphone does both, and takes
+its own voice out of what its microphone hears), the robot does what it is told and says
+what happens to it:
+
+| Say | It does |
+|---|---|
+| "stop" | stops and disables. No name needed, and done while the word is still being said |
+| "emergency stop" | emergency stop. No name needed |
+| "robot enable", "robot disable" | |
+| "robot reset" | clears faults and an emergency stop |
+| "robot forward", "robot forward two meters", "robot forward thirty centimeters" | drives ahead: half a metre if no distance is said, 10 cm to 3 m. Also in millimeters, feet, inches and yards |
+| "robot back", "robot move back ten centimeters", "robot reverse a foot" | straight backwards, slowly: 20 cm if no distance is said, 2 cm to half a metre. By the map only: the camera looks the other way |
+| "robot turn left", "robot turn right forty five degrees", "robot turn around", "robot look around" | turns on the spot: a quarter turn if no angle is said, 5 degrees at least |
+| "robot explore" | maps by itself (`[voice] explore_radius` metres around) |
+| "robot clear map" | forgets the map and begins a new one (the page's "clear") |
+| "robot go home" | drives to where the map began |
+| "robot cancel" | gives up the drive, stays enabled |
+| "robot status", "robot battery" or "robot voltage", "robot what do you see" | answers (the last from the segmentation network) |
+| "robot quiet", "robot speak" | stops and starts saying what happens; answers, and what is urgent, are always said |
+
+Everything but stopping begins with the robot's name (`[voice] name`: "robot" unless it
+is given another; letters and digits are said as such, so "r1" is "r one status"), so that
+talk in the room is not taken for commands. Spoken to and not understood, it says "sorry?".
+The name alone it answers with "yes?", and what is said in the next seven seconds needs no
+name. Numbers can have a point ("forward point five meters", "one point two five"). A
+number that is none ("one seven meters": misheard) it asks about, and an amount it
+does not do (ten metres, one degree) it says, and does not move: it does not make three
+metres of ten.
+
+A short name is hard on the recogniser. "r one" came out as "one", "are", or "around"
+about as often as whole, on the robot it was tried on. So a part of the name counts as the
+name at the start of a sentence that is a command, and so do the words in `[voice]
+heard_as` (there: `["around"]`).
+
+"Enabled" means what it means on the page: the robot will do what it is told. The wheels'
+motors get current when something drives them (a spoken move, a held deadman), not
+before: an enabled robot nobody drives stands with its motors off, and can be pushed.
+
+What it says by itself: "enabled", "disabled", "emergency stop", "fault: ..." with what
+the fault is, "faults cleared"; how a drive ends ("arrived", "I can't: no room to turn
+here", "mapped all it can reach") and "something in the way" while it waits; "battery
+low: 33 volts" below `[voice] battery_low` (for more than 5 s, again every two minutes);
+a camera that stops working; and when the control program or the page server goes away.
+
+It is one more operator of the page server, like a browser: `obot voice` reads the states
+the page server sends and asks for what the page's buttons ask for. A spoken "forward one
+meter" is the page's drive to a point on the map, with its plan, its margins and its
+stopping for what is in the way, and a move asked for while the robot is stopped is
+refused with the reason. Nothing in it writes to the motors.
+
+The parts: `arecord` for the microphone, two recognisers (both offline), and a synthesiser.
+
+- [Vosk](https://alphacephei.com/vosk/) (a 40 MB model for English, told only the words
+  the commands are made of) listens all the time and costs little. It is what stops the
+  robot, while the word is still being said, and what says when a sentence is over. But it
+  is often wrong: of 50 commands kept from one robot's microphone (`--keep-sound`, below)
+  it had 26 right. "Ten" came out as "turn", "r one" as "around", "what", or not at all.
+- [Whisper](https://github.com/openai/whisper), the smallest English model, run by
+  CTranslate2 (`obot/voice/whisper.py`), is then given the sentence's sound, and what it
+  makes of it goes: with it, 42 of those 50 were right. It takes one to two seconds for a
+  sentence on a Jetson Nano, which is the pause before the robot answers. It is told to
+  expect commands in the robot's name (without that, "R1 status" is "our one status"),
+  and therefore makes commands of other talk and of noise: of a compressor it made "R1
+  turn left" while Vosk made "half", and a robot enabled itself and tried to turn. So
+  what puts power on the motors, cannot be taken back, or would go unnoticed (a move,
+  enable, reset, clearing the map, quiet) is only done if Vosk heard the command's words
+  too (two of them, or the one there is; or one, and something of the name, or Whisper is
+  sure), or the same kind of command; "stop" is taken from Whisper alone only where
+  there is something to stop; and "yes?" and "sorry?" are only said if Vosk heard
+  something of the name. And Vosk alone does none of those unless it heard the whole name
+  before the command. Without Whisper (`[voice] whisper`: no such folder, or CTranslate2
+  not installed) Vosk decides alone.
+
+Larger and other recognisers were tried on the same sentences and were no better or too
+slow: Vosk's larger model 23 of 49, Moonshine base 17, Whisper tiny without being told
+what to expect 6, Whisper base told 43 at twice the time.
+
+To speak:
+
+[Piper](https://github.com/OHF-Voice/piper1-gpl) (a neural network on the processor, GPL;
+the voice is `[voice] piper`, en_US-lessac-medium as installed) through `aplay`. On a
+Jetson Nano Piper needs two thirds of the time a sentence takes to say, so what it has
+made it keeps (`~/.cache/obot/voice`), and what the robot says of itself, a short list, is
+made when the service starts: those come at once. `espeak-ng` says what Piper cannot yet
+(while its voice is read in, 7 s) or at all (not installed, a failure), and sounds like a
+machine. Listening takes an eighth of one core; the service holds 375 MB.
+
+- Other voices: any of [Piper's](https://huggingface.co/rhasspy/piper-voices) (`python -m
+  piper_tts.download_voices NAME` fetches one; point `[voice] piper` at its `.onnx`).
+- It listens while it speaks, so "stop" is heard over its own voice: a speakerphone takes
+  the loudspeaker's sound out of the microphone's. What comes through all the same is not
+  taken for a command (a sentence made only of words it has just said is its own). With a
+  plain microphone next to a loudspeaker, set `[voice] mute_while_speaking = true`.
+- `obot voice --say "hello"` says that and ends: is the loudspeaker heard? Its loudness
+  is the sound card's (`amixer -c USB sset PCM 70%`, or the buttons on a speakerphone).
+- `obot voice --hear FILE.wav` takes a recording for the microphone, does what it says,
+  and ends: the whole way without anybody speaking. (Stop the service first: two of them
+  talk over each other.)
+- `journalctl -u obot-voice -f` shows what it heard, what it made of that, and what it said.
+- `obot voice --keep-sound FOLDER` (for the service: `OBOT_VOICE_ARGS` in
+  `/etc/default/obot-voice`) keeps what the microphone hears there, 2 MB a minute and
+  300 MB at most, with what was heard and said and how fast the base moved at each
+  moment: to find out afterwards why something was not understood.
+- Vosk's library needs a newer C++ runtime than Ubuntu 18.04 has (a Jetson Nano's L4T
+  R32). `deploy.sh --voice` fetches one (conda-forge's libstdc++ for aarch64, checked
+  against its sum) to `/var/lib/obot/voice/lib`, and `obot voice` starts itself with that
+  one ahead of the system's. Nothing else on the robot uses it.
+- arecord, aplay and espeak-ng each start a PulseAudio server on a robot nobody is logged
+  in to, and that server then holds the sound card they were about to open ("device or
+  resource busy"). `obot voice` runs them pointed at no server.
+
+Over the motors it hears less, and how much less was measured on one robot (a speakerphone
+on its top, two and a half hours of `--keep-sound` with a person talking to it):
+
+| | sound at the microphone | commands right | "stop" heard |
+|---|---|---|---|
+| motors off | 25 (of 32768, rms) | 34 of 47 | |
+| enabled and standing: a hum, tones at 200 to 600 Hz | 600 to 900 | 23 of 26 | all 5 |
+| driving itself, wheels at 1 to 4 rad/s | 1000 to 2300 | 50 of 80 (46 with the stop spotter on) | 27 of 42 |
+| driven by hand, fast (8 rad/s) | 8000 to 10000 | 4 of 80 | 3 of 42 |
+
+(The last two rows are that person's own sentences and "stop"s, said while the robot
+stood, with its kept driving sound added at the loudness it had. A person speaking at
+arm's length is 1000 to 5000.)
+
+- Taking the noise out before the recognisers does not help. A filter that follows what
+  is steady in each frequency and takes it away, a small network made for it (GTCRN) and
+  plain high-pass filters were each put in front. The first and the last made nothing
+  right more often, and the first made the stop spotter hear "stop" in the noise of fast
+  driving. The network had commands over slow driving right 49 times of 82 against 38,
+  for 43 % of one core of a Jetson Nano; the next point does more for nothing, and with
+  it the network adds nothing (54 with, 55 without). Both recognisers were trained on
+  noisy speech. What the first filter is good for: Vosk makes a quarter as many
+  "sentences" of noise behind it (15 against 57 in those hours), each of which costs
+  Whisper a second.
+- What helped was what Whisper is given. Over noise Vosk ends a sentence in the middle or
+  begins it late, and Whisper got that piece: 38 of 82 over the sound of slow driving.
+  Given the sentence exactly it has 62. It now gets the last six seconds, less what has
+  already been answered: 53 (50 of 80 since, with the rules above for what Whisper
+  is believed). On the kept hours themselves: 60 of 76, from 56. (With
+  "back", "clear map" and numbers with a point, said in those hours and not known then,
+  and Whisper told to expect them: 66 of 78.)
+- "Stop" over the robot's own driving: a second Vosk that knows no other word hears it 27
+  times of 42 where the first hears 20. It hears "stop" in "status" as well, and now and
+  then in the noise of fast driving (where neither hears a real one): so it only listens
+  while the robot drives by itself, not while it speaks, and the word has to stand for
+  0.4 s. Said to a robot on a drive of its own, "status" may therefore stop it.
+- Over fast driving by hand, speech is a sixth as loud as the noise and nothing here
+  hears it: the deadman is what stops the robot then. What would help is at the source
+  (the motors' hum, and what the speakerphone picks up through the robot's frame).
 
 ### What it costs in processor time: `obot cpu-test`
 

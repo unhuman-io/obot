@@ -41,6 +41,13 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
         done
         check "the segmentation network is running on the GPU" "curl -sf -m 3 http://127.0.0.1:8080/api/labels | grep -q '\"ready\": true'"
     fi
+    # Spoken commands, where they were installed (deploy.sh --voice): the service stays up,
+    # and its recogniser loaded.
+    if [ -e /etc/systemd/system/obot-voice.service ]; then
+        sleep 4
+        check "obot-voice service is active" "systemctl is-active obot-voice"
+        check "obot voice can hear (its recogniser loaded)" "! journalctl -u obot-voice --since '-1 min' --no-pager | grep -q 'cannot listen'"
+    fi
     # It has to say something too: a damaged (empty) program also exits with 0.
     check "robot is idle and healthy (obot status)" "sg obot -c '$HOME/obot-venv/bin/obot status' | grep -q . && sg obot -c '$HOME/obot-venv/bin/obot status'"
 fi
