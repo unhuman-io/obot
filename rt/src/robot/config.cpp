@@ -73,8 +73,9 @@ const toml::table* subtable(const Ctx& ctx, const toml::table& table, const std:
 RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
     RobotConfig c;
     // [[camera]] and [teleop] belong to the operator tools (python/); they are not read here.
-    check_keys(ctx, root, "top level",
-               {"robot", "rt", "bus", "joint", "base", "camera", "teleop", "arm", "model", "world", "segmentation"});
+    check_keys(
+        ctx, root, "top level",
+        {"robot", "rt", "bus", "joint", "base", "camera", "teleop", "arm", "model", "world", "segmentation", "voice"});
 
     if (const auto* t = subtable(ctx, root, "top level", "robot")) {
         check_keys(ctx, *t, "[robot]",
@@ -158,6 +159,8 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
                     "output_encoder",
                     "torque_sensor",
                     "damped_kd",
+                    "position_controller",
+                    "velocity_filter_hz",
                     "continuous",
                     "wrap",
                     "q_min",
@@ -193,6 +196,13 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         get(ctx, *t, where, "output_encoder", j.output_encoder);
         get(ctx, *t, where, "torque_sensor", j.torque_sensor);
         get(ctx, *t, where, "damped_kd", j.damped_kd);
+        std::string position_controller = "state";
+        get(ctx, *t, where, "position_controller", position_controller);
+        if (position_controller != "state" && position_controller != "drive") {
+            ctx.fail(where, "'position_controller' must be \"state\" or \"drive\"");
+        }
+        j.drive_position = position_controller == "drive";
+        get(ctx, *t, where, "velocity_filter_hz", j.velocity_filter_hz);
         get(ctx, *t, where, "continuous", j.continuous);
         get(ctx, *t, where, "wrap", j.wrap);
         get(ctx, *t, where, "q_min", j.q_min);
@@ -215,6 +225,10 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         }
 
         // Validation.
+        if (j.drive_position && j.damped_kd > 0) {
+            ctx.fail(where, "damped_kd needs the firmware's STATE controller, not position_controller = \"drive\"");
+        }
+        if (!(j.velocity_filter_hz >= 0)) ctx.fail(where, "velocity_filter_hz must not be negative");
         j.bus_index = -1;
         for (size_t i = 0; i < c.buses.size(); ++i) {
             if (c.buses[i].name == j.bus) j.bus_index = static_cast<int>(i);

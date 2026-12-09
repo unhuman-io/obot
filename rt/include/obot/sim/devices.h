@@ -42,6 +42,9 @@ struct ObotDeviceParams {
     float current_limit = 40;       // A
     float host_timeout_s = 0.05f;   // 0 disables; otherwise no command for this long faults the drive
     float damped_gain = 1.0f;       // A s / rad (motor), behaviour of DAMPED: windings shorted
+    float position_kp = 20;         // A / rad (motor), POSITION mode: the gains of obot3's tmotor_driver
+    float position_kd = 0.2f;
+    float position_current_max = 3;
     float velocity_bandwidth = 30;  // rad/s, VELOCITY mode: a critically damped PI tuned for the plant
     float temperature = 30;         // deg C, reported through round robin
     float bus_voltage = 48;         // V

@@ -79,6 +79,12 @@ void ObotDeviceSim::step(float dt) {
             iq = mc.state.kp * (mc.state.position_desired - motor_position) +
                  mc.state.kd * (mc.state.velocity_desired - motor_velocity) + mc.state.current_desired;
             break;
+        case POSITION:
+            iq = std::clamp(p_.position_kp * (mc.position_desired - motor_position) +
+                                p_.position_kd * (mc.velocity_desired - motor_velocity),
+                            -p_.position_current_max, p_.position_current_max) +
+                 mc.current_desired;
+            break;
         case VELOCITY: {
             const float err = mc.velocity_desired - motor_velocity;
             velocity_integral_ =

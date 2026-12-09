@@ -34,6 +34,8 @@ struct JointConfig {
     bool output_encoder = false;
     bool torque_sensor = false;
     float damped_kd = 0;
+    bool drive_position = false;   // position_controller = "drive"
+    float velocity_filter_hz = 0;  // 0: the drive's own velocity
 
     bool continuous = false;  // no position limits (wheels)
     float wrap = 0;           // continuous joints: the drive's position wraps by this much, rad

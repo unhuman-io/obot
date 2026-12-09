@@ -102,6 +102,45 @@ TEST_CASE("obot driver: status is converted back to joint units") {
     CHECK(d.status().bus_voltage == doctest::Approx(47.5f));  // kept from the earlier status
 }
 
+TEST_CASE("obot driver: position through the drive's own controller, velocity from its position") {
+    actuator::ObotDriverConfig cfg;
+    cfg.transmission.gear_ratio = 6;
+    cfg.transmission.torque_constant = 0.1f;
+    cfg.transmission.direction = -1;
+    cfg.transmission.zero_offset = 0.5f;
+    cfg.drive_position = true;
+    cfg.velocity_filter_hz = 30;
+    ObotDriver d(cfg);
+    MotorCommand mc;
+    DriveCommand c;
+    c.mode = JointMode::Position;
+    c.q = 1.0f;
+    c.qd = 2.0f;
+    c.kp = 100.0f;  // the drive has its own
+    d.fill(c, 5, mc);
+    CHECK(mc.mode_desired == POSITION);
+    CHECK(mc.position_desired == doctest::Approx(-9.0f));
+    CHECK(mc.velocity_desired == doctest::Approx(-12.0f));
+    CHECK(mc.current_desired == 0.0f);
+
+    // At standstill with a reported velocity of encoder steps, then at a constant 1 rad/s.
+    MotorStatus ms{};
+    ms.motor_position = -6.0f;
+    for (int i = 1; i <= 100; ++i) {
+        ms.motor_velocity = i % 2 ? 14.4f : -14.4f;
+        d.on_status(ms, i * 1'000'000);
+        CHECK(d.status().qd == 0.0f);
+    }
+    for (int i = 101; i <= 200; ++i) {
+        ms.motor_position -= 0.006f;
+        d.on_status(ms, i * 1'000'000);
+    }
+    CHECK(d.status().qd == doctest::Approx(1.0f).epsilon(0.01));
+    const float before = d.status().qd;
+    d.on_status(ms, 200 * 1'000'000);  // the same instant again: no division by zero
+    CHECK(d.status().qd == before);
+}
+
 TEST_CASE("simulated motors behave like real ones to motor-realtime's manager") {
     sim::ObotDeviceParams p;
     auto a = std::make_shared<sim::SimMotor>("a", p);

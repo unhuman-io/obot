@@ -1,5 +1,7 @@
 #include "obot/actuator/obot_driver.h"
 
+#include <numbers>
+
 namespace obot::actuator {
 
 void ObotDriver::fill(const DriveCommand& command, uint32_t cycle, MotorCommand& mc) const {
@@ -25,6 +27,13 @@ void ObotDriver::fill(const DriveCommand& command, uint32_t cycle, MotorCommand&
             break;
         case ipc::JointMode::Position:
         case ipc::JointMode::Impedance:
+            if (config_.drive_position) {
+                mc.mode_desired = POSITION;
+                mc.position_desired = motor_per_joint * (command.q + t.zero_offset);
+                mc.velocity_desired = motor_per_joint * command.qd;
+                mc.current_desired = t.direction * command.tau * amp_per_nm;
+                break;
+            }
             mc.mode_desired = STATE;
             mc.state.position_desired = motor_per_joint * (command.q + t.zero_offset);
             mc.state.velocity_desired = motor_per_joint * command.qd;
@@ -66,6 +75,22 @@ void ObotDriver::on_status(const MotorStatus& ms, int64_t rx_time_ns) {
     status_.q = static_cast<float>(unwrapped_ - t.zero_offset);
     status_.qd =
         config_.output_encoder ? t.direction * ms.joint_velocity : t.direction * ms.motor_velocity / t.gear_ratio;
+    if (config_.velocity_filter_hz > 0) {
+        // Firmware that reports the encoder's step of one fast loop has a velocity of a few
+        // rad/s in steps at standstill.
+        const float dt = static_cast<float>(rx_time_ns - last_position_ns_) * 1e-9f;
+        if (last_position_ns_ == 0) {
+            filtered_qd_ = 0;
+        } else if (dt > 0) {
+            const float rc = 1.0f / (2.0f * std::numbers::pi_v<float> * config_.velocity_filter_hz);
+            filtered_qd_ += dt / (dt + rc) * (static_cast<float>(unwrapped_ - last_position_) / dt - filtered_qd_);
+        }
+        if (dt > 0 || last_position_ns_ == 0) {
+            last_position_ = unwrapped_;
+            last_position_ns_ = rx_time_ns;
+        }
+        status_.qd = filtered_qd_;
+    }
     status_.tau =
         config_.torque_sensor ? t.direction * ms.torque : t.direction * ms.iq * t.torque_constant * t.gear_ratio;
     status_.error = ms.flags.error.all;

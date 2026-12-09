@@ -127,6 +127,16 @@ TEST_CASE("mistakes are reported with the place they were made") {
         4);
     CHECK(error_of(replaced(kGood, "gear_ratio = 9", "gear_ratio = 9\noutput_encoder = true")).find("output_encoder") !=
           std::string::npos);
+    CHECK_FALSE(parse_config(kGood).joints[0].drive_position);
+    const RobotConfig drive = parse_config(
+        replaced(kGood, "gear_ratio = 9", "gear_ratio = 9\nposition_controller = \"drive\"\nvelocity_filter_hz = 30"));
+    CHECK(drive.joints[0].drive_position);
+    CHECK(drive.joints[0].velocity_filter_hz == 30.0f);
+    CHECK(error_of(replaced(kGood, "gear_ratio = 9", "gear_ratio = 9\nposition_controller = \"other\""))
+              .find("position_controller") != std::string::npos);
+    CHECK(error_of(replaced(kGood, "gear_ratio = 9",
+                            "gear_ratio = 9\nposition_controller = \"drive\"\ndamped_kd = 1"))
+              .find("damped_kd") != std::string::npos);
     CHECK(error_of("this is not toml").find("cfg:1") != std::string::npos);
 }
 

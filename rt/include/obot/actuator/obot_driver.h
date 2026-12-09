@@ -16,6 +16,11 @@ struct ObotDriverConfig {
     bool torque_sensor = false;   // torque from the drive's torque sensor instead of iq * kt * ratio
     float damped_kd = 0;          // Damped: 0 uses the firmware DAMPED mode (shorted windings),
                                   // otherwise velocity damping with this gain, N m s / rad
+    bool drive_position = false;  // Position and Impedance: the firmware's POSITION controller, with
+                                  // the gains and current limit set in the drive, in place of its
+                                  // STATE controller with ours. For firmware without STATE (obot3).
+    float velocity_filter_hz = 0; // joint velocity from the change of position, through a low pass
+                                  // at this frequency; 0: the velocity the drive reports
     float wrap = 0;               // the drive's position jumps by this much when it wraps, rad at
                                   // the joint; 0: it does not wrap. The firmware keeps its
                                   // position within +-rollover, so this is twice its rollover.
@@ -41,6 +46,9 @@ class ObotDriver {
     double unwrapped_ = 0;  // position with the drive's wraps taken out, joint frame before the zero offset
     float last_raw_ = 0;
     bool have_raw_ = false;
+    double last_position_ = 0;      // for velocity_filter_hz
+    int64_t last_position_ns_ = 0;
+    float filtered_qd_ = 0;
 };
 
 }  // namespace obot::actuator
