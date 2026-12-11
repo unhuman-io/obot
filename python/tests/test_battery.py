@@ -22,6 +22,28 @@ def test_climbing_while_still_is_charging_and_a_drop_is_the_charger_off():
     assert not b.charging and b.refuse() is None
 
 
+def test_near_full_the_climb_slows_and_it_is_still_on_its_charger():
+    b = Battery()
+    t = feed(b, 0, 900, lambda t: 40.0 + 0.0006 * t)             # climbing (no jump seen: on since boot)
+    assert b.charging
+    top = 40.0 + 0.0006 * t
+    t = feed(b, t, 1200, lambda s: top + 0.00001 * (s - 900))     # the charger tapers off: hardly climbs
+    assert b.charging, b.describe()
+    t = feed(b, t, 600, lambda s: top + 0.012 - 0.0004 * (s - t))  # sinking: it was taken off
+    assert not b.charging
+
+
+def test_sinking_back_after_the_charger_is_not_counted_as_use():
+    e = Battery()
+    wall = 1000.0
+    for s in range(600):                                         # on the charger
+        e.update(s, 38.0 + 0.0006 * s, True, wall=wall + s)
+    top = 38.0 + 0.0006 * 600
+    for s in range(600, 600 + 2400):                             # off: sinks back fast, then barely
+        e.update(s, top - 0.3 - 0.6 * (1 - 0.5 ** ((s - 600) / 600)), True, wall=wall + s)
+    assert not e.charging and e.use_per_h() is None              # (too soon after the charger to tell)
+
+
 def test_a_jump_up_standing_still_is_the_charger_put_on():
     b = Battery()
     t = feed(b, 0, 200, lambda t: 36.0)

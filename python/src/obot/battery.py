@@ -14,7 +14,8 @@ and is an estimate.
   first (CHARGE_OFFSET until a jump has been seen). While driving the voltage sags: the last
   estimate at rest stands until the wheels have stood still again.
 - How long: to full, by how fast it climbs; to empty, by how fast the estimate fell over the
-  last USE_WINDOW_S (driving or not), from the readings kept (history()).
+  last USE_WINDOW_S (driving or not), from the readings kept (history()), leaving out the first
+  RELAX_S after the charger came off, while the voltage sinks back by itself.
 
 With a current sensor (the power board: a 2 mOhm shunt) update() takes `amps` (positive:
 out of the battery, as when driving): then whether it charges is that current's sign, and the
@@ -54,7 +55,10 @@ class Battery:
     RESISTANCE = 0.15  # ohm: the pack's, for the voltage at rest from one under a known current
     HISTORY_S = 24 * 3600.0  # s: readings kept for how long it lasts, and for the page's chart
     EVERY_S = 30.0  # s: one reading kept this often
+    HOLD_S = 600.0  # s: climbing this long is the charger, not the voltage coming back after a drive
     USE_WINDOW_S = 3600.0  # s: how fast it empties, over this long
+    RELAX_S = 1800.0  # s: after the charger comes off the voltage sinks by itself for a while (r1:
+    #                 2.2 V/h at first, 1.2 V/h half an hour on), which is not use: not counted
 
     def __init__(self, low: float = 34.0, empty: float = 33.0, cells: int = 10):
         self.low, self.empty, self.cells = low, empty, cells
@@ -66,6 +70,7 @@ class Battery:
         self.amps: float | None = None  # from a current sensor, if there is one
         self.rate: float | None = None  # V/s, the trend standing still (None: not settled long enough)
         self.charging = False
+        self._climbing_since = 0.0  # when the trend last said charging
         self.estimate: float | None = None  # % full, the last estimate
         self.estimated_at: float | None = None  # when it was made (it stands while driving)
         self._history: collections.deque[dict] = collections.deque()
@@ -126,9 +131,16 @@ class Battery:
         den = sum((s - tm) ** 2 for s in ts)
         self.rate = sum((s - tm) * (v - vm) for s, v in zip(ts, vs, strict=True)) / den if den else 0.0
         if self.rate > self.RISE:
+            if not self.charging:
+                self._climbing_since = t
             self.charging = True
-        elif self._jumped <= 0 and self.rate < self.RISE / 4:
-            self.charging = False   # (put on with no jump seen, and now no longer climbing: off, or full)
+        elif self._jumped <= 0 and self.charging:
+            # Put on with no jump seen. Soon after, a climb that stops was the voltage coming back
+            # after a drive; once it has climbed for HOLD_S it is the charger, and near full its
+            # climb slows to nothing (r1 on 2026-12-11 at 40.7 V): then only sinking is taken off.
+            held = t - self._climbing_since >= self.HOLD_S
+            if self.rate < (-self.RISE / 2 if held else self.RISE / 4):
+                self.charging = False
 
     # --- estimates --------------------------------------------------------------------------
 
@@ -170,11 +182,12 @@ class Battery:
     def use_per_h(self) -> float | None:
         """How fast it empties (% an hour), over the last USE_WINDOW_S off the charger; None if
         not known (on the charger, or not enough kept)."""
+        charged = max((h["t"] for h in self._history if h["charging"]), default=-math.inf)
+        since = max(self._wall_now - self.USE_WINDOW_S, charged + self.RELAX_S)
         points = [(h["t"], h["percent"]) for h in self._history
-                  if h["percent"] is not None and not h["charging"] and h["t"] >= self._wall_now - self.USE_WINDOW_S]
+                  if h["percent"] is not None and not h["charging"] and h["t"] >= since]
         if self.charging or len(points) < 4 or points[-1][0] - points[0][0] < self.USE_WINDOW_S / 4:
             return None
-        # (only since the charger last came off: before that it was not emptying)
         tm = sum(p[0] for p in points) / len(points)
         pm = sum(p[1] for p in points) / len(points)
         den = sum((p[0] - tm) ** 2 for p in points)
