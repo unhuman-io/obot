@@ -36,7 +36,8 @@ installs=(
 apt_deps=(libudev1 dfu-util wget libcap2-bin $driver_deps)
 apt_installs=()
 for dep in ${apt_deps[@]}; do
-    if ! dpkg -l $dep > /dev/null; then
+    # not dpkg -l: it also succeeds for a package that was removed or is only known
+    if [ "$(dpkg-query -W -f='${db:Status-Status}' $dep 2> /dev/null)" != "installed" ]; then
         apt_installs+=($dep)
     fi
 done
@@ -93,8 +94,10 @@ if [ $arch == "x86_64" ]; then
     sudo rm -rf /usr/bin/motor_gui_lib
     sudo mv dist/motor_gui /usr/bin/motor_gui_lib
     sudo mv /usr/bin/motor_gui_lib/motor_gui /usr/bin/motor_gui_lib/motor_gui_bin
-    # the files come out of the zip owned by whoever runs this script
+    # the files come out of the zip owned by whoever runs this script, with the modes
+    # stored in the zip
     sudo chown -R root:root /usr/bin/motor_gui_lib
+    sudo chmod -R go-w /usr/bin/motor_gui_lib
     sudo rm -f /usr/bin/motor_gui # was a link into motor_gui_lib in earlier installs
     if [ -f /usr/bin/motor_gui_lib/motor_gui_launcher ]; then
         # eth l2 motors need raw sockets (cap_net_raw). The capability cannot go on
