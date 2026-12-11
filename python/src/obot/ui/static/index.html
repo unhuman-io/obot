@@ -89,6 +89,23 @@
   .plot-tip { display: none; position: absolute; z-index: 4; pointer-events: none; padding: 6px 8px; font-size: 12px;
               background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
               white-space: nowrap; }
+  /* the battery: how full (estimated from the voltage), and the last hours of it */
+  #battery-pill { font-variant-numeric: tabular-nums; }
+  #battery-pill.charging { color: var(--ok); border-color: var(--ok); }
+  #battery-pill.low { color: var(--warn); border-color: var(--warn); }
+  #battery-pill.empty { color: var(--bad); border-color: var(--bad); }
+  .battery-top { display: flex; align-items: baseline; gap: 12px; }
+  #battery-percent { font-size: 34px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  #battery-state { font-weight: 600; }
+  .gauge { position: relative; height: 14px; margin: 8px 0 6px; border-radius: 7px; background: var(--bar); overflow: hidden; }
+  .gauge b { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--ok); border-radius: 7px; transition: width .6s; }
+  .gauge b.low { background: var(--warn); } .gauge b.empty { background: var(--bad); }
+  .gauge i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .45; }
+  #battery-chart { display: block; width: 100%; height: 150px; margin-top: 8px; }
+  .battery-range { display: flex; gap: 4px; margin-top: 6px; }
+  .battery-range button { padding: 1px 8px; font-size: 12px; }
+  .battery-range button.active { border-color: var(--accent); color: var(--accent); }
+  #battery-note { font-size: 12px; margin: 6px 0 0; }
 </style>
 </head>
 <body>
@@ -98,6 +115,7 @@
   <span id="mode" class="pill init">connecting</span>
   <span id="faults" class="bad"></span>
   <span id="warnings" class="warn"></span>
+  <span id="battery-pill" class="pill" title="The battery, estimated from the motor boards' voltage" style="display:none"></span>
   <span class="spacer"></span>
   <span id="operator" class="muted"></span>
   <button data-request="enable">Enable</button>
@@ -137,6 +155,21 @@
   </section>
   </div>
   <div class="side">
+    <section id="battery-section" style="display:none">
+      <h2>Battery</h2>
+      <div class="battery-top"><span id="battery-percent">-</span><span id="battery-state" class="muted"></span></div>
+      <div class="gauge" title="How full, roughly. The marks: low, and too low to drive"><b id="battery-gauge"></b><i id="battery-low"></i><i id="battery-empty"></i></div>
+      <dl>
+        <dt>voltage</dt><dd id="battery-volts">-</dd>
+        <dt>trend</dt><dd id="battery-rate">-</dd>
+        <dt>estimate</dt><dd id="battery-time">-</dd>
+      </dl>
+      <canvas id="battery-chart" title="How full (line), and when it was on its charger (shaded)"></canvas>
+      <div class="battery-range">
+        <button data-hours="1">1 h</button><button data-hours="6" class="active">6 h</button><button data-hours="24">24 h</button>
+      </div>
+      <p id="battery-note" class="muted">Estimated from the voltage: there is no current sensor yet. How full comes from the voltage at rest (driving, the last such estimate stands); on the charger, from the voltage less what the charger adds.</p>
+    </section>
     <section>
       <h2>Controller</h2>
       <p id="pad" class="muted">No controller. Connect one and press any button, or use the keyboard.</p>
@@ -255,7 +288,126 @@ function inMap(odom) {
           odom[2] + odomCorrection[2]];
 }
 
+// --- the battery -------------------------------------------------------------------------
+let battery = null, batteryHistory = [], batteryHours = 6, batteryFetched = 0;
+
+function hours(h) {
+  if (h === null || h === undefined) return null;
+  return h < 1 ? Math.max(1, Math.round(h * 60)) + " min" : h.toFixed(1) + " h";
+}
+
+function showBattery(b) {
+  if (!b || b.volts === null) return;
+  battery = b;
+  $("battery-section").style.display = "";
+  const pill = $("battery-pill"), level = b.empty ? "empty" : b.low ? "low" : "";
+  pill.style.display = "";
+  pill.className = "pill " + (b.charging ? "charging" : level);
+  pill.textContent = (b.percent === null ? fmt(b.volts, 1) + " V" : "≈" + b.percent + "%") +
+    (b.state === "full" ? " full" : b.charging ? " charging" : "");
+  text("battery-percent", b.percent === null ? "?" : "≈" + b.percent + "%");
+  text("battery-state", b.state === "full" ? "charged, on its charger" : b.charging ? "charging" :
+    b.state === "in use" ? "in use" + (b.held ? " (as at rest before)" : "") : "resting");
+  const gauge = $("battery-gauge");
+  gauge.style.width = (b.percent === null ? 0 : b.percent) + "%";
+  gauge.className = level;
+  const at = (v) => batteryPercentAt(v, b.limits.cells) + "%";
+  $("battery-low").style.left = at(b.limits.low);
+  $("battery-empty").style.left = at(b.limits.empty);
+  text("battery-volts", fmt(b.volts, 2) + " V" + (b.measured ? ", " + fmt(b.amps, 1) + " A" : "") +
+    (b.empty ? " — too low to drive" : b.low ? " — low" : ""));
+  text("battery-rate", b.rate === null ? (b.state === "in use" ? "driving: not now" : "settling…") :
+    (b.rate >= 0 ? "+" : "") + fmt(b.rate, 2) + " V/h standing" + (b.use_per_h !== null ? ", using " + fmt(b.use_per_h, 0) + "%/h" : ""));
+  text("battery-time", b.charging ? (b.to_full_h !== null ? "full in about " + hours(b.to_full_h) : b.state === "full" ? "full" : "-") :
+    b.to_empty_h !== null ? "about " + hours(b.to_empty_h) + " to too low, at the rate it has been used" : "not enough use seen yet");
+  if (Date.now() - batteryFetched > 60000) fetchBattery();
+}
+
+// as obot.battery.percent_at: a 10-cell lithium-ion pack at rest
+const CELL_FULL = [[3.30, 0], [3.50, 8], [3.60, 18], [3.70, 40], [3.80, 58], [3.90, 72], [4.00, 84], [4.10, 94], [4.20, 100]];
+function batteryPercentAt(volts, cells) {
+  const cell = volts / cells;
+  if (cell <= CELL_FULL[0][0]) return 0;
+  for (let k = 1; k < CELL_FULL.length; k++) {
+    const [v0, p0] = CELL_FULL[k - 1], [v1, p1] = CELL_FULL[k];
+    if (cell <= v1) return p0 + (p1 - p0) * (cell - v0) / (v1 - v0);
+  }
+  return 100;
+}
+
+async function fetchBattery() {
+  batteryFetched = Date.now();
+  try {
+    const since = Date.now() / 1000 - 24 * 3600;
+    const reply = await fetch("/api/battery" + (query ? query + "&" : "?") + "since=" + since);
+    if (reply.ok) { batteryHistory = (await reply.json()).history || []; drawBattery(); }
+  } catch (e) { /* the next state message tries again */ }
+}
+
+function drawBattery() {
+  const canvas = $("battery-chart"), css = getComputedStyle(document.documentElement);
+  const width = canvas.clientWidth, height = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
+  if (!width) return;
+  canvas.width = width * ratio; canvas.height = height * ratio;
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  g.clearRect(0, 0, width, height);
+  const now = Date.now() / 1000, from = now - batteryHours * 3600;
+  const left = 30, right = width - 4, top = 6, bottom = height - 16;
+  const x = (t) => left + (t - from) / (now - from) * (right - left), y = (p) => bottom - p / 100 * (bottom - top);
+  g.font = "11px system-ui, sans-serif";
+  g.fillStyle = css.getPropertyValue("--muted").trim();
+  g.strokeStyle = css.getPropertyValue("--line").trim();
+  g.lineWidth = 1;
+  for (const p of [0, 50, 100]) {
+    g.beginPath(); g.moveTo(left, y(p)); g.lineTo(right, y(p)); g.stroke();
+    g.fillText(p + "%", 0, y(p) + 4);
+  }
+  const step = batteryHours <= 1 ? 900 : batteryHours <= 6 ? 3600 : 6 * 3600;
+  for (let t = Math.ceil(from / step) * step; t <= now; t += step) {
+    const d = new Date(t * 1000);
+    g.fillText(d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0"), x(t) - 12, height - 3);
+  }
+  const shown = batteryHistory.filter((h) => h.t >= from - 60);
+  g.fillStyle = css.getPropertyValue("--ok").trim();
+  g.globalAlpha = 0.15;
+  for (let k = 1; k < shown.length; k++)
+    if (shown[k].charging && shown[k].t - shown[k - 1].t < 120)
+      g.fillRect(x(shown[k - 1].t), top, x(shown[k].t) - x(shown[k - 1].t) + 0.5, bottom - top);
+  g.globalAlpha = 1;
+  for (const [limit, colour] of [["low", "--warn"], ["empty", "--bad"]]) {
+    if (!battery) break;
+    g.strokeStyle = css.getPropertyValue(colour).trim();
+    g.setLineDash([3, 3]);
+    const p = y(batteryPercentAt(battery.limits[limit], battery.limits.cells));
+    g.beginPath(); g.moveTo(left, p); g.lineTo(right, p); g.stroke();
+    g.setLineDash([]);
+  }
+  g.strokeStyle = css.getPropertyValue("--accent").trim();
+  g.lineWidth = 2;
+  g.beginPath();
+  let drawing = false, last = -Infinity;
+  for (const h of shown) {
+    if (h.percent === null || h.t - last > 300) drawing = false;   // (a gap: the server was not running)
+    if (h.percent !== null) {
+      if (drawing) g.lineTo(x(h.t), y(h.percent)); else g.moveTo(x(h.t), y(h.percent));
+      drawing = true;
+    }
+    last = h.t;
+  }
+  g.stroke();
+  if (!shown.length) { g.fillStyle = css.getPropertyValue("--muted").trim(); g.fillText("no readings kept yet", left + 8, top + 18); }
+}
+
+document.querySelectorAll(".battery-range button").forEach((button) => button.addEventListener("click", () => {
+  batteryHours = Number(button.dataset.hours);
+  document.querySelectorAll(".battery-range button").forEach((other) => other.classList.toggle("active", other === button));
+  drawBattery();
+}));
+window.addEventListener("resize", () => { if (battery) drawBattery(); });
+
 function showState(s) {
+  if (s.battery) showBattery(s.battery);
   if (s.world && s.world.correction) odomCorrection = s.world.correction;
   if (window.obotModel && s.q) window.obotModel.setJoints(info.joints, s.q, s.odom ? inMap(s.odom) : s.odom);
   if (window.obotModel && window.obotModel.world && s.world) {

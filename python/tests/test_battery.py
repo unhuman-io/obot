@@ -52,3 +52,59 @@ def test_readings_that_are_no_readings_change_nothing():
     for v in (None, 0.0, float("nan")):
         b.update(1.0, v, True)
     assert b.volts is None and text(b.describe()) == "battery: not known" and b.refuse() is None
+
+
+def test_how_full_at_rest_on_the_charger_and_while_driving():
+    from obot.battery import percent_at
+
+    b = Battery()
+    feed(b, 0, 150, lambda t: 37.0)                              # at rest: by the curve
+    assert b.percent == pytest.approx(percent_at(37.0, 10)) and b.describe()["state"] == "resting"
+    t = feed(b, 150, 10, lambda t: 37.4)                         # charger on: up 0.4 V at once
+    assert b.charging and b.offset == pytest.approx(0.4)
+    assert b.percent == pytest.approx(percent_at(37.0, 10), abs=1.0)   # (what the charger adds, taken off)
+    feed(b, t, 10, lambda t: 37.0)                               # off again
+    b2 = Battery()
+    feed(b2, 0, 150, lambda t: 37.0)
+    before = b2.percent
+    feed(b2, 150, 30, lambda t: 35.5, still=False)               # driving: it sags, the estimate stands
+    assert b2.percent == before and b2.describe()["held"] and b2.describe()["state"] == "in use"
+    assert "as at rest before driving" in text(b2.describe())
+
+
+def test_time_to_full_and_to_empty():
+    b = Battery()
+    feed(b, 0, 200, lambda t: 37.0 + 0.0006 * t)                 # charging, 2.2 V/h
+    assert b.to_full_h() == pytest.approx((41.5 - b.volts) / (0.0006 * 3600) + 0.5, rel=0.05)
+    assert "full in about" in text(b.describe())
+    # Off the charger, used for an hour from 39 V down to 37 V, readings every second with the time of day.
+    e = Battery()
+    for s in range(3600):
+        e.update(s, 39.0 - 2.0 * s / 3600, True, wall=1000.0 + s)
+    use = e.use_per_h()
+    assert use == pytest.approx(percent_at_(39.0) - percent_at_(37.0), rel=0.15)
+    assert e.to_empty_h() == pytest.approx((e.percent - percent_at_(33.0)) / use, rel=0.01)
+    assert len(e.history()) == pytest.approx(3600 / e.EVERY_S, abs=2)
+
+
+def percent_at_(volts):
+    from obot.battery import percent_at
+    return percent_at(volts, 10)
+
+
+def test_readings_kept_from_before_are_taken_up():
+    b = Battery()
+    kept = [{"t": 100.0 + 30 * k, "volts": 37.0, "percent": 40.0, "charging": False, "still": True} for k in range(5)]
+    b.take_up(kept)
+    assert b.history() == kept and b.percent == 40.0             # (until it has one of its own)
+    b.update(1.0, 38.0, True, wall=400.0)
+    assert b.history()[-1]["t"] == 400.0
+
+
+def test_a_current_sensor_says_it_outright():
+    b = Battery()
+    b.update(0.0, 37.6, True, amps=-2.0)                         # 2 A into it: charging
+    assert b.charging and b.resting == pytest.approx(37.6 - 2.0 * b.RESISTANCE)
+    b.update(1.0, 36.5, False, amps=5.0)                         # driving, 5 A out: no need to wait
+    assert not b.charging and b.percent == pytest.approx(percent_at_(36.5 + 5.0 * b.RESISTANCE))
+    assert b.describe()["measured"] and "estimated" not in text(b.describe())

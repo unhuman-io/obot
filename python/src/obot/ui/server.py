@@ -101,6 +101,8 @@ class UiServer:
         self.nav = None  # drives the base to a point on that map
         b = config.battery
         self.battery = Battery(b.low, b.empty, b.cells)  # (from the motor boards' voltage: on its charger?)
+        self._battery_kept = 0.0  # time of day of the last reading written to battery_path
+        self._take_up_battery()
         self.labels = None  # what a network on the GPU says the things on it are
         self.collector = None  # keeps the cameras' pictures, for training networks on
         self._nav_sent = False
@@ -132,6 +134,7 @@ class UiServer:
         app.router.add_get("/api/world", self._world)
         app.router.add_get("/api/grid", self._grid)
         app.router.add_get("/api/labels", self._labels)
+        app.router.add_get("/api/battery", self._battery)
         app.router.add_get("/api/collect", self._collect)
         app.router.add_post("/api/collect", self._collect)
         app.router.add_get("/model/{path:.*}", self._mesh)
@@ -203,6 +206,45 @@ class UiServer:
                 said = await loop.run_in_executor(None, self.collector.stop)
             return web.json_response(said)
         return web.json_response(await loop.run_in_executor(None, self.collector.describe))
+
+    async def _battery(self, request: web.Request) -> web.Response:
+        """The battery now, and the readings kept (?since=time of day, s)."""
+        try:
+            since = float(request.query.get("since", 0.0))
+        except ValueError:
+            raise web.HTTPBadRequest(text="since: a time of day in seconds") from None
+        return web.json_response({"now": self.battery.describe(), "history": self.battery.history(since)})
+
+    @property
+    def battery_path(self) -> str:
+        """Where the battery's readings are kept (one JSON line each), from run to run."""
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+        return os.path.join(base, "obot", f"battery-{self.config.shm_name}.jsonl")
+
+    def _take_up_battery(self) -> None:
+        readings = []
+        with contextlib.suppress(OSError):
+            with open(self.battery_path) as f:
+                for line in f:
+                    with contextlib.suppress(ValueError):
+                        readings.append(json.loads(line))
+        since = time.time() - self.battery.HISTORY_S
+        readings = [r for r in readings if isinstance(r, dict) and r.get("t", 0) >= since]
+        self.battery.take_up(readings)
+        if readings:
+            self._battery_kept = readings[-1]["t"]
+        with contextlib.suppress(OSError):   # (kept short: only what is still wanted)
+            os.makedirs(os.path.dirname(self.battery_path), exist_ok=True)
+            with open(self.battery_path + ".part", "w") as f:
+                f.writelines(json.dumps(r) + "\n" for r in readings)
+            os.replace(self.battery_path + ".part", self.battery_path)
+
+    def _keep_battery(self) -> None:
+        new = self.battery.history(self._battery_kept + 0.05)
+        if new:
+            with contextlib.suppress(OSError), open(self.battery_path, "a") as f:
+                f.writelines(json.dumps(r) + "\n" for r in new)
+            self._battery_kept = new[-1]["t"]
 
     async def _labels(self, request: web.Request) -> web.Response:
         """What the segmentation network says: of the newest picture, and of the map's squares."""
@@ -710,7 +752,10 @@ class UiServer:
                 volts = [float(v) for v in state["bus_voltage"] if v > 1.0]
                 # (motors off is still; on, the wheels' speeds read up to 0.2 rad/s standing: a drive is 1 and more)
                 still = int(state["mode"]) != RobotMode.ACTIVE or all(abs(float(qd)) < 0.5 for qd in state["qd"])
-                self.battery.update(time.monotonic(), sum(volts) / len(volts) if volts else None, still)
+                self.battery.update(time.monotonic(), sum(volts) / len(volts) if volts else None, still,
+                                    wall=time.time())
+                if tick % (TICK_HZ * 30) == 0:
+                    asyncio.get_running_loop().run_in_executor(None, self._keep_battery)
             if tick % TICK_HZ == 0:
                 self._check_place()
                 asyncio.get_running_loop().run_in_executor(None, self._save_where)
