@@ -55,6 +55,7 @@ class Battery:
     RESISTANCE = 0.15  # ohm: the pack's, for the voltage at rest from one under a known current
     HISTORY_S = 24 * 3600.0  # s: readings kept for how long it lasts, and for the page's chart
     EVERY_S = 30.0  # s: one reading kept this often
+    CONFIRM_S = 180.0  # s: climbing this long, still and settled, before it is called charging
     HOLD_S = 600.0  # s: climbing this long is the charger, not the voltage coming back after a drive
     USE_WINDOW_S = 3600.0  # s: how fast it empties, over this long
     RELAX_S = 1800.0  # s: after the charger comes off the voltage sinks by itself for a while (r1:
@@ -63,7 +64,8 @@ class Battery:
     def __init__(self, low: float = 34.0, empty: float = 33.0, cells: int = 10):
         self.low, self.empty, self.cells = low, empty, cells
         self._still: collections.deque[tuple[float, float]] = collections.deque()
-        self._moved = -math.inf  # when the wheels last turned
+        self._moved: float | None = None  # when the wheels last turned (at first: as if just now,
+        #   for it may have driven just before this began, and the voltage come back by itself since)
         self._jumped = 0.0  # +1: last jump was up (charger on), -1: down (charger off)
         self.offset: float | None = None  # V the charger holds it above rest: the last jump's size
         self.volts: float | None = None
@@ -71,6 +73,7 @@ class Battery:
         self.rate: float | None = None  # V/s, the trend standing still (None: not settled long enough)
         self.charging = False
         self._climbing_since = 0.0  # when the trend last said charging
+        self._rising_since: float | None = None  # since when the trend has climbed
         self.estimate: float | None = None  # % full, the last estimate
         self.estimated_at: float | None = None  # when it was made (it stands while driving)
         self._history: collections.deque[dict] = collections.deque()
@@ -85,6 +88,8 @@ class Battery:
         if volts is None or not math.isfinite(volts) or volts < 1.0:
             return
         self._now = t
+        if self._moved is None:
+            self._moved = t
         if amps is not None and math.isfinite(amps):
             self._measured(t, volts, amps)
         elif not still:
@@ -131,13 +136,18 @@ class Battery:
         den = sum((s - tm) ** 2 for s in ts)
         self.rate = sum((s - tm) * (v - vm) for s, v in zip(ts, vs, strict=True)) / den if den else 0.0
         if self.rate > self.RISE:
-            if not self.charging:
+            if self._rising_since is None:
+                self._rising_since = t
+            if not self.charging and t - self._rising_since >= self.CONFIRM_S:
+                # (a charger climbs steadily; the voltage coming back after a drive soon stops)
                 self._climbing_since = t
-            self.charging = True
-        elif self._jumped <= 0 and self.charging:
-            # Put on with no jump seen. Soon after, a climb that stops was the voltage coming back
-            # after a drive; once it has climbed for HOLD_S it is the charger, and near full its
-            # climb slows to nothing (r1 on 2026-12-11 at 40.7 V): then only sinking is taken off.
+                self.charging = True
+            return
+        self._rising_since = None
+        if self._jumped <= 0 and self.charging:
+            # Put on with no jump seen. A climb that stops soon after may still have been the voltage
+            # coming back after a drive; once it has climbed for HOLD_S it is the charger, and near
+            # full its climb slows to nothing (r1 on 2026-12-11 at 40.7 V): then only sinking ends it.
             held = t - self._climbing_since >= self.HOLD_S
             if self.rate < (-self.RISE / 2 if held else self.RISE / 4):
                 self.charging = False

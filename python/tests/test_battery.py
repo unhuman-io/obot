@@ -15,7 +15,7 @@ def test_climbing_while_still_is_charging_and_a_drop_is_the_charger_off():
     b = Battery()
     t = feed(b, 0, 60, lambda t: 36.8 + 0.00055 * t)           # (r1 on its charger: 2 V an hour)
     assert not b.charging and b.rate is None                     # (not still long enough to tell)
-    t = feed(b, t, 140, lambda t: 36.8 + 0.00055 * t)
+    t = feed(b, t, 300, lambda t: 36.8 + 0.00055 * t)           # (settled, and climbing for CONFIRM_S)
     assert b.charging and b.rate * 3600 == pytest.approx(2.0, abs=0.1)
     assert "charger" in b.refuse() and "charging" in text(b.describe())
     t = feed(b, t, 10, lambda t: 36.8 + 0.00055 * t - 0.3)      # unplugged: down at once
@@ -61,6 +61,15 @@ def test_coming_back_up_after_a_drive_is_not_charging():
     assert not b.charging, b.describe()
 
 
+def test_coming_back_up_after_a_drive_from_before_it_started_is_not_charging():
+    b = Battery()                                                # (the page server restarted just after a drive)
+    said = set()
+    for s in range(400):
+        b.update(s, 35.4 - 0.25 * 0.5 ** (s / 40), True)
+        said.add(b.charging)
+    assert said == {False}, b.describe()
+
+
 def test_too_low_to_set_off():
     b = Battery(low=34.0, empty=33.0)
     feed(b, 0, 5, lambda t: 33.6)
@@ -96,7 +105,7 @@ def test_how_full_at_rest_on_the_charger_and_while_driving():
 
 def test_time_to_full_and_to_empty():
     b = Battery()
-    feed(b, 0, 200, lambda t: 37.0 + 0.0006 * t)                 # charging, 2.2 V/h
+    feed(b, 0, 360, lambda t: 37.0 + 0.0006 * t)                 # charging, 2.2 V/h
     assert b.to_full_h() == pytest.approx((41.5 - b.volts) / (0.0006 * 3600) + 0.5, rel=0.05)
     assert "full in about" in text(b.describe())
     # Off the charger, used for an hour from 39 V down to 37 V, readings every second with the time of day.
