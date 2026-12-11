@@ -424,6 +424,8 @@ class Navigator:
         self._explore: dict | None = None  # mapping by itself: where from, how far, where it has been
         self._back: dict = {}  # backing up: where from, how far, since when
         self._manual: dict = {}  # a move by the wheels alone (manual): where from, how far or how much to turn
+        self._backouts = 0  # times it backed out of where it could not turn, on the way to this goal
+        self._resume: tuple[float, float] | None = None  # where to go on to once backed out
 
     @property
     def active(self) -> bool:
@@ -438,7 +440,10 @@ class Navigator:
         self._explore = None
         self._goto(x, y)
 
-    def _goto(self, x: float, y: float) -> None:
+    def _goto(self, x: float, y: float, again: bool = False) -> None:
+        if not again:
+            self._backouts = 0
+        self._resume = None
         self._serial += 1
         self.goal, self.path, self.state, self.note = (float(x), float(y)), [], "planning", ""
         self._blocked_since = None
@@ -477,6 +482,7 @@ class Navigator:
         asks can see that there is room. By the wheels alone, slowly. Forwards it still stops
         for what the depth camera sees right ahead: that is no map."""
         self._explore = None
+        self._resume = None
         self._serial += 1
         self.goal, self.path = None, []
         x, y, yaw = self.view.base_pose()
@@ -513,6 +519,7 @@ class Navigator:
         return v, 0.0
 
     def _start_back(self, distance: float) -> None:
+        self._resume = None
         self._serial += 1
         self.goal, self.path = None, []
         x, y, _ = self.view.base_pose()
@@ -527,6 +534,9 @@ class Navigator:
         left = b["far"] - math.hypot(x - b["from"][0], y - b["from"][1])
         if left <= 0.002:
             self.state, self.note = "arrived", ""
+            if self._resume is not None:   # backed out of where it could not turn: on to where it was going
+                goal, self._resume = self._resume, None
+                self._goto(*goal, again=True)
             return 0.0, 0.0
         if now - b["since"] > 5.0 + b["far"] / 0.03:   # (it does not move: held, or against something)
             self.state, self.note = "failed", "did not get there"
@@ -561,6 +571,7 @@ class Navigator:
     SEES = 1.2  # rad: the camera sees this much without turning (a little less than it does)
 
     def _look(self, note: str) -> None:
+        self._resume = None
         self._looked_at = -math.inf
         self._look_way, self._swept, self._look_far, self._look_back = 1.0, (0.0, 0.0), None, False
         self._serial += 1
@@ -572,11 +583,13 @@ class Navigator:
         if self.active:
             self._serial += 1
             self._explore = None
+            self._resume = None
             self.state, self.note, self.path = "idle", note, []
 
     # --- mapping by itself ---------------------------------------------------------------------
 
     EXPLORE_S = 900.0  # s: after this long it stops by itself
+    BACKOUT, BACKOUTS = 0.25, 2  # m, times: backing out of where it cannot turn, on the way to a goal
     BOXED_IN = 0.5  # m^2: with less floor than this to go to, it has not seen enough to tell
     BACKS = 2  # times it backs out to look again, at most
 
@@ -597,7 +610,10 @@ class Navigator:
             self.state, self.note = "arrived", f"stopped mapping after {self.EXPLORE_S / 60:.0f} minutes"
             return
         if e["phase"] == "drive":
-            e["been"].append(self.goal)  # whether it got there or not: not there again
+            goal = self.goal if self.goal is not None else self._resume   # (it was backing out)
+            self._resume = None
+            if goal is not None:
+                e["been"].append(goal)  # whether it got there or not: not there again
             if self.state == "arrived":
                 e["phase"] = "look"
                 self._look("mapping: looking around")
@@ -914,7 +930,15 @@ class Navigator:
         if self.state == "looking":
             return 0.0, 0.0
         self.note = "no room to turn here" if v == 0.0 else "no room to go on"
-        if self._tight_since is None:
+        if v == 0.0 and self.goal is not None and self._backouts < self.BACKOUTS and self.state == "driving":
+            # No room to turn either way: back out a little, where the map has room behind,
+            # and try again from there. (In a corner, the way on is behind.)
+            self._backouts += 1
+            goal = self.goal
+            self._start_back(self.BACKOUT)
+            self._resume = goal
+            self.note = "no room to turn here: backing out a little"
+        elif self._tight_since is None:
             self._tight_since = now
             self._plan()  # perhaps there is another way
         elif now - self._tight_since > 8.0:

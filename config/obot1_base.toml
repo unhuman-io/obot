@@ -142,6 +142,6 @@ battery_low = 34.0            # V: "battery low" is said below this. A guess for
 # The map of what the depth cameras have seen. These are the defaults.
 [world]
 voxel = 0.03                  # m: size of a map cell
-range = 3.5                   # m: farther readings are not used
+range = 2.5                   # m: farther readings are not used (3.5 smeared boxes 3-5 m away into long streaks)
 max_voxels = 250000
 correct_odometry = false      # experimental, see docs/host.md: on this robot the wheels alone do better
