@@ -131,6 +131,20 @@ color = "d435"                # colours the 3D points
 model = "/var/lib/obot/models/FCN-ResNet18-SUN-RGBD-512x400/fcn_resnet18.onnx"
 rate = 3.0                    # pictures a second (one takes the GPU 40 ms on a Jetson Nano)
 
+[battery]
+# 10 lithium-ion cells, 32 to 42 V. Below `empty` the base does not set off on a drive and
+# mapping stops; on its charger (the voltage climbing with the wheels still) it does not either.
+low = 34.0
+empty = 33.0
+cells = 10
+
+[overhead]
+# The garage's own cameras (a Lorex recorder), looking down on where r1 drives: `obot mcp`'s
+# overhead tool. The login (LOREX_USER, LOREX_PASS: a view-only user) is in the credentials file
+# on the robot, readable by its user only, and not here.
+credentials = "/etc/obot/overhead.env"
+cameras = { "garage stairs" = "rtsp://${LOREX_USER}:${LOREX_PASS}@192.168.0.207:554/cam/realmonitor?channel=5&subtype=0", "garage post" = "rtsp://${LOREX_USER}:${LOREX_PASS}@192.168.0.207:554/cam/realmonitor?channel=4&subtype=0" }
+
 # Spoken commands and announcements (obot voice; deploy.sh --voice installs it): "robot
 # forward one meter", "stop"; and it says when the robot stops, arrives or cannot go on.
 # The microphone and loudspeaker are the first USB sound card unless `device` names one.

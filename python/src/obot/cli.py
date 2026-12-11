@@ -254,7 +254,8 @@ def cmd_mcp(args) -> int:
     from . import mcp
 
     tools = config_module.load(args.config)
-    rig = mcp.Rig(args.shm_name or tools.shm_name, None if args.no_page else args.page, args.token)
+    rig = mcp.Rig(args.shm_name or tools.shm_name, None if args.no_page else args.page, args.token,
+                  overhead=tools.overhead)
     server = rig.server()
     if args.tools:
         print(mcp.tools_text(server))

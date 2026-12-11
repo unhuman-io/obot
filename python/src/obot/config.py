@@ -115,6 +115,27 @@ class OledConfig:
 
 
 @dataclass
+class BatteryConfig:
+    """The battery ([battery] in the configuration), as the motor boards' bus voltage tells it."""
+
+    low: float = 34.0    # V: below this, status says it is low
+    empty: float = 33.0  # V: below this, the base does not set off on a drive (and mapping stops)
+    cells: int = 10      # in series: for how full it is, roughly
+
+
+@dataclass
+class OverheadConfig:
+    """Fixed cameras that look down on where the robot drives ([overhead]; `obot mcp`'s overhead).
+
+    `cameras` maps a name to a stream URL (rtsp://, http://), in which ${NAME} is taken from the
+    `credentials` file: lines NAME=value, that only the robot's user can read. The login stays out
+    of the configuration, which is copied about."""
+
+    credentials: str = ""
+    cameras: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class VoiceConfig:
     """Spoken commands and announcements ([voice] in the configuration; `obot voice`)."""
 
@@ -152,6 +173,8 @@ class ToolsConfig:
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     oled: OledConfig = field(default_factory=OledConfig)
+    battery: BatteryConfig = field(default_factory=BatteryConfig)
+    overhead: OverheadConfig = field(default_factory=OverheadConfig)
 
 
 def find_config(path: str | None = None) -> str | None:
@@ -204,6 +227,13 @@ def load(path: str | None = None) -> ToolsConfig:
             setattr(config.oled, key, kind(oled[key]))
     if config.oled.height not in (32, 64):
         raise ValueError(f"{found}: [oled] height is 32 or 64")
+    overhead = doc.get("overhead", {})
+    config.overhead.credentials = os.path.expanduser(str(overhead.get("credentials", "")))
+    config.overhead.cameras = {str(k): str(v) for k, v in (overhead.get("cameras") or {}).items()}
+    battery = doc.get("battery", {})
+    for key, kind in (("low", float), ("empty", float), ("cells", int)):
+        if key in battery:
+            setattr(config.battery, key, kind(battery[key]))
     voice = doc.get("voice", {})
     for key, kind in (("name", str), ("heard_as", list), ("mute_while_speaking", bool), ("device", str), ("model", str),
                       ("whisper", str), ("whisper_threads", int),

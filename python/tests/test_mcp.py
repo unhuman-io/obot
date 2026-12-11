@@ -491,3 +491,16 @@ async def test_what_is_said_to_the_robot_reaches_the_assistant_and_back(robot, d
         # The voice gone: said, not swallowed.
         with pytest.raises(mcp.ToolError, match="voice is not running"):
             await asyncio.to_thread(rig.say, mcp.Call(), "anybody there?")
+
+
+def test_overhead_camera_login_comes_from_its_own_file(tmp_path):
+    from obot.mcp import ToolError, expand_url
+
+    login = tmp_path / "overhead.env"
+    login.write_text("# view only\nLOREX_USER=viewer\nLOREX_PASS=\"p@ss/word*\"\n")
+    url = "rtsp://${LOREX_USER}:${LOREX_PASS}@192.0.2.1:554/cam/realmonitor?channel=5&subtype=0"
+    assert expand_url(url, str(login)) == "rtsp://viewer:p%40ss%2Fword%2A@192.0.2.1:554/cam/realmonitor?channel=5&subtype=0"
+    with pytest.raises(ToolError, match="no OTHER"):
+        expand_url("rtsp://${OTHER}@host", str(login))
+    with pytest.raises(ToolError, match="cannot read"):
+        expand_url(url, str(tmp_path / "missing.env"))

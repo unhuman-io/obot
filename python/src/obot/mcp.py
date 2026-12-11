@@ -53,6 +53,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .battery import text as battery_text
 from .client import NotRunning, Robot, RobotMode, describe
 from .layout import BaseMode, JointMode
 from .voice.announce import NAV_ACTIVE
@@ -404,13 +405,14 @@ class Rig:
     files, by the name they are asked for with."""
 
     def __init__(self, shm: str = "obot", page: str | None = "http://127.0.0.1:8080", token: str | None = None,
-                 units=UNITS, files: dict | None = None, picture=None, name: str | None = None):
+                 units=UNITS, files: dict | None = None, picture=None, name: str | None = None, overhead=None):
         self.shm, self.page, self.token = shm, page.rstrip("/") if page else None, token
         self.units, self.files, self.picture_source = tuple(units), dict(files or {}), picture
         self.name = name or os.uname().nodename
         self._robot: Robot | None = None
         self._lock = threading.Lock()
         self._drove = False   # a drive was asked for through here
+        self.overhead = overhead  # config.OverheadConfig: fixed cameras that look down on the robot, or None
 
     # --- obot-rtd ------------------------------------------------------------------------
 
@@ -622,6 +624,8 @@ class Rig:
                 f"{name} " + (f"ERROR {c['error']}" if c.get("error") else
                               "no picture yet" if c.get("age") is None else f"{c['fps']:g}/s")
                 for name, c in cameras.items()))
+        if state.get("battery"):
+            lines.append(battery_text(state["battery"]))
         if state.get("nav"):
             lines.append("drive: " + self._nav_text(state["nav"]))
             here = base_pose(state, states.world)
@@ -819,6 +823,15 @@ class Rig:
                 + (f". Other cameras: {', '.join(others)}" if others else "")
                 + "".join(f". But {text}" for text in failed)]
 
+    def overhead_picture(self, call: Call, camera: str | None = None):
+        cameras = self.overhead.cameras
+        name = camera or next(iter(cameras))
+        if name not in cameras:
+            raise ToolError(f"no overhead camera called \"{name}\": there are " + ", ".join(cameras))
+        frame = grab_stream(expand_url(cameras[name], self.overhead.credentials))
+        others = [n for n in cameras if n != name]
+        return [Picture(frame), f"overhead camera \"{name}\"" + (f". Others: {', '.join(others)}" if others else "")]
+
     def map(self, call: Call):
         grid = self._get("/api/grid", timeout=20.0)
 
@@ -944,6 +957,12 @@ class Rig:
                        + (" Without a camera named: the first colour camera." if self.page else ""), self.picture,
                        {"camera": {"type": "string", "description": "A camera's name, as status lists them."}}
                        if self.page else {}, read_only=True)
+        if self.overhead is not None and self.overhead.cameras:
+            names = ", ".join(f'"{n}"' for n in self.overhead.cameras)
+            server.add("overhead", f"""What a fixed camera that looks down on where the robot drives sees now
+                       ({names}), as a picture: for seeing the robot and what is around it from outside. Takes a few
+                       seconds. Without a camera named: the first.""", self.overhead_picture,
+                       {"camera": {"type": "string", "description": "One of " + names + "."}}, read_only=True)
         if moves:
             server.add("map", """The robot's map from above as a picture, with the base, and the goal and path
                        of a drive in progress; and its extent in metres, for choosing a point for go_to.""",
@@ -1027,6 +1046,49 @@ class _States:
             state = await self.next()
             if self.world is not None or state.get("nav") is None or time.monotonic() - began > within:
                 return state
+
+
+def expand_url(url: str, credentials: str) -> str:
+    """`url` with ${NAME} taken from the credentials file (NAME=value lines), quoted for a URL."""
+    values = {}
+    if credentials:
+        try:
+            with open(credentials) as f:
+                for line in f:
+                    key, eq, value = line.strip().partition("=")
+                    if eq and not key.startswith("#"):
+                        values[key.strip()] = value.strip().strip('"\'')
+        except OSError as e:
+            raise ToolError(f"cannot read the overhead cameras' login ({credentials}): {e.strerror}") from None
+    out, rest = "", url
+    while "${" in rest:
+        before, _, rest = rest.partition("${")
+        key, _, rest = rest.partition("}")
+        if key not in values:
+            raise ToolError(f"the overhead cameras' login has no {key}")
+        out += before + urllib.parse.quote(values[key], safe="")
+    return out + rest
+
+
+def grab_stream(url: str, width: int = 1600, timeout_s: float = 15.0) -> bytes:
+    """One frame of a camera stream, as a JPEG at most `width` wide. (The URL holds a login: it
+    goes into no message.)"""
+    import cv2
+
+    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", f"rtsp_transport;tcp|timeout;{int(timeout_s * 1e6)}")
+    capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+    try:
+        ok, frame = capture.read() if capture.isOpened() else (False, None)
+    finally:
+        capture.release()
+    if not ok or frame is None:
+        raise ToolError("the camera gives no picture (not reachable, or the login is refused)")
+    if frame.shape[1] > width:
+        frame = cv2.resize(frame, (width, frame.shape[0] * width // frame.shape[1]), interpolation=cv2.INTER_AREA)
+    ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise ToolError("could not make a picture of the frame")
+    return jpeg.tobytes()
 
 
 def tools_text(server: Server) -> str:

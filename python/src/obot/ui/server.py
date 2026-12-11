@@ -26,6 +26,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from .. import world as wm
+from ..battery import Battery
 from ..client import NotRunning, Request, Robot, RobotMode, describe
 from ..config import ToolsConfig
 from ..layout import BaseMode
@@ -98,6 +99,8 @@ class UiServer:
         self.cameras: dict = {}
         self.world = None  # the 3D map of the surroundings, if there is a depth camera
         self.nav = None  # drives the base to a point on that map
+        b = config.battery
+        self.battery = Battery(b.low, b.empty, b.cells)  # (from the motor boards' voltage: on its charger?)
         self.labels = None  # what a network on the GPU says the things on it are
         self.collector = None  # keeps the cameras' pictures, for training networks on
         self._nav_sent = False
@@ -385,6 +388,7 @@ class UiServer:
                 from .navigate import Navigator
 
                 self.nav = Navigator(self.world)
+                self.nav.may_not_go = self.battery.refuse
                 self._start_labels()
             if self.cameras:
                 from .collect import Collector
@@ -702,6 +706,11 @@ class UiServer:
                 self._take_up_map(state)
             if tick % (TICK_HZ * 120) == 0:
                 await asyncio.get_running_loop().run_in_executor(None, self._save_map)
+            if tick % TICK_HZ == 0 and state is not None:
+                volts = [float(v) for v in state["bus_voltage"] if v > 1.0]
+                # (motors off is still; on, the wheels' speeds read up to 0.2 rad/s standing: a drive is 1 and more)
+                still = int(state["mode"]) != RobotMode.ACTIVE or all(abs(float(qd)) < 0.5 for qd in state["qd"])
+                self.battery.update(time.monotonic(), sum(volts) / len(volts) if volts else None, still)
             if tick % TICK_HZ == 0:
                 self._check_place()
                 asyncio.get_running_loop().run_in_executor(None, self._save_where)
@@ -733,6 +742,7 @@ class UiServer:
                            for name, c in self.cameras.items()}
                 await self._broadcast({"type": "state", "status": self.status, "cameras": cameras,
                                        "nav": self.nav.describe() if self.nav else None,
+                                       "battery": self.battery.describe(),
                                        # Where the cameras are does not need the state's rate.
                                        "world": self.world.describe() if self.world and tick % 9 == 0 else None,
                                        **describe(state, self.robot.info)})

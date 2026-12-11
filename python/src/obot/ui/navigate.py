@@ -24,6 +24,7 @@ import heapq
 import math
 import threading
 import time
+from collections.abc import Callable
 
 import numpy as np
 
@@ -272,6 +273,7 @@ class Costmap:
         reached.ravel()[list(cost)] = True
         self.reached = len(cost) * self.cell ** 2
         open_unseen = self.unknown & (self.from_things > 0.4)
+        self.edges = {"edges": 0, "too far": 0, "been": 0}
         if not open_unseen.any():
             return None
         to_unseen = cv2.distanceTransform((~open_unseen).astype(np.uint8), cv2.DIST_L2,
@@ -281,7 +283,7 @@ class Costmap:
         edge &= cv2.boxFilter(edge.astype(np.float32), -1, (7, 7), normalize=False) >= 6
         rows, columns = np.nonzero(edge)
         best, best_cost = None, math.inf
-        self.edges = {"edges": len(rows), "too far": 0, "been": 0}
+        self.edges["edges"] = len(rows)
         for j, i in zip(rows.tolist(), columns.tolist(), strict=True):
             x, y = self.centre(i, j)
             if math.hypot(x - centre[0], y - centre[1]) > radius:
@@ -432,6 +434,8 @@ class Navigator:
         self._manual: dict = {}  # a move by the wheels alone (manual): where from, how far or how much to turn
         self._backouts = 0  # times it backed out of where it could not turn, on the way to this goal
         self._resume: tuple[float, float] | None = None  # where to go on to once backed out
+        # Why the base should not set off now (the battery: on its charger, or too low), or None.
+        self.may_not_go: Callable[[], str | None] = lambda: None
 
     @property
     def active(self) -> bool:
@@ -443,7 +447,19 @@ class Navigator:
                 "plan_ms": round(self.plan_ms),
                 "path": [[round(x, 3), round(y, 3)] for x, y in self.path]}
 
+    def _refused(self) -> bool:
+        """Whether something says the base is not to set off (and if so, says why, as failed)."""
+        why = self.may_not_go()
+        if why:
+            self._serial += 1
+            self._explore = None
+            self._resume = None
+            self.goal, self.path, self.state, self.note = None, [], "failed", why
+        return bool(why)
+
     def goto(self, x: float, y: float) -> None:
+        if self._refused():
+            return
         self._explore = None
         self._goto(x, y)
 
@@ -467,6 +483,8 @@ class Navigator:
         With `turns`, that many whole turns instead, to the left or (negative) to the right,
         or not at all if there is no room: for measuring, where it matters that what is
         compared was seen turning the same way and the same amount."""
+        if self._refused():
+            return
         self._explore = None
         self._look("looking around")
         if turns is not None:
@@ -479,6 +497,8 @@ class Navigator:
         what the map has there, from when the base came that way or looked. Where the map
         has something in the way of the base's outline, on any of the stretch, it does not
         set out. What came to be there since, it does not know of: hence slowly, and not far."""
+        if self._refused():
+            return
         self._explore = None
         self._start_back(distance)
 
@@ -488,6 +508,8 @@ class Navigator:
         the base hemmed in (by what it saw wrong, or what is not there any more) and whoever
         asks can see that there is room. By the wheels alone, slowly. Forwards it still stops
         for what the depth camera sees right ahead: that is no map."""
+        if self._refused():
+            return
         self._explore = None
         self._resume = None
         self._serial += 1
@@ -531,7 +553,7 @@ class Navigator:
         self.goal, self.path = None, []
         x, y, _ = self.view.base_pose()
         self._back = {"from": (x, y), "far": min(abs(float(distance)), MAX_BACK), "since": self.clock(),
-                      "looked": -math.inf}
+                      "looked": -math.inf, "way": -1}   # way: -1 backwards, 1 forwards (edging out ahead)
         self._costmap = None   # (the map as it is now, and not as some drive before had it)
         self.state, self.note = "backing", ""
 
@@ -557,11 +579,34 @@ class Navigator:
         c, s = math.cos(yaw), math.sin(yaw)
         outline = OUTLINE @ np.array([[c, s], [-s, c]])
         most = costmap.touching(outline + (x, y))   # (what is inside the outline already does not count)
+        way = b["way"]
         for d in np.arange(FINE, left + FINE, FINE):
-            if costmap.touching(outline + (x - d * c, y - d * s)) > most:
-                self.state, self.note = "failed", "no room behind"
+            if costmap.touching(outline + (x + way * d * c, y + way * d * s)) > most:
+                if way < 0 and self._resume is not None and self._room_ahead(x, y, yaw, costmap, now):
+                    # Backing out on the way to a goal, with no room behind either: edge out
+                    # ahead instead. From a little further on, the turn may fit (or the arc).
+                    b.update({"from": (x, y), "far": self.BACKOUT, "since": now, "way": 1})
+                    self.note = "no room behind: edging forward a little instead"
+                    return 0.0, 0.0
+                self.state, self.note = "failed", "no room behind" if way < 0 else "no room ahead"
                 return 0.0, 0.0
-        return -min(V_BACK, max(0.03, 1.5 * left)), 0.0
+        if way > 0:
+            ahead, seen = self.view.ahead
+            if now - seen > STALE_S or ahead - FRONT < STOP_GAP:
+                self.state, self.note = "failed", "no room behind, nor ahead"
+                return 0.0, 0.0
+        return way * min(V_BACK, max(0.03, 1.5 * left)), 0.0
+
+    def _room_ahead(self, x: float, y: float, yaw: float, costmap: Costmap, now: float) -> bool:
+        """Whether the base could edge BACKOUT straight ahead: by the map, and by the depth camera."""
+        ahead, seen = self.view.ahead
+        if now - seen > STALE_S or ahead - FRONT < STOP_GAP + self.BACKOUT:
+            return False
+        c, s = math.cos(yaw), math.sin(yaw)
+        outline = OUTLINE @ np.array([[c, s], [-s, c]])
+        most = costmap.touching(outline + (x, y))
+        return all(costmap.touching(outline + (x + d * c, y + d * s)) <= most
+                   for d in np.arange(FINE, self.BACKOUT + FINE, FINE))
 
     def _around(self) -> None:
         """The map close around the base, for checking that it has room to turn."""
@@ -605,6 +650,8 @@ class Navigator:
         """Map what can be reached within `radius` metres of here, without being told where
         to go: look around, drive to the nearest edge of what has been seen, look around
         there, and so on until there is no such edge left to drive to."""
+        if self._refused():
+            return
         x, y, _ = self.view.base_pose()
         self._explore = {"from": (x, y), "radius": float(radius), "been": [], "phase": "look",
                          "started": self.clock()}
@@ -616,6 +663,11 @@ class Navigator:
         if self.clock() - e["started"] > self.EXPLORE_S:
             self._explore = None
             self.state, self.note = "arrived", f"stopped mapping after {self.EXPLORE_S / 60:.0f} minutes"
+            return
+        why = self.may_not_go()
+        if why:
+            self._explore = None
+            self.state, self.note = "arrived", f"stopped mapping: {why}"
             return
         if e["phase"] == "drive":
             goal = self.goal if self.goal is not None else self._resume   # (it was backing out)

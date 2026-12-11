@@ -609,3 +609,88 @@ async def test_map_test_measures_what_is_wrong_with_the_map(robot, daemon, room,
         print("\n".join(said))
         assert result == 1 and "MAP TEST FAILED: the pictures are from when they are taken to be" in said[-1]
         assert report["delay_ms"] - as_it_is == pytest.approx(-60, abs=12) and abs(report["scale_pct"]) < 0.15
+
+
+def tail_posts(*where):
+    """Posts the base has in its map (it cannot see behind itself) at the (x, y) given."""
+    return np.array([(x + dx, y + dy, z) for x, y in where for dx in (-0.03, 0.0, 0.03) for dy in (-0.03, 0.0, 0.03)
+                     for z in (0.09, 0.15, 0.21)])
+
+
+def test_edges_forward_where_it_can_neither_turn_nor_back_out(monkeypatch):
+    # Posts behind both corners of its tail and right behind it; the goal is behind. It cannot
+    # turn there, nor back out: it edges forward, turns where it then has room, and goes.
+    posts = ((-0.233, 0.233), (-0.233, -0.233), (-0.47, 0.0))
+    monkeypatch.setattr(scene, "BOXES", tuple(((x, y, 0.2), (0.08, 0.08, 0.4), (90, 90, 90)) for x, y in posts))
+    sim = Sim()
+    for _ in range(5):
+        sim.view.map.integrate(tail_posts(*posts))
+    sim.view._seen[:] = True
+    notes = []
+    sim.nav.goto(-1.2, 0.6)
+    while sim.nav.active and sim.t < 200:
+        went = sim.run(seconds=0.5)
+        notes.append(sim.nav.note)
+        assert body_gap(went) > 0.005, sim.nav.describe()
+    assert sim.nav.state == "arrived", (sim.nav.describe(), notes)
+    assert "no room behind: edging forward a little instead" in notes
+
+
+def test_a_battery_that_says_no_keeps_the_base_where_it_is(room):
+    sim = Sim()
+    sim.nav.may_not_go = lambda: "it looks to be on its charger"
+    for start in (lambda: sim.nav.goto(1.0, 0.0), lambda: sim.nav.explore(2.0), sim.nav.look_around,
+                  lambda: sim.nav.back(0.1), lambda: sim.nav.manual(0.1)):
+        start()
+        assert sim.nav.state == "failed" and sim.nav.note == "it looks to be on its charger" and not sim.nav.active
+        assert sim.nav.step(0.02) == (0.0, 0.0)
+    # Mapping that is under way stops at its next turn when the battery comes to say no.
+    sim.nav.may_not_go = lambda: None
+    sim.nav.explore(3.0)
+    sim.run(seconds=2.0)
+    assert sim.nav.active
+    sim.nav.may_not_go = lambda: "the battery is too low"
+    sim.run(seconds=120.0)
+    assert not sim.nav.active and sim.nav.note == "stopped mapping: the battery is too low", sim.nav.describe()
+
+
+def test_exploring_tries_a_place_it_did_not_get_to_once_more_and_then_not(room):
+    sim = Sim()
+    sim.nav.explore(3.0)
+    e = sim.nav._explore
+    for times in (1, 2):
+        e["phase"] = "drive"
+        sim.nav.goal, sim.nav.state = (5.0, 5.0), "failed"
+        sim.nav._explore_on()
+        assert len(e["failed"]) == times
+        assert ((5.0, 5.0) in e["been"]) == (times == 2)
+    sim.nav.cancel()
+
+
+def test_finds_its_way_along_floor_whose_sides_it_has_not_seen():
+    # Seen: a strip of floor 0.4 m wide and 3 m long, nothing either side seen. All of it is
+    # beside the unseen, where a plan does not go; but where to look next may be along it.
+    def known(origin, shape):
+        rows = (origin[1] + np.arange(shape[0])[:, None] + 0.5) * navigate.CELL
+        columns = (origin[0] + np.arange(shape[1])[None, :] + 0.5) * navigate.CELL
+        return (np.abs(rows) < 0.2) & (columns > -0.2) & (columns < 3.0)
+    start = np.array([0.0, 0.0])
+    costmap = Costmap(np.zeros((0, 2)), start, start, known, pad=4.0)
+    target = costmap.frontier(start, start, 5.0, [])
+    print("along the strip:", target, round(costmap.reached, 2), costmap.edges)
+    assert costmap.reached > 1.0 and target is not None
+    assert costmap.edges["edges"] > 0 and costmap.edges["too far"] == 0
+
+
+def test_says_why_it_has_mapped_all_it_can(room):
+    from obot.mcp import Rig
+
+    sim = Sim()
+    sim.view._seen[:] = True                     # (all seen: nothing left to look at)
+    sim.nav.explore(2.0)
+    sim.run(seconds=200)
+    described = sim.nav.describe()
+    assert described["note"] == "mapped all it can reach", described
+    assert set(described["why"]) >= {"reached m2", "edges", "too far", "been"}
+    said = Rig._nav_text({**described, "exploring": False})
+    assert "(mapped all it can reach) [reached m2 " in said, said
