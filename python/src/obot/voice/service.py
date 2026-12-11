@@ -23,7 +23,7 @@ import time
 import numpy as np
 
 from .announce import NAV_ACTIVE, Announcer, battery_of, status
-from .commands import _DIGITS, STOP_WORDS, Command, amount_words, name_words, number_words, parse
+from .commands import _DIGITS, STOP_WORDS, Command, amount_words, asked_plainly, name_words, number_words, parse
 
 URGENT = ("emergency stop", "fault", "battery low", "the control program")
 AWAKE_S = 7.0    # after the name alone: what is said within this needs no name
@@ -36,6 +36,8 @@ CAREFUL = ("forward", "back", "turn", "explore", "home", "enable", "clear", "new
 PIECES_S = 6.0
 SURE = -0.3         # mean log probability of the second recogniser's words: above, it is seldom wrong
 STOP_ONCE_S = 2.5   # after a "stop" acted on while it was said: the sentence it was in is not heard again
+ASK_QUIET_S = 1.2   # a request to the assistant is over when nothing has been heard for this long
+ASK_MOST_S = 12.0   # and is not waited for longer than this
 # What is said often, whatever happens: made ready when the voice starts (obot.voice.audio.Speaker.prepare).
 OFTEN = ("enabled", "disabled", "emergency stop", "faults cleared", "arrived", "stopping", "sorry?", "cancelled",
          "yes?", "sorry, how much?", "left or right?", "5 degrees at least", "3 metres at most",
@@ -244,6 +246,10 @@ class Voice:
         self.whisper = None           # the recogniser that hears a sentence again (obot.voice.whisper), if any
         self._one_at_a_time = asyncio.Lock()
         self.recorder = None          # keeps what is heard and said, if there is one (obot voice --keep-sound)
+        self.recent = None            # the sound since a time (audio.Listener.recent), and that time now
+        self.fed = None
+        self._heard_at = 0.0          # when the recogniser last made out anything (time.monotonic)
+        self._asked_until = -1.0      # up to where the sound was a request that has been passed on
         self._noted = 0.0
 
     def say(self, text: str, always: bool = False) -> None:
@@ -291,6 +297,8 @@ class Voice:
         (audio.Listener.fed), for telling it what has been answered."""
         if self.recorder is not None and (final or text):
             self.recorder.note(heard=text, final=final)
+        if text:
+            self._heard_at = time.monotonic()
         stops = any(word in STOP_WORDS for word in text.split())
         lately = time.monotonic() - self._stopped < STOP_ONCE_S
         if not final:
@@ -315,6 +323,8 @@ class Voice:
             self.understood(at)
 
     async def _sentence(self, text: str, stops: bool, sound: bytes | None, at: float | None = None) -> None:
+        if at is not None and at <= self._asked_until:   # a later piece of a request that has been passed on
+            return
         awake = time.monotonic() < self._awake_until
         again, score = (None if self.whisper is None else ""), 0.0
         if self.whisper is not None and sound and not stops:
@@ -332,6 +342,9 @@ class Voice:
         self._pieces = [(t, s) for t, s in self._pieces if time.monotonic() - t < PIECES_S]
         command = choose(text, again, score, self.config.name, self.config.heard_as, awake,
                          stoppable=self.stoppable, before=" ".join(s for _, s in self._pieces))
+        if asked_plainly(text, self.config.name) and not stops:
+            # (the second recogniser, told to expect commands, writes "as Claude", or a command)
+            command = Command("ask")
         if command is None:
             self._pieces.append((time.monotonic(), text))
             if again:
@@ -344,7 +357,7 @@ class Voice:
         print(f"obot voice: heard \"{text}\"" + (f", again \"{again}\" ({score:.2f})" if again else "")
               + f": {command.kind}" + (f" {command.amount:g}" if command.amount else ""), file=sys.stderr, flush=True)
         if command.kind == "ask":
-            await self.ask(text, again, sound)
+            await self.ask(text, again, sound, at)
             return
         messages, reply = act(command, self.state, self.world, self.config.name, self.config.explore_radius)
         if self.ws is None and messages:
@@ -358,10 +371,21 @@ class Voice:
             reply = await self.see()
         self.say(reply, always=True)
 
-    async def ask(self, heard: str, again: str | None, sound: bytes | None) -> None:
+    async def ask(self, heard: str, again: str | None, sound: bytes | None, at: float | None = None) -> None:
         """A sentence for the assistant: pass on what was said, as well as it can be made out.
-        The page server hands it to whoever listens for such (obot.mcp), and says how many do."""
+        The page server hands it to whoever listens for such (obot.mcp), and says how many do.
+
+        The recogniser that listens all the time gives a long sentence in pieces, and this is
+        called with the first that has "ask" in it: so it waits until the speaker has finished
+        (nothing heard for ASK_QUIET_S), and takes the sound of all of it."""
         asked = again or ""
+        if self.recent is not None and at is not None and sound is not None:
+            began, waited = at - len(sound) / 32000.0, time.monotonic()
+            while time.monotonic() - self._heard_at < ASK_QUIET_S and time.monotonic() - waited < ASK_MOST_S:
+                await asyncio.sleep(0.1)
+            sound = self.recent(began)
+            self._asked_until = self.fed()
+            self._answered(self._asked_until)
         if self.whisper is not None and sound:   # once more, as plain speech and not as a command
             import numpy as np
 
@@ -463,7 +487,7 @@ async def run(config, url: str, device: str | None = None, hear: str | None = No
             busy = (lambda: speaker.speaking) if config.mute_while_speaking else (lambda: False)
             listener = audio.Listener(config.model, words(config.name, config.heard_as), heard, device, busy=busy,
                                       recorder=voice.recorder, driving=driving)
-            voice.understood = listener.understood
+            voice.understood, voice.recent, voice.fed = listener.understood, listener.recent, lambda: listener.fed
         except (ImportError, OSError) as e:
             print(f"obot voice: cannot listen: {e}", file=sys.stderr)
             speaker.say("I can speak, and not hear", urgent=True)

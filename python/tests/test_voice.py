@@ -812,3 +812,54 @@ def test_what_is_asked_goes_to_the_assistant_and_its_answer_is_spoken():
         assert voice.ws.sent == []
 
     asyncio.run(said())
+
+
+def test_a_long_request_is_taken_whole_and_once():
+    from obot.voice.commands import asked_plainly
+
+    assert asked_plainly("r one ask claude [unk] the [unk]", "r1") and asked_plainly("[unk] robot ask claude")
+    assert asked_plainly("are one ask claude", "r1")                    # (the name as it is also heard)
+    assert not asked_plainly("reset ask claude [unk]", "r1") and not asked_plainly("r one [unk] ask claude", "r1")
+    assert not asked_plainly("r one ask", "r1") and not asked_plainly("", "r1")
+
+    voice, speaker, spoken = make_voice()
+    voice.config.name = "robot"
+    piece = (np.zeros(32000, np.int16) + 1000).tobytes()                # the 2 s the first piece came with
+    whole = (np.zeros(96000, np.int16) + 1000).tobytes()                # the 6 s the request took
+    asked_for = []
+
+    def recent(since):
+        asked_for.append(since)
+        return whole
+
+    class LongEar(Ear):
+        def hear(self, sound, asked=False):
+            self.lengths = [*getattr(self, "lengths", []), (asked, len(sound))]
+            return super().hear(sound, asked)
+
+    async def said():
+        voice.recent, voice.fed, understood = recent, lambda: 16.0, []
+        voice.understood = understood.append
+        # The second recogniser, expecting commands, makes "battery" of it: the first heard the name and
+        # "ask claude" in a row, and that decides.
+        voice.whisper = LongEar("Robot as clawed how much battery is left.",
+                                "Robot, ask Claude how much battery is left and how long that will last.")
+        began = time.monotonic()
+        await voice.on_heard("robot ask claude home up battery left", True, piece, 12.0)
+        assert time.monotonic() - began >= 1.0                           # it waited for the speaker to finish
+        assert asked_for == [10.0]                                       # from where the first piece began
+        assert voice.whisper.lengths == [(False, 32000), (True, 96000)]  # the whole of it, heard as plain speech
+        assert voice.ws.sent == [{"type": "ask", "heard": "robot ask claude home up battery left",
+                                  "text": "Robot, ask Claude how much battery is left and how long that will last."}]
+        assert understood[-1] == 16.0
+        # The pieces that follow belong to the same request: nothing more is done with them.
+        await voice.on_heard("battery [unk]", True, whole, 14.5)
+        await voice.on_heard("robot battery", True, whole, 16.0)
+        assert len(voice.ws.sent) == 1 and len(voice.whisper.lengths) == 2
+        # What is said after that is heard as ever.
+        voice.whisper = Ear("Robot battery.")
+        await voice.on_heard("robot battery", True, piece, 20.0)
+        speaker.wait()
+        assert spoken[-1].startswith("battery") or spoken[-1] == "I don't know"
+
+    asyncio.run(said())

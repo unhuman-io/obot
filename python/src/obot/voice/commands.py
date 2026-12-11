@@ -231,6 +231,14 @@ def parse(text: str, name: str = "robot", heard_as: tuple[str, ...] | list[str] 
     return None
 
 
+def asked_plainly(text: str, name: str = "robot") -> bool:
+    """Whether the recogniser heard the whole name and "ask claude" right after it: four words
+    or so in a row that it knows, which is not what it makes of noise or of other talk."""
+    heard = text.split()
+    return any(tuple(heard[at:at + len(way) + 2]) == (*way, "ask", "claude")
+               for way in name_words(name) for at in range(len(heard)))
+
+
 def number_words(n: int) -> list[str]:
     """A whole number below a thousand as it is said: 90 is ["ninety"], 145 ["one", "hundred", "forty", "five"]."""
     by_value = {v: k for k, v in {**_ONES, **_TEENS, **_TENS}.items()}

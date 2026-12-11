@@ -30,7 +30,8 @@ RATE = 16000
 N_FFT, HOP, MELS = 400, 160, 80
 WINDOW_S = 8.0     # what the network is given: the sentence, and silence up to this
 MOST_TOKENS = 18   # of an answer: a command is no longer
-MOST_ASKED = 48    # of a request to the assistant, which is in the speaker's own words
+MOST_ASKED = 64    # of a request to the assistant, which is in the speaker's own words
+WINDOW_ASKED_S = 16.0   # and the window for one (obot.voice.audio.KEPT_S)
 MIN_SCORE = -1.0   # mean log probability of its words: below, it was guessing
 
 
@@ -121,7 +122,7 @@ class Whisper:
         """What was said in this sound (16 bit, 16 kHz), and how sure it is of it: the mean
         log probability of its words (MIN_SCORE: below, it was guessing). `asked`: it is a
         request to the assistant, in any words and longer than a command."""
-        features = log_mel(sound.astype(np.float32) / 32768.0)[None]
+        features = log_mel(sound.astype(np.float32) / 32768.0, WINDOW_ASKED_S if asked else WINDOW_S)[None]
         prompt, most = (self.prompt_asked, MOST_ASKED) if asked else (self.prompt, MOST_TOKENS)
         result = self.model.generate(self._storage.from_array(features), [prompt], beam_size=1,
                                      max_length=len(prompt) + most, suppress_blank=True,

@@ -786,12 +786,16 @@ answers with the tool `say`, which the robot speaks.
 - Nobody is at the keyboard to approve a tool while the person is with the robot: what the
   assistant may do when asked by voice is what that session is allowed without asking (its
   permission rules for the server's tools). `enable` is still a tool of its own.
-- "ask" is taken as carefully as a move: both recognisers have to hear it, or the first the
-  whole name before it. What the robot says itself is not taken for a request. A sentence with
-  "stop" in it stops the robot, whatever else it says: that rule comes first.
+- "ask" is taken as carefully as a move: both recognisers have to hear it, or the first one the
+  whole name and "ask claude" in a row (the second, which expects commands, tends to write "as
+  Claude"). What the robot says itself is not taken for a request. A sentence with "stop" in it
+  stops the robot, whatever else it says: that rule comes first.
+- The first recogniser gives a long sentence in pieces. The request is taken when the speaker
+  has finished (nothing heard for 1.2 s), as the whole sound from the name on (16 s at most),
+  and the pieces that follow are not looked at again.
 - The words are those of the small recogniser on the robot (Whisper tiny, heard once more
-  without its list of commands, 6 s of sound at most), so they are often a little wrong; the
-  assistant is told so. What the word-list recogniser made of it comes along as `heard`.
+  without its list of commands), so they may be a little wrong; the assistant is told so. What
+  the word-list recogniser made of the first piece comes along as `heard`.
 
 Each call runs in a thread of its own, so `stop` is not kept waiting by a drive. A rig that
 is not a robot of this kind makes its own server of the same parts (`obot.mcp.Rig`, to which

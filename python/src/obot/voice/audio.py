@@ -33,6 +33,7 @@ RATE = 16000                    # Hz: what the recogniser's model was trained on
 CHUNK = RATE // 10 * 2          # bytes: a tenth of a second, 16 bit, one channel
 AFTER_SPEAKING_S = 0.4          # the microphone is not listened to for this long after the robot spoke
 SENTENCE_S = 6.0                # the sound of a sentence that is kept for whoever wants to hear it again
+KEPT_S = 16.0                   # the sound that is kept in all: a request to the assistant is longer (recent)
 SPOTTER_REST_S = 2.0            # after the stop spotter heard "stop": it is not asked again for this long
 SPOTTER_STANDS = 4              # pieces of sound (CHUNK) running that it has to say "stop" in, to be believed
 SAME_AGAIN_S = 4.0              # a sentence is not said twice within this
@@ -360,7 +361,7 @@ class Listener:
         self.error: str | None = None
         self._stop = False
         self._partial = ""
-        self._sound: collections.deque[bytes] = collections.deque()   # the last SENTENCE_S
+        self._sound: collections.deque[bytes] = collections.deque()   # the last KEPT_S
         self._fed = 0           # bytes of sound so far
         self._since = 0         # what was fed before this has been understood: it is not given again
         self._lock = threading.Lock()
@@ -377,6 +378,13 @@ class Listener:
         with self._lock:
             self._since = max(self._since, int(fed * RATE) * 2)
 
+    def recent(self, since: float) -> bytes:
+        """The sound from `since` (as `fed` counts) until now, the last KEPT_S of it at most:
+        a whole request to the assistant, which the recogniser gives in pieces."""
+        with self._lock:
+            kept = b"".join(self._sound)
+            return kept[max(0, int(since * RATE) * 2 - (self._fed - len(kept))):]
+
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="obot-voice-listener", daemon=True)
         self._thread.start()
@@ -391,7 +399,7 @@ class Listener:
         with self._lock:
             self._sound.append(sound)
             self._fed += len(sound)
-            while sum(map(len, self._sound)) - len(self._sound[0]) >= SENTENCE_S * RATE * 2:
+            while sum(map(len, self._sound)) - len(self._sound[0]) >= KEPT_S * RATE * 2:
                 self._sound.popleft()
         self._spot(sound)
         if self._recogniser.AcceptWaveform(sound):
