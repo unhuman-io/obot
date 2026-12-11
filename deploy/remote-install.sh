@@ -79,6 +79,11 @@ extras="ui,log"
 
 if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     echo "== python tools"
+    # uv's installer and the checks use curl, which a new L4T system does not have.
+    command -v curl > /dev/null || {
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl > /dev/null
+    }
     # The OS's own Python may be too old (3.6 on L4T R32); uv brings one.
     sudo -u "$user" -H OBOT_EXTRAS="$extras" sh -c '
         set -e
