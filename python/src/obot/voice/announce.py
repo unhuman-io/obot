@@ -8,7 +8,7 @@ control program is not there. It says what changed, once, and not what stays as 
 
 from __future__ import annotations
 
-NAV_ACTIVE = ("planning", "driving", "looking", "backing")
+NAV_ACTIVE = ("planning", "driving", "looking", "backing", "moving")
 BATTERY_AFTER_S, BATTERY_EVERY_S = 5.0, 120.0   # low for this long before it is said; said again this often
 CAMERA_AFTER_S = 8.0                            # a camera without pictures for this long is said to be lost
 

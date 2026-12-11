@@ -25,6 +25,8 @@ struct Way {
     double half_width = 0.26;
     double z_low = 0.05, z_high = 0.7;
     double rise = 0.04, rise_from = 0.75, z_sure = 0.16;
+    // Floor counts as free only where it is seen from nearer than this (WorldView.FREE_RANGE).
+    double free_range = 3.0;
 };
 
 // How far ahead of the middle of the wheel axis the nearest thing in the base's way is, m

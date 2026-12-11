@@ -314,6 +314,11 @@ class UiServer:
                         distance = data.get("distance")
                         if self._number(distance) and 0.02 <= distance <= 0.5:   # (navigate.MAX_BACK)
                             self.nav.back(float(distance))
+                    elif data.get("action") == "manual":   # by the wheels alone, whatever the map says
+                        distance, degrees = data.get("distance", 0.0), data.get("degrees", 0.0)
+                        if self._number(distance) and self._number(degrees) and (
+                                0.01 <= abs(distance) <= 0.5 or (not distance and 1.0 <= abs(degrees) <= 360)):
+                            self.nav.manual(float(distance), math.radians(float(degrees)))
                     elif data.get("action") == "explore":
                         radius = data.get("radius", 4.0)
                         if self._number(radius) and 0.5 <= radius <= 20:

@@ -354,6 +354,22 @@ async def test_pictures_the_map_and_driving(robot, daemon, tmp_path, monkeypatch
         # (the page had the arm where it was when it began; it now holds it where it is)
         assert state["q"][robot.info.index("elbow_pitch_joint")] == pytest.approx(0.6, abs=0.03)
 
+        # With override: by the wheels alone, as little as a degree or a centimetre.
+        said = await do(rig.turn, -3.0, override=True)
+        assert said.startswith("arrived"), said
+        yaw = math.degrees(robot.state()["odom_yaw"])
+        before = robot.state()
+        said = await do(rig.back, 0.01, override=True)
+        assert said.startswith("arrived"), said
+        after = robot.state()
+        assert math.hypot(after["odom_x"] - before["odom_x"], after["odom_y"] - before["odom_y"]) == pytest.approx(
+            0.01, abs=0.006)
+        assert math.degrees(after["odom_yaw"]) == pytest.approx(yaw, abs=1.0)
+        with pytest.raises(mcp.ToolError, match="0.02 m at least"):
+            await do(rig.back, 0.01)
+        with pytest.raises(mcp.ToolError, match="with override: 0.01 to 0.5 m"):
+            await do(rig.forward, 1.0, override=True)
+
         # Not waited for to the end: it goes on, and cancel ends it.
         said = await do(rig.turn, -180.0, wait_s=0.3)
         assert said.startswith("still going after 0 s") and "looking" in said

@@ -183,6 +183,31 @@ def test_what_is_low_and_far_is_not_taken_for_a_thing_until_it_is_seen_from_clos
         views[1][0].close()
 
 
+def test_floor_seen_from_farther_than_free_range_is_not_taken_to_be_free(monkeypatch):
+    """Far floor readings are too often the foot of something or a glint on a shiny floor:
+    the floor counts as free only to FREE_RANGE, and from closer on as the base drives there."""
+    monkeypatch.setattr(scene, "BOXES", ())                             # an empty floor, as far as can be seen
+    config, views = both()
+    try:
+        def free(view, x, y):
+            i, j = int(math.floor(x / view.SEEN_CELL)), int(math.floor(y / view.SEEN_CELL))
+            return bool(view.known((i, j), (1, 1))[0, 0])
+
+        for _ in range(4):
+            show(config, views, (0.0, 0.0, 0.0))
+        python = views[0][0]
+        reach = python.FREE_RANGE + 0.116                                # (the camera is ahead of the axis)
+        for view, _, _ in views:
+            assert free(view, 1.5, 0.0) and free(view, reach - 0.2, 0.0)
+            assert not free(view, reach + 0.2, 0.0) and not free(view, 4.5, 0.0)
+        for _ in range(4):
+            show(config, views, (1.5, 0.0, 0.0))
+        for view, _, _ in views:
+            assert free(view, reach + 0.2, 0.0) and free(view, 4.5, 0.0)
+    finally:
+        views[1][0].close()
+
+
 def test_a_full_map_forgets_the_same(room):
     config, views = both(max_voxels=20000)
     (python, _, _), (native, _, _) = views

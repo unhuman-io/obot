@@ -63,6 +63,8 @@ SEEN_CELL = 0.06  # m: the squares WorldView keeps "seen to be free" on
 V_MAX, W_MAX = 0.25, 0.7  # m/s, rad/s
 V_ACCEL, W_ACCEL = 0.4, 2.0  # m/s^2, rad/s^2
 V_BACK, MAX_BACK = 0.10, 0.5  # m/s, m: backwards, where the camera does not look
+# Moves told to ignore the map (Navigator.manual): by the wheels alone, slowly, not far.
+V_MANUAL, W_MANUAL, MAX_MANUAL = 0.08, 0.4, 0.5  # m/s, rad/s, m
 LOOKAHEAD = 0.25  # m: the point steered for is this far along the plan
 ARRIVED = 0.06  # m
 FRONT = 0.13  # m: the front edge of the base, from the middle of the wheel axis
@@ -123,6 +125,7 @@ class Costmap:
         self.from_things = from_things
         self.blocked = from_things < RADIUS
         self.unknown = np.zeros(self.shape, bool)
+        self.reached = 0.0  # m^2: how much floor frontier() found it could get to
         from_unknown = np.full(self.shape, np.inf)
         if known is not None:
             # What has been seen is kept on squares of 6 cm (WorldView.known). For a plan on
@@ -265,6 +268,7 @@ class Costmap:
                     heapq.heappush(queue, (new, to))
         reached = np.zeros(self.shape, bool)
         reached.ravel()[list(cost)] = True
+        self.reached = len(cost) * self.cell ** 2
         open_unseen = self.unknown & (self.from_things > 0.4)
         if not open_unseen.any():
             return None
@@ -395,7 +399,7 @@ class Navigator:
         self.view = view
         self.threaded = threaded
         self.clock = time.monotonic  # (a test may run on a clock of its own)
-        self.state = "idle"  # idle, planning, driving, looking, backing, arrived, failed
+        self.state = "idle"  # idle, planning, driving, looking, backing, moving, arrived, failed
         self.note = ""
         self.goal: tuple[float, float] | None = None
         self.path: list[tuple[float, float]] = []
@@ -408,6 +412,7 @@ class Navigator:
         self._looked_at = -math.inf
         self._look_way, self._swept = 1.0, (0.0, 0.0)
         self._look_far: float | None = None  # rad to turn when looking around by whole turns
+        self._look_back = False  # turning back to where a look around began, which had no room either way
         self.plan_ms = 0.0  # how long the last plan took to make
         self._turn_way = 0.0  # turning on the spot the long way round (+1 left, -1 right), or 0
         self._tight_since: float | None = None
@@ -418,10 +423,11 @@ class Navigator:
         self._turned, self._last_yaw = 0.0, None
         self._explore: dict | None = None  # mapping by itself: where from, how far, where it has been
         self._back: dict = {}  # backing up: where from, how far, since when
+        self._manual: dict = {}  # a move by the wheels alone (manual): where from, how far or how much to turn
 
     @property
     def active(self) -> bool:
-        return self.state in ("planning", "driving", "looking", "backing") or self._explore is not None
+        return self.state in ("planning", "driving", "looking", "backing", "moving") or self._explore is not None
 
     def describe(self) -> dict:
         return {"state": self.state, "note": self.note, "goal": self.goal, "exploring": self._explore is not None,
@@ -462,6 +468,51 @@ class Navigator:
         has something in the way of the base's outline, on any of the stretch, it does not
         set out. What came to be there since, it does not know of: hence slowly, and not far."""
         self._explore = None
+        self._start_back(distance)
+
+    def manual(self, distance: float = 0.0, angle: float = 0.0) -> None:
+        """Straight by `distance` (m, negative: backwards; MAX_MANUAL at most), or turn on the
+        spot by `angle` (rad, positive: to the left), whatever the map says: for when it has
+        the base hemmed in (by what it saw wrong, or what is not there any more) and whoever
+        asks can see that there is room. By the wheels alone, slowly. Forwards it still stops
+        for what the depth camera sees right ahead: that is no map."""
+        self._explore = None
+        self._serial += 1
+        self.goal, self.path = None, []
+        x, y, yaw = self.view.base_pose()
+        distance = max(-MAX_MANUAL, min(MAX_MANUAL, float(distance)))
+        self._manual = {"from": (x, y), "distance": distance, "angle": float(angle) if not distance else 0.0,
+                        "turned": 0.0, "yaw": yaw, "since": self.clock()}
+        self.state, self.note = "moving", "by the wheels, not the map"
+
+    def _moving(self) -> tuple[float, float]:
+        m, now = self._manual, self.clock()
+        x, y, yaw = self.view.base_pose()
+        m["turned"] += world.wrap_angle(yaw - m["yaw"])
+        m["yaw"] = yaw
+        if now - m["since"] > 5.0 + abs(m["distance"]) / 0.03 + abs(m["angle"]) / 0.1:
+            self.state, self.note = "failed", "did not get there (held, or against something)"
+            return 0.0, 0.0
+        if m["angle"]:
+            left = abs(m["angle"]) - abs(m["turned"]) if m["turned"] * m["angle"] >= 0 else abs(m["angle"])
+            if left <= 0.01:
+                self.state, self.note = "arrived", ""
+                return 0.0, 0.0
+            return 0.0, math.copysign(min(W_MANUAL, max(0.1, 1.5 * left)), m["angle"])
+        left = abs(m["distance"]) - math.hypot(x - m["from"][0], y - m["from"][1])
+        if left <= 0.002:
+            self.state, self.note = "arrived", ""
+            return 0.0, 0.0
+        v = min(V_MANUAL, max(0.02, 1.5 * left))
+        if m["distance"] < 0:
+            return -v, 0.0
+        ahead, seen = self.view.ahead
+        if now - seen > STALE_S or ahead - FRONT < STOP_GAP / 2:
+            self.note = "something right ahead" if now - seen <= STALE_S else "no pictures from the depth camera"
+            return 0.0, 0.0
+        return v, 0.0
+
+    def _start_back(self, distance: float) -> None:
         self._serial += 1
         self.goal, self.path = None, []
         x, y, _ = self.view.base_pose()
@@ -511,7 +562,7 @@ class Navigator:
 
     def _look(self, note: str) -> None:
         self._looked_at = -math.inf
-        self._look_way, self._swept, self._look_far = 1.0, (0.0, 0.0), None
+        self._look_way, self._swept, self._look_far, self._look_back = 1.0, (0.0, 0.0), None, False
         self._serial += 1
         self.goal, self.path = None, []
         self._looked, self._turned, self._last_yaw = True, 0.0, None
@@ -526,6 +577,8 @@ class Navigator:
     # --- mapping by itself ---------------------------------------------------------------------
 
     EXPLORE_S = 900.0  # s: after this long it stops by itself
+    BOXED_IN = 0.5  # m^2: with less floor than this to go to, it has not seen enough to tell
+    BACKS = 2  # times it backs out to look again, at most
 
     def explore(self, radius: float = 4.0) -> None:
         """Map what can be reached within `radius` metres of here, without being told where
@@ -549,6 +602,16 @@ class Navigator:
                 e["phase"] = "look"
                 self._look("mapping: looking around")
                 return
+        if e["phase"] == "back":
+            x, y, _ = self.view.base_pose()
+            moved = math.hypot(x - self._back["from"][0], y - self._back["from"][1])
+            if self.state == "failed" and moved < 0.1:   # (some of the way is room enough to turn, perhaps)
+                self._explore = None
+                self.note = "no room to move from here, and none behind: " + self.note
+                return
+            e["phase"] = "look"
+            self._look("mapping: looking around")
+            return
         e["phase"] = "choose"
         self._serial += 1
         self.goal, self.path, self.state, self.note = None, [], "planning", "mapping: choosing where to look next"
@@ -576,9 +639,20 @@ class Navigator:
             self._planning = False
         if serial != self._serial or self._explore is None:
             return
-        if target is None:
+        if target is None and costmap.reached < self.BOXED_IN and e.setdefault("backs", 0) < self.BACKS:
+            # Hardly anywhere to go: not because all is seen, but because little is. The
+            # base stands where it cannot turn to look (against something, in a corner),
+            # so all around it is unseen and it keeps clear of that. Back out and look again.
+            e["backs"] += 1
+            e["phase"] = "back"
+            self._start_back(MAX_BACK)
+            self.note = "mapping: backing out to look around"
+        elif target is None:
             self._explore = None
-            self.state, self.note = "arrived", "mapped all it can reach"
+            if costmap.reached < self.BOXED_IN:
+                self.state, self.note = "failed", "no room to move from here to look around"
+            else:
+                self.state, self.note = "arrived", "mapped all it can reach"
         else:
             self._explore["phase"] = "drive"
             self._goto(*target)
@@ -626,6 +700,7 @@ class Navigator:
                 # Perhaps the way has just not been seen yet: look all around once, then try again.
                 self._looked, self._turned, self._last_yaw = True, 0.0, None
                 self._look_way, self._swept, self._looked_at, self._look_far = 1.0, (0.0, 0.0), -math.inf, None
+                self._look_back = False
                 self.state, self.note, self.path = "looking", "looking around", []
             else:
                 gi, gj = costmap.index(goal)
@@ -686,6 +761,8 @@ class Navigator:
     def _wanted(self) -> tuple[float, float]:
         if self.state == "backing":
             return self._backing()
+        if self.state == "moving":
+            return self._moving()
         if self.state == "looking":
             # Turn until the camera has looked all round: one way as far as there is room
             # for the tail, then, if that was not all the way, back and round the other way.
@@ -694,7 +771,19 @@ class Navigator:
                 self._turned += world.wrap_angle(yaw - self._last_yaw)   # (signed: where it faces now)
                 self._swept = (min(self._swept[0], self._turned), max(self._swept[1], self._turned))
             self._last_yaw = yaw
-            if self._look_far is not None:
+            if self._look_back:
+                # Hemmed in both ways: back to the way it faced, where there was room, and
+                # from where it can back out straight if it has to.
+                now = self.clock()
+                if abs(self._turned) > 0.04:
+                    x, y, _ = self.view.base_pose()
+                    w = -math.copysign(min(self.W_LOOK, max(0.12, 1.5 * abs(self._turned))), self._turned)
+                    w = self._fits(x, y, yaw, 0.0, w, now)[1]
+                    if w != 0.0:
+                        return 0.0, w
+                self._look_back = False
+                more = False
+            elif self._look_far is not None:
                 more = abs(self._turned) < self._look_far
             else:
                 more = self._swept[1] - self._swept[0] < 2 * math.pi - self.SEES
@@ -718,6 +807,8 @@ class Navigator:
                     self._look_way = -1.0   # no room to turn further this way: the other way
                     return 0.0, 0.0
                 # no room that way either: that was the look around
+                self._look_back = True
+                return 0.0, 0.0
             if self.goal is None:
                 self.state, self.note = "arrived", ""
             else:

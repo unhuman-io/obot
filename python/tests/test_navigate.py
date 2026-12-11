@@ -365,6 +365,35 @@ def test_maps_two_rooms_by_itself(monkeypatch):
     near.view.close()
 
 
+def test_exploring_backs_out_of_a_corner_it_cannot_look_around_in(monkeypatch):
+    # Deep in a passage it cannot turn in, facing its end, knowing the walls but not the
+    # floor (as after the map's floor is started again there): it cannot turn to look, and
+    # sees only a strip of floor too narrow to go anywhere. That is not "all mapped": it
+    # backs out and looks again, and then maps the room the passage opens into.
+    passage = (((0.8, 0.36, 0.5), (1.6, 0.02, 1.0), (90, 90, 90)), ((0.8, -0.36, 0.5), (1.6, 0.02, 1.0), (90, 90, 90)),
+               ((1.61, 0.0, 0.5), (0.02, 0.74, 1.0), (90, 90, 90)))
+    monkeypatch.setattr(scene, "BOXES", passage)
+    sim = Sim(start=(-1.0, 0.0, 0.0))
+    sim.go(0.9, 0.0, seconds=300)
+    assert sim.nav.state == "arrived" and sim.x > 0.8, sim.nav.describe()
+    sim.view._seen[:] = False
+    sim.view._stood = None
+    sim.view.update_pose(sim.x, sim.y, sim.yaw, 0.0)
+    sim.nav.explore(radius=2.0)
+    states = []
+    while sim.nav.active and sim.t < 1500:
+        went = sim.run(seconds=1.0)
+        states.append(sim.nav.state)
+        assert body_gap(went) > 0.005, sim.nav.describe()
+    described = sim.nav.describe()
+    print(f"from the passage: {described}, x from {sim.went[0][0]:.2f} to {min(w[0] for w in sim.went):.2f}")
+    assert "backing" in states
+    assert described["state"] == "arrived" and described["note"] == "mapped all it can reach", described
+    assert min(w[0] for w in sim.went) < -0.3
+    cell = 0.06
+    assert sim.view.known((int(-1.5 / cell), int(-1.0 / cell)), (int(1.4 / cell), int(2.0 / cell))).mean() > 0.5
+
+
 def test_stops_for_what_was_not_there_before(room, monkeypatch):
     sim = Sim()
     sim.nav.look_around()

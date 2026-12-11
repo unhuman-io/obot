@@ -107,13 +107,14 @@ Agreement FloorSeen::see(const std::vector<float>& base_points, double mount_x, 
         const double bx = base_points[i], by = base_points[i + 1];
         const double dx = bx - mount_x, dy = by - mount_y;
         const double away = std::hypot(dx, dy);
-        const bool floor = std::fabs(z) < 0.04;
+        const bool flat = std::fabs(z) < 0.04;
         // The farther, the higher a reading has to be to count as something standing there.
         // What is higher than floor and not high enough for that is not known to be either:
         // nothing is remembered there, but the floor behind it is not taken to be free
-        // because of what was seen across it.
+        // because of what was seen across it. The same for floor farther than free_range.
+        const bool floor = flat && away <= way.free_range;
         const bool thing = z > way.z_low + way.rise * std::max(0.0, away - way.rise_from) && z < way.z_high;
-        const bool unclear = !floor && !thing && z > 0.0 && z < way.z_high;
+        const bool unclear = (!flat && !thing && z > 0.0 && z < way.z_high) || (flat && !floor);
         if (!floor && !thing && !unclear) {
             continue;
         }

@@ -58,6 +58,11 @@ from .layout import BaseMode, JointMode
 from .voice.announce import NAV_ACTIVE
 from .voice.commands import MAX_BACK, MAX_FORWARD, MAX_TURN, MIN_BACK, MIN_FORWARD, MIN_TURN
 
+MIN_MANUAL, MAX_MANUAL = 0.01, 0.5   # m: a move with override (obot.ui.navigate.Navigator.manual)
+OVERRIDE = ("true: by the wheels alone, slowly, without asking the map whether there is room (forward still stops "
+            "for what the camera sees right ahead). For when the map has the base hemmed in and a look at the "
+            "pictures shows there is room: what is beside or behind the base, nothing checks.")
+
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # the newest first
 UNITS = ("obot-rtd", "obot-ui", "obot-voice", "obot-segd")
 TEXT_MOST = 30000    # characters of a log in one answer
@@ -749,15 +754,33 @@ class Rig:
     def _move(self, call: Call, message, wait_s: float = WAIT_DEFAULT) -> str:
         return self._page(self._drive, call, message, min(wait_s, WAIT_MOST))
 
-    def forward(self, call: Call, distance: float, wait_s: float = WAIT_DEFAULT) -> str:
+    def forward(self, call: Call, distance: float, wait_s: float = WAIT_DEFAULT, override: bool = False) -> str:
+        if override:
+            return self._manual(call, distance=distance, wait_s=wait_s)
+        if distance < MIN_FORWARD:
+            raise ToolError(f"{MIN_FORWARD:g} m at least (or with override, {MIN_MANUAL:g})")
         return self._move(call, lambda here: {"type": "nav", "action": "goto",
                                               "x": here[0] + distance * math.cos(here[2]),
                                               "y": here[1] + distance * math.sin(here[2])}, wait_s)
 
-    def back(self, call: Call, distance: float, wait_s: float = WAIT_DEFAULT) -> str:
+    def _manual(self, call: Call, distance: float = 0.0, degrees: float = 0.0, wait_s: float = WAIT_DEFAULT) -> str:
+        if distance and not MIN_MANUAL <= abs(distance) <= MAX_MANUAL:
+            raise ToolError(f"with override: {MIN_MANUAL:g} to {MAX_MANUAL:g} m")
+        if not distance and not 1.0 <= abs(degrees) <= MAX_TURN:
+            raise ToolError(f"with override: 1 to {MAX_TURN:g} degrees, to either side")
+        return self._move(call, lambda here: {"type": "nav", "action": "manual", "distance": distance,
+                                              "degrees": degrees}, wait_s)
+
+    def back(self, call: Call, distance: float, wait_s: float = WAIT_DEFAULT, override: bool = False) -> str:
+        if override:
+            return self._manual(call, distance=-distance, wait_s=wait_s)
+        if distance < MIN_BACK:
+            raise ToolError(f"{MIN_BACK:g} m at least (or with override, {MIN_MANUAL:g})")
         return self._move(call, lambda here: {"type": "nav", "action": "back", "distance": distance}, wait_s)
 
-    def turn(self, call: Call, degrees: float, wait_s: float = WAIT_DEFAULT) -> str:
+    def turn(self, call: Call, degrees: float, wait_s: float = WAIT_DEFAULT, override: bool = False) -> str:
+        if override:
+            return self._manual(call, degrees=degrees, wait_s=wait_s)
         if abs(degrees) < MIN_TURN:
             raise ToolError(f"{MIN_TURN:g} degrees at least, to either side")
         return self._move(call, lambda here: {"type": "nav", "action": "look", "turns": degrees / 360.0}, wait_s)
@@ -923,18 +946,21 @@ class Rig:
             server.add("map", """The robot's map from above as a picture, with the base, and the goal and path
                        of a drive in progress; and its extent in metres, for choosing a point for go_to.""",
                        self.map, read_only=True)
-            server.add("forward", f"""Drive straight ahead by a distance, {MIN_FORWARD:g} to {MAX_FORWARD:g} m.
-                       Stops for what is in the way. The robot must be enabled.""", self.forward,
-                       {"distance": {"type": "number", "minimum": MIN_FORWARD, "maximum": MAX_FORWARD,
-                                     "description": "metres"}, **wait}, ("distance",))
-            server.add("back", f"""Drive straight backwards, slowly, {MIN_BACK:g} to {MAX_BACK:g} m. The camera
-                       does not look that way: only what the map has behind the base is known. The robot must be
-                       enabled.""", self.back,
-                       {"distance": {"type": "number", "minimum": MIN_BACK, "maximum": MAX_BACK,
-                                     "description": "metres"}, **wait}, ("distance",))
+            override = {"override": {"type": "boolean", "description": OVERRIDE}}
+            server.add("forward", f"""Drive straight ahead by a distance, {MIN_FORWARD:g} to {MAX_FORWARD:g} m
+                       ({MIN_MANUAL:g} to {MAX_MANUAL:g} with override). Stops for what is in the way. The robot
+                       must be enabled.""", self.forward,
+                       {"distance": {"type": "number", "minimum": MIN_MANUAL, "maximum": MAX_FORWARD,
+                                     "description": "metres"}, **wait, **override}, ("distance",))
+            server.add("back", f"""Drive straight backwards, slowly, {MIN_BACK:g} to {MAX_BACK:g} m ({MIN_MANUAL:g}
+                       with override). The camera does not look that way: only what the map has behind the base is
+                       known. The robot must be enabled.""", self.back,
+                       {"distance": {"type": "number", "minimum": MIN_MANUAL, "maximum": MAX_BACK,
+                                     "description": "metres"}, **wait, **override}, ("distance",))
             server.add("turn", f"""Turn on the spot: positive is to the left (counterclockwise from above),
-                       {MIN_TURN:g} to {MAX_TURN:g} degrees either way. The robot must be enabled.""", self.turn,
-                       {"degrees": {"type": "number", "minimum": -MAX_TURN, "maximum": MAX_TURN}, **wait},
+                       {MIN_TURN:g} to {MAX_TURN:g} degrees either way (1 with override). The robot must be
+                       enabled.""", self.turn,
+                       {"degrees": {"type": "number", "minimum": -MAX_TURN, "maximum": MAX_TURN}, **wait, **override},
                        ("degrees",))
             server.add("go_to", """Drive to a point on the map (see map): it plans a way over floor seen to be
                        free and follows it. The robot must be enabled.""", self.go_to,

@@ -266,18 +266,20 @@ class WorldView:
         the stretch from the camera to the first floor it sees in a direction."""
         mount = self.mounts[camera.name]
         p = world.apply(mount @ world.OPTICAL, points)
-        floor = np.abs(p[:, 2]) < 0.04
+        flat = np.abs(p[:, 2]) < 0.04
         # A floor is not flat, and a base does not stand level on it, to the 5 cm that tell a
         # thing from the floor: from a camera 14 cm above it, two degrees of either are 9 cm
         # at 2.5 m. So the farther a reading is, the higher it has to be to count as
         # something standing there. What is higher than floor and not high enough for that
         # is not known to be either: nothing is remembered there, and the floor behind it
         # is not taken to be free because of what was seen across it. From closer it shows.
+        # The same for floor farther than FREE_RANGE.
         height = p[:, 2].astype(np.float64)
         away = np.hypot(p[:, 0].astype(np.float64) - mount[0, 3], p[:, 1].astype(np.float64) - mount[1, 3])
+        floor = flat & (away <= self.FREE_RANGE)
         low = self.WAY_HEIGHT[0] + self.RISE * np.maximum(0.0, away - self.RISE_FROM)
         thing = (height > low) & (height < self.WAY_HEIGHT[1])
-        unclear = ~floor & ~thing & (height > 0.0) & (height < self.WAY_HEIGHT[1])
+        unclear = (~flat & ~thing & (height > 0.0) & (height < self.WAY_HEIGHT[1])) | (flat & ~floor)
         use = floor | thing | unclear
         x, y, yaw = self.base_pose(taken)
         c, s = math.cos(yaw), math.sin(yaw)
@@ -455,6 +457,11 @@ class WorldView:
     # higher by RISE for every metre more; at the 3.5 m the camera is used to, that is
     # SURE_HEIGHT, from which on a thing counts wherever it was seen from.
     RISE, RISE_FROM, SURE_HEIGHT = 0.04, 0.75, 0.16
+    # Floor is taken to be free only where it is seen from nearer than this. Farther, the
+    # map filled in floor that was not free (in a garage, the far side of boxes and a chair
+    # seen from 4 m) and long streaks towards bright windows; exploring then stopped short,
+    # taking the room to be seen. Nearer than this, it drives there and looks.
+    FREE_RANGE = 3.0  # m
 
     def _look_ahead(self, camera: CameraConfig, points: np.ndarray, stamp: float,
                     depth: np.ndarray) -> None:
