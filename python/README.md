@@ -1,7 +1,8 @@
 # obot (Python)
 
 Operator-side tools for obot robots: the shared memory client, the `obot` command,
-gamepad teleoperation, the operator web page and MCAP recording. See `docs/host.md`.
+gamepad teleoperation, the operator web page, MCAP recording and `obot mcp` (the robot as
+tools for an AI assistant). See `docs/host.md`.
 
 ```sh
 pip install -e '.[ui,log,dev]'

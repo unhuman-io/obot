@@ -7,6 +7,7 @@
     obot teleop                 drive with a controller plugged into the robot, no web page
     obot record out.mcap        log every state record to an MCAP file
     obot viz                    live plots in the Rerun viewer
+    obot mcp                    the robot as tools for an AI assistant, on stdin and stdout (obot.mcp)
 """
 
 from __future__ import annotations
@@ -237,6 +238,19 @@ def cmd_collect(args) -> int:
     return 0 if said["on"] == (args.what == "start") or args.what == "status" else 1
 
 
+def cmd_mcp(args) -> int:
+    from . import mcp
+
+    tools = config_module.load(args.config)
+    rig = mcp.Rig(args.shm_name or tools.shm_name, None if args.no_page else args.page, args.token)
+    server = rig.server()
+    if args.tools:
+        print(mcp.tools_text(server))
+        return 0
+    server.serve()
+    return 0
+
+
 def cmd_cpu_test(args) -> int:
     import asyncio
 
@@ -352,6 +366,18 @@ def main(argv: list[str] | None = None) -> int:
         cpu_test.add_argument("--" + name.replace("_", "-"), type=float, dest=name, metavar="LIMIT",
                               help=f"{text} (default {value:g})")
     cpu_test.set_defaults(func=cmd_cpu_test)
+
+    mcp = sub.add_parser(
+        "mcp", help="the robot as tools for an AI assistant (Model Context Protocol) on stdin and stdout",
+        description="What an assistant's program runs to use the robot, over ssh: `claude mcp add r1 -- ssh r1 "
+                    "obot mcp`. State, enable and stop, the cameras' pictures, the map, driving the base to "
+                    "places on it, arm joints to positions, logs. A move does not enable the robot: that is a "
+                    "tool of its own, for the assistant's program to ask the person about.")
+    mcp.add_argument("--page", default="http://127.0.0.1:8080", help="the page server (default: this machine's)")
+    mcp.add_argument("--no-page", action="store_true", help="there is no page server: no cameras, map or driving")
+    mcp.add_argument("--token", help="the page server's token, if it has one")
+    mcp.add_argument("--tools", action="store_true", help="print the tools and end")
+    mcp.set_defaults(func=cmd_mcp)
 
     args = parser.parse_args(argv)
     try:

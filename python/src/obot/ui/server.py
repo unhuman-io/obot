@@ -689,6 +689,10 @@ class UiServer:
                 self._note_where(state)
             operator = self._choose_operator()
             pad = operator.pad if operator else GamepadState()
+            if operator is None and self.nav is not None and self.nav.active and not self._nav_sent:
+                # A drive begins, and with the base's speeds goes where the arm is to be held: where it
+                # is now, not where this page last had it (obot.mcp's move_joints, a program moved it).
+                self.mapper.resync()
             out = self.mapper.step(pad, state, dt)
             request = self._next_request()
             driving = self._drive_to_point(operator, request, state, out.command, dt)

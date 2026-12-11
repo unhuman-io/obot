@@ -170,6 +170,7 @@ obot record run.mcap        # every state record; opens in Foxglove, PlotJuggler
 obot viz                    # live plots of every joint and the control loop in the Rerun viewer
 obot map-test               # on the robot: it turns and drives by itself, and its map is checked
 obot cpu-test               # on the robot: what the software costs in processor time
+obot mcp                    # the robot as tools for an AI assistant, over ssh (see below)
 obot collect start | stop   # on the robot: keep the cameras' pictures, to train networks on
 obot voice                  # on the robot: spoken commands, and what happens said aloud
 ```
@@ -720,6 +721,55 @@ arm's length is 1000 to 5000.)
 - Over fast driving by hand, speech is a sixth as loud as the noise and nothing here
   hears it: the deadman is what stops the robot then. What would help is at the source
   (the motors' hum, and what the speakerphone picks up through the robot's frame).
+
+### An AI assistant as the operator: `obot mcp`
+
+`obot mcp` is the robot as tools for an AI assistant, by the Model Context Protocol, on its
+standard input and output. The assistant's program starts it over ssh, so there is no port
+and no service, and ssh is the lock:
+
+```sh
+claude mcp add r1 -- ssh r1 /home/lee/obot-venv/bin/obot mcp    # Claude Code, on the PC; then /mcp shows it
+obot mcp --tools                                                # on the robot: the tools, to read
+```
+
+| tool | |
+|---|---|
+| `status` | mode, faults, every joint, the base, who is driving, the cameras, the drive in progress, where the base is on the map |
+| `enable`, `disable`, `stop`, `clear_faults` | as `obot enable` and the page's buttons; `stop` is the emergency stop |
+| `picture` | what a camera sees now |
+| `map` | the map from above as a picture, with the base and a drive's goal and path, and its extent in metres |
+| `forward`, `back`, `turn`, `go_to`, `explore`, `cancel` | the page's drives on the map, with the limits the voice has (forward 0.1 to 3 m, back 2 to 50 cm, a turn 5 degrees at least) |
+| `move_joints` | arm joints to positions, at a speed (0.3 rad/s unless said) |
+| `logs`, `system` | a service's last lines; uptime, load, memory, disk, temperature, services |
+
+It asks for what an operator can ask for, by the same ways. The state and the four requests go
+to obot-rtd's shared memory and work without the page server. Pictures, the map and driving
+go through the page server, like a browser or the voice: a move is the page's drive to a
+point on the map, with its plan and its stopping for what is in the way, and nothing in
+`obot mcp` sets a wheel's speed. `move_joints` sends positions to obot-rtd a little at a
+time, as the page's controller mapping does, and obot-rtd holds the arm when they stop
+coming.
+
+What it does differently from the voice, on purpose:
+
+- **A move does not enable the robot.** Said to the voice, "forward one meter" enables and
+  drives. Here `enable` is a tool of its own, and every move is refused until it has been
+  called: the assistant's program asks the person before a tool is used, tool by tool, so
+  the person can let it look (`status`, `picture`, `map` are marked as reading only) and
+  still be asked before power goes on the motors.
+- **A move answers when it is over**, with how it ended and where the base is; `wait_s`
+  (60 s unless said, 120 at most) is how long it waits. A drive that takes longer goes on,
+  and `status` and `cancel` are there for it. A failed drive is an error with the page's
+  reason ("no room to turn here").
+- **A drive does not outlive the assistant.** A call the program gives up cancels its drive,
+  and when the connection ends a drive begun through it is cancelled.
+- Somebody at the controls (a controller, a page) comes first: a move is refused while an
+  operator drives, and `move_joints` while anything else sends commands.
+
+Each call runs in a thread of its own, so `stop` is not kept waiting by a drive. A rig that
+is not a robot of this kind makes its own server of the same parts (`obot.mcp.Rig`, to which
+`ml/pong/mcp.py` adds the game's state and takes the driving away).
 
 ### What it costs in processor time: `obot cpu-test`
 
