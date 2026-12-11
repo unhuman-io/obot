@@ -126,6 +126,7 @@ class Costmap:
         self.blocked = from_things < RADIUS
         self.unknown = np.zeros(self.shape, bool)
         self.reached = 0.0  # m^2: how much floor frontier() found it could get to
+        self.edges: dict = {}  # frontier(): how many squares at the edge of the seen, and why not those
         from_unknown = np.full(self.shape, np.inf)
         if known is not None:
             # What has been seen is kept on squares of 6 cm (WorldView.known). For a plan on
@@ -244,8 +245,9 @@ class Costmap:
         if not self.inside(si, sj):
             return None
         width, height = self.shape[1], self.shape[0]
-        # everything that can be reached, and at what price
-        blocked, price = self.blocked.ravel(), self.price.ravel()
+        # everything that can be reached, and at what price: also past floor beside the unseen
+        # (a passage whose sides have not been seen), as a drive goes, only dearer
+        blocked, price = (self.solid | self.unknown).ravel(), self.price.ravel()
         start_at = sj * width + si
         cost = {start_at: 0.0}
         queue = [(0.0, start_at)]
@@ -274,16 +276,19 @@ class Costmap:
             return None
         to_unseen = cv2.distanceTransform((~open_unseen).astype(np.uint8), cv2.DIST_L2,
                                           cv2.DIST_MASK_PRECISE) * self.cell
-        edge = reached & (to_unseen < UNSEEN + 0.2)
+        edge = reached & ~self.blocked & (to_unseen < UNSEEN + 0.2)
         # not a speck: half a dozen such squares within 20 cm
         edge &= cv2.boxFilter(edge.astype(np.float32), -1, (7, 7), normalize=False) >= 6
         rows, columns = np.nonzero(edge)
         best, best_cost = None, math.inf
+        self.edges = {"edges": len(rows), "too far": 0, "been": 0}
         for j, i in zip(rows.tolist(), columns.tolist(), strict=True):
             x, y = self.centre(i, j)
             if math.hypot(x - centre[0], y - centre[1]) > radius:
+                self.edges["too far"] += 1
                 continue
             if any(math.hypot(x - bx, y - by) < 0.5 for bx, by in been):
+                self.edges["been"] += 1
                 continue
             c = cost[j * width + i]
             if c < best_cost:
@@ -421,6 +426,7 @@ class Navigator:
         self._whole = True  # the plan goes all the way to the goal
         self._legs = 0  # plans driven for this goal
         self._turned, self._last_yaw = 0.0, None
+        self.why: dict = {}  # how the last mapping came to an end: what it could reach, which edges it left
         self._explore: dict | None = None  # mapping by itself: where from, how far, where it has been
         self._back: dict = {}  # backing up: where from, how far, since when
         self._manual: dict = {}  # a move by the wheels alone (manual): where from, how far or how much to turn
@@ -433,6 +439,7 @@ class Navigator:
 
     def describe(self) -> dict:
         return {"state": self.state, "note": self.note, "goal": self.goal, "exploring": self._explore is not None,
+                "why": self.why,
                 "plan_ms": round(self.plan_ms),
                 "path": [[round(x, 3), round(y, 3)] for x, y in self.path]}
 
@@ -589,6 +596,7 @@ class Navigator:
     # --- mapping by itself ---------------------------------------------------------------------
 
     EXPLORE_S = 900.0  # s: after this long it stops by itself
+    V_ARC, ARC_OFF = 0.06, 1.2  # m/s, rad: creeping round where there is no room to turn on the spot
     BACKOUT, BACKOUTS = 0.25, 2  # m, times: backing out of where it cannot turn, on the way to a goal
     BOXED_IN = 0.5  # m^2: with less floor than this to go to, it has not seen enough to tell
     BACKS = 2  # times it backs out to look again, at most
@@ -612,8 +620,16 @@ class Navigator:
         if e["phase"] == "drive":
             goal = self.goal if self.goal is not None else self._resume   # (it was backing out)
             self._resume = None
-            if goal is not None:
-                e["been"].append(goal)  # whether it got there or not: not there again
+            if goal is not None and self.state == "arrived":
+                e["been"].append(goal)  # seen from there: not there again
+            elif goal is not None:
+                # Did not get there. Perhaps only from where it was (a turn there was no room
+                # for): once more later, from elsewhere, and then not again.
+                failed = e.setdefault("failed", [])
+                if any(math.hypot(goal[0] - fx, goal[1] - fy) < 0.5 for fx, fy in failed):
+                    e["been"].append(goal)
+                failed.append(goal)
+                e["skip"] = goal   # (but not straight away again)
             if self.state == "arrived":
                 e["phase"] = "look"
                 self._look("mapping: looking around")
@@ -645,7 +661,11 @@ class Navigator:
             start = self.view.base_pose()[:2]
             costmap = Costmap(self.view.obstacles(), np.asarray(start), np.asarray(start), self.view.known,
                               pad=e["radius"] + math.hypot(start[0] - e["from"][0], start[1] - e["from"][1]) + 1.0)
-            target = costmap.frontier(start, e["from"], e["radius"], e["been"])
+            avoid = e["been"] + ([e["skip"]] if e.get("skip") else [])
+            target = costmap.frontier(start, e["from"], e["radius"], avoid)
+            if target is None and e.get("skip"):
+                target = costmap.frontier(start, e["from"], e["radius"], e["been"])
+            e["skip"] = None
         except Exception as error:  # (no map to choose from must not leave it hanging)
             if serial == self._serial:
                 self._explore = None
@@ -669,6 +689,7 @@ class Navigator:
                 self.state, self.note = "failed", "no room to move from here to look around"
             else:
                 self.state, self.note = "arrived", "mapped all it can reach"
+                self.why = {"reached m2": round(costmap.reached, 1), **costmap.edges}
         else:
             self._explore["phase"] = "drive"
             self._goto(*target)
@@ -857,6 +878,15 @@ class Navigator:
             if self._turn_way:
                 w = self._turn_way * 0.8 * W_MAX
             if not self._room(x, y, yaw, 0.0, w) and not self._turn_way:
+                # No room to turn on the spot the short way. Turning while creeping forwards
+                # swings the tail out much less: that first, where the camera sees room ahead,
+                # and only then the long way round.
+                if abs(off) < self.ARC_OFF:
+                    arc = (self.V_ARC, math.copysign(min(0.8 * W_MAX, 1.5 * abs(off)), off))
+                    ahead, seen = self.view.ahead
+                    if now - seen <= STALE_S and ahead - FRONT > STOP_GAP and self._room(x, y, yaw, *arc):
+                        self._tight_since = None
+                        return arc
                 other = -math.copysign(0.8 * W_MAX, w)
                 if self._room(x, y, yaw, 0.0, other):
                     self._turn_way, w = math.copysign(1.0, other), other

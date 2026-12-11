@@ -605,6 +605,8 @@ class Rig:
         said = "mapping by itself, " + nav["state"] if nav.get("exploring") else nav.get("state", "?")
         if nav.get("note"):
             said += f" ({nav['note']})"
+        if nav.get("note") == "mapped all it can reach" and nav.get("why"):
+            said += " [" + ", ".join(f"{k} {v}" for k, v in nav["why"].items()) + "]"
         if nav.get("goal") and nav.get("state") in NAV_ACTIVE:
             said += f", to x {nav['goal'][0]:.2f}, y {nav['goal'][1]:.2f}"
         return said
