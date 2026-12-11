@@ -104,6 +104,17 @@ class ArmConfig:
 
 
 @dataclass
+class OledConfig:
+    """A small status display on the computer's header ([oled] in the configuration; `obot oled`)."""
+
+    bus: int = 1          # /dev/i2c-N: a Jetson Nano's header pins 3 and 5 are bus 1
+    address: int = 0x3C
+    height: int = 32      # rows: 32 or 64
+    flip: bool = False    # the display is mounted upside down
+    contrast: int = 0x60  # 0 to 255: how bright
+
+
+@dataclass
 class VoiceConfig:
     """Spoken commands and announcements ([voice] in the configuration; `obot voice`)."""
 
@@ -140,6 +151,7 @@ class ToolsConfig:
     world: WorldConfig = field(default_factory=WorldConfig)
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    oled: OledConfig = field(default_factory=OledConfig)
 
 
 def find_config(path: str | None = None) -> str | None:
@@ -186,6 +198,12 @@ def load(path: str | None = None) -> ToolsConfig:
     for key, kind in (("model", str), ("engine", str), ("rate", float), ("camera", str)):
         if key in segmentation:
             setattr(config.segmentation, key, kind(segmentation[key]))
+    oled = doc.get("oled", {})
+    for key, kind in (("bus", int), ("address", int), ("height", int), ("flip", bool), ("contrast", int)):
+        if key in oled:
+            setattr(config.oled, key, kind(oled[key]))
+    if config.oled.height not in (32, 64):
+        raise ValueError(f"{found}: [oled] height is 32 or 64")
     voice = doc.get("voice", {})
     for key, kind in (("name", str), ("heard_as", list), ("mute_while_speaking", bool), ("device", str), ("model", str),
                       ("whisper", str), ("whisper_threads", int),

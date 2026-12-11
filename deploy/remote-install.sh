@@ -8,6 +8,7 @@
 #   OBOT_TOOLS    1: install the Python tools and the operator page service
 #   OBOT_GPU      1: install TensorRT, and fetch the segmentation network and make it ready
 #   OBOT_VOICE    1: install what obot voice needs and its service (kept on later deployments)
+#   OBOT_OLED     1: install the service for the small display (obot oled; kept on later deployments)
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 user="${SUDO_USER:?run with sudo from the login user}"
@@ -68,7 +69,7 @@ usermod -aG obot "$user"
 install -m 0644 "$here/obot-rtd.service" /etc/systemd/system/obot-rtd.service
 
 # obot voice: asked for now, or installed by an earlier deployment.
-voice=0 voice_failed=0
+voice=0 voice_failed=0 oled=0
 if [ "${OBOT_TOOLS:-1}" = 1 ] && { [ "${OBOT_VOICE:-0}" = 1 ] || [ -d /var/lib/obot/voice ]; }; then
     voice=1
     echo "== voice"
@@ -104,6 +105,12 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     if [ "$voice" = 1 ]; then
         sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-voice.service" \
             > /etc/systemd/system/obot-voice.service
+    fi
+    # obot oled: asked for now, or installed by an earlier deployment.
+    if [ "${OBOT_OLED:-0}" = 1 ] || [ -e /etc/systemd/system/obot-oled.service ]; then
+        oled=1
+        sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-oled.service" \
+            > /etc/systemd/system/obot-oled.service
     fi
 fi
 
@@ -145,6 +152,10 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     if [ "$voice" = 1 ]; then
         systemctl enable -q obot-voice
         systemctl restart obot-voice
+    fi
+    if [ "$oled" = 1 ]; then
+        systemctl enable -q obot-oled
+        systemctl restart obot-oled
     fi
 fi
 [ "$reboot_needed" = 1 ] && echo "REBOOT NEEDED for the CPU isolation to take effect"

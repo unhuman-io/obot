@@ -171,6 +171,7 @@ obot viz                    # live plots of every joint and the control loop in 
 obot map-test               # on the robot: it turns and drives by itself, and its map is checked
 obot cpu-test               # on the robot: what the software costs in processor time
 obot mcp                    # the robot as tools for an AI assistant, over ssh (see below)
+obot oled                   # the robot's state on a small display on the computer's header (see below)
 obot collect start | stop   # on the robot: keep the cameras' pictures, to train networks on
 obot voice                  # on the robot: spoken commands, and what happens said aloud
 ```
@@ -770,6 +771,40 @@ What it does differently from the voice, on purpose:
 Each call runs in a thread of its own, so `stop` is not kept waiting by a drive. A rig that
 is not a robot of this kind makes its own server of the same parts (`obot.mcp.Rig`, to which
 `ml/pong/mcp.py` adds the game's state and takes the driving away).
+
+### A small display on the computer: `obot oled`
+
+A robot whose computer has a small OLED on its header (an SSD1306 on I2C, 128 x 32 or 128 x 64,
+as sold for the Jetson Nano and the Raspberry Pi) shows there what it is doing, drawn like the
+status screen of the power board and its remote (obot-controller, `obot3/power/common/screen.cppm`):
+the same 5 x 7 letters, the state large, and white on black when it is not good.
+
+    RUN        40.1V          obot-rtd's mode, and the lowest voltage the motor boards measure
+    MOTORS 2   38C            or what is wrong: RIGHT W: COMM TIMEOUT
+    R2 192.168.0.90           the computer's name and address
+
+The state is obot-rtd's: `START` while it starts, `IDLE`, `RUN`, `FAULT`, and `STOP` for the
+emergency stop. With obot-rtd not running it shows `FAULT` and the last thing the daemon's log
+says (`NO BOARD NAMED WL`). A point in the bottom right corner blinks while the program is
+alive; the display goes dark when it ends, so an old picture is never taken for the state.
+
+```sh
+deploy/deploy.sh --oled ... user@robot config/obot1_base.toml    # installs and starts the service obot-oled
+obot oled --png now.png                                          # on the robot: the picture, as a file
+```
+
+```toml
+[oled]              # only what differs from this needs saying
+bus = 1             # /dev/i2c-1: pins 3 and 5 of a Jetson Nano's header
+address = 0x3c
+height = 32         # or 64
+flip = false        # true: the display is mounted the other way up
+contrast = 0x60     # 0 to 255
+```
+
+It writes to `/dev/i2c-N` itself and needs no package; the service runs as the login user with
+the group `i2c`. What it shows is what the computer knows without a power board: when that
+board is on the robot, its state (battery current, motor bus, remote) belongs here too.
 
 ### What it costs in processor time: `obot cpu-test`
 

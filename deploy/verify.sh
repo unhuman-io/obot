@@ -41,6 +41,9 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
         done
         check "the segmentation network is running on the GPU" "curl -sf -m 3 http://127.0.0.1:8080/api/labels | grep -q '\"ready\": true'"
     fi
+    if [ -e /etc/systemd/system/obot-oled.service ]; then
+        check "obot-oled service is active (the small display)" "systemctl is-active obot-oled"
+    fi
     # Spoken commands, where they were installed (deploy.sh --voice): the service stays up,
     # and its recogniser loaded.
     if [ -e /etc/systemd/system/obot-voice.service ]; then

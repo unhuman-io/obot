@@ -27,6 +27,7 @@ the Python tools and both services (`obot-rtd`, `obot-ui`), and then runs the ch
 | `--jump HOST` | reach the robot through another ssh host |
 | `--no-tools` | daemon only |
 | `--firmware BOARD=PACKAGE.tgz` | load an obot-controller firmware package onto the motor board with that name or serial number, if it does not already run it (repeatable) |
+| `--oled` | the robot's state on a small OLED on the computer's header (`obot oled`, docs/host.md): installs its service, which later deployments keep |
 | `--verify-only` | change nothing, run the checks |
 
 Cameras read through `v4l2depth:` (a RealSense's depth stream) need `v4l2-ctl` on the

@@ -8,6 +8,7 @@
     obot record out.mcap        log every state record to an MCAP file
     obot viz                    live plots in the Rerun viewer
     obot mcp                    the robot as tools for an AI assistant, on stdin and stdout (obot.mcp)
+    obot oled                   the robot's state on a small display on the computer's header (obot.oled)
 """
 
 from __future__ import annotations
@@ -238,6 +239,17 @@ def cmd_collect(args) -> int:
     return 0 if said["on"] == (args.what == "start") or args.what == "status" else 1
 
 
+def cmd_oled(args) -> int:
+    from . import oled
+
+    tools = config_module.load(args.config)
+    c = tools.oled
+    return oled.run(args.shm_name or tools.shm_name, c.bus if args.bus is None else args.bus,
+                    c.address if args.address is None else int(args.address, 0),
+                    c.height if args.height is None else args.height, c.flip != args.flip, c.contrast,
+                    picture=args.png, seconds=args.seconds)
+
+
 def cmd_mcp(args) -> int:
     from . import mcp
 
@@ -378,6 +390,19 @@ def main(argv: list[str] | None = None) -> int:
     mcp.add_argument("--token", help="the page server's token, if it has one")
     mcp.add_argument("--tools", action="store_true", help="print the tools and end")
     mcp.set_defaults(func=cmd_mcp)
+
+    oled = sub.add_parser(
+        "oled", help="the robot's state on a small OLED (SSD1306 on I2C) on the computer's header",
+        description="Draws obot-rtd's mode, the battery's voltage, what is wrong and this computer's name and "
+                    "address, like the status screen of the power board. What is not given here comes from "
+                    "[oled] in the configuration.")
+    oled.add_argument("--bus", type=int, help="I2C bus number (default 1)")
+    oled.add_argument("--address", help="the display's I2C address (default 0x3c)")
+    oled.add_argument("--height", type=int, choices=(32, 64), help="rows of the display (default 32)")
+    oled.add_argument("--flip", action="store_true", help="the other way up than the configuration says")
+    oled.add_argument("--png", metavar="FILE", help="write the picture to this file and end; nothing is shown")
+    oled.add_argument("--seconds", type=float, help="end after this long (default: run until stopped)")
+    oled.set_defaults(func=cmd_oled)
 
     args = parser.parse_args(argv)
     try:

@@ -20,6 +20,9 @@
 #   --voice          spoken commands and announcements (obot voice): installs a speech
 #                    synthesiser, fetches the recogniser's model, and starts the service.
 #                    Needs a microphone and loudspeaker on the robot (a USB speakerphone)
+#   --oled           the robot's state on a small OLED (SSD1306) on the computer's header (obot oled):
+#                    installs its service. The display's bus, address and size are [oled] in the
+#                    configuration (defaults: bus 1, 0x3c, 128 x 32)
 #   --cpu-test       after the checks, measure what the software costs in processor time
 #                    (obot cpu-test on the robot, half a minute); over its limits fails
 #
@@ -27,7 +30,7 @@
 # passwordless sudo. Running it again is safe. Exit status is that of the checks.
 set -eu
 unset target config
-cpu=-1 isolate=0 reboot=0 args="" force=0 tools=1 jump="" verify_only=0 firmware="" cpu_test=0 gpu=0 voice=0
+cpu=-1 isolate=0 reboot=0 args="" force=0 tools=1 jump="" verify_only=0 firmware="" cpu_test=0 gpu=0 voice=0 oled=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --cpu) cpu="$2"; shift 2 ;;
@@ -42,6 +45,7 @@ while [ $# -gt 0 ]; do
         --cpu-test) cpu_test=1; shift ;;
         --gpu) gpu=1; shift ;;
         --voice) voice=1; shift ;;
+        --oled) oled=1; shift ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
         # Options may also come after the robot and its configuration.
         *) if [ -z "${target+x}" ]; then target="$1"; elif [ -z "${config+x}" ]; then config="$1"
@@ -54,7 +58,7 @@ config="${2:?robot configuration, e.g. config/obot1.toml}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 opts="-o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 [ -n "$jump" ] && opts="$opts -J $jump"
-env="OBOT_CPU=$cpu OBOT_ISOLATE=$isolate OBOT_TOOLS=$tools OBOT_FORCE_CONFIG=$force OBOT_GPU=$gpu OBOT_VOICE=$voice OBOT_ARGS=$args"
+env="OBOT_CPU=$cpu OBOT_ISOLATE=$isolate OBOT_TOOLS=$tools OBOT_FORCE_CONFIG=$force OBOT_GPU=$gpu OBOT_VOICE=$voice OBOT_OLED=$oled OBOT_ARGS=$args"
 run() { ssh $opts "$target" "$@"; }
 
 verify() {
@@ -86,7 +90,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/obot/bin"
 cp "$build/obot-rtd" "$build/obot-sim-node" "$build/obot-rt-latency" "$build/obot-navd" "$stage/obot/bin/"
-cp "$repo"/deploy/remote-install.sh "$repo"/deploy/obot-rtd.service "$repo"/deploy/obot-ui.service "$repo"/deploy/obot-voice.service "$stage/obot/"
+cp "$repo"/deploy/remote-install.sh "$repo"/deploy/obot-rtd.service "$repo"/deploy/obot-ui.service "$repo"/deploy/obot-voice.service "$repo"/deploy/obot-oled.service "$stage/obot/"
 if [ -f "$config" ]; then cp "$config" "$stage/obot/robot.toml"; else cp "$repo/$config" "$stage/obot/robot.toml"; fi
 cp -r "$repo/description" "$stage/obot/description"
 mkdir "$stage/obot/python" && cp -r "$repo/python/src" "$repo/python/pyproject.toml" "$repo/python/README.md" "$stage/obot/python/"
