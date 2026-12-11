@@ -18,6 +18,9 @@ page: stop the service, then `pong.sh [net|track] [SECONDS] [RECORDING]`.
 - **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The pictures are pushed over a
   websocket as they come, and the page connects anew when they stop. Points are read off the
   display (`score.py`), and counted only while playing.
+- **For an AI assistant:** `claude mcp add pong -- ssh root@RIG pong/mcp.sh` gives it the rig as tools
+  (`mcp.py`, of the parts of `obot mcp`, docs/host.md): the motor's state, Enable, Disable and Stop, the
+  player's picture, the score, the logs. Nothing listens for it: it runs while the assistant's ssh does.
 - **Lost points on video:** while playing, `clips.py` keeps the last 8 s of pictures; when the
   machine's score goes up it writes `~/pong/lost/DATE-TIME.webm` (6 s before the score changed,
   1.5 s after; the camera's picture above the straightened court, our target in green, the

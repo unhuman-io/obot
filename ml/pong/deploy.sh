@@ -11,8 +11,8 @@ set -eu
 here="$(dirname "$(readlink -f "$0")")"; repo="$here/../.."; host="${1:-root@192.168.0.5}"; ko="${2:-}"
 rtd="${RTD:-$repo/rt/build/deploy-aarch64/obot-rtd}"; mu="${MOTOR_UTIL:-$HOME/.cache/obot-build/mu-develop-aarch64/src/motor/motor_util}"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; b="$work/pong"; mkdir -p "$b/python"
-cp -r "$here"/{play,page,court,score,clips}.py "$here"/{page.html,court.png,digits.png,corners.onnx,net} \
-    "$here"/{pong,start,rig,install}.sh "$here/pong.service" "$repo/config/pong.toml" "$rtd" "$mu" "$b"
+cp -r "$here"/{play,page,court,score,clips,mcp}.py "$here"/{page.html,court.png,digits.png,corners.onnx,net} \
+    "$here"/{pong,start,rig,install,mcp}.sh "$here/pong.service" "$repo/config/pong.toml" "$rtd" "$mu" "$b"
 cp -r "$repo/python/src/obot" "$b/python"; find "$b" -name __pycache__ -prune -exec rm -rf {} +
 "$here/gpu/build.sh" "$b/pong-eye" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
 [ -z "$ko" ] || cp "$ko" "$b/kvaser_usb.ko"
