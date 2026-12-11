@@ -43,6 +43,34 @@ Tried on two Jetson Nano developer kits: L4T R32.5.0 with a 4.9-rt kernel, and s
 L4T R32.4.4 (not realtime); on both the worst wake-up in the ten seconds was about 20 us
 on an idle board.
 
+## A new Jetson Nano: an SD card that comes up as a robot computer
+
+For a Jetson Nano developer kit (the first Nano) with nothing on it. `deploy/nano-image/make-image.sh`
+makes an SD card image of NVIDIA's last release for it (L4T R32.7.6, Ubuntu 18.04) with the kernel
+built with NVIDIA's PREEMPT_RT patches, already set up: host name, a login with your ssh key and
+sudo without a password, the wifi to join, no first-boot questions, no desktop. It starts, grows its
+filesystem to the card, joins the network, and `deploy.sh` does the rest:
+
+```sh
+wpa_passphrase MYNET > /dev/null     # (asks for the key; its psk= line is the 64 digits wanted below)
+printf 'MYNET\n<the 64 hex digits>\n' > wifi.txt
+deploy/nano-image/make-image.sh r2 --login lee --board a02 --wifi wifi.txt     # ~/obot-data/nano-image/r2.img
+# write r2.img to the card (balenaEtcher, dd; from Windows deploy/nano-image/write-card.ps1), start the Nano
+deploy/deploy.sh --cpu 3 --isolate --reboot lee@r2.local config/obot1_base.toml
+```
+
+| | |
+|---|---|
+| `--board` | `a02`: one camera connector; `b01`: two; `2gb`: the 2 GB kit. The wrong one does not start |
+| the login | by ssh key only: the password is random. `sudo passwd USER` on the robot sets one |
+| the kernel | `4.9.337-rt197`. NVIDIA's own kernel packages stay installed beside it and are held, since an upgrade of them would put their kernel back in `/boot` |
+| wifi | a NetworkManager profile, the key in hashed form. An Intel 8265 card works as is; a USB adapter that needs a driver of its own does not |
+
+The build runs in an Ubuntu 18.04 container (Docker), as root with loop devices, because NVIDIA's
+tools are of that time: half an hour and 25 GB the first time, a few minutes for the next robot's
+image (the kernel build is kept). `make_jetson_nano.sh` at the top of the repository is the older
+way (R32.6.1, on the PC itself, with the old software put into the image).
+
 ## Motor board firmware
 
 ```sh
