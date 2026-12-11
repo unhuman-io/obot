@@ -30,7 +30,8 @@ AWAKE_S = 7.0    # after the name alone: what is said within this needs no name
 ECHO_S = 1.5     # what is heard this long after the robot spoke may be the robot
 # What puts power on the motors, what cannot be taken back, and what would go unnoticed (a robot
 # that no longer says what happens): not done on one recogniser's word
-CAREFUL = ("forward", "back", "turn", "explore", "home", "enable", "clear", "newmap", "quiet")
+# (and "ask": an assistant that takes noise for a request may drive the robot on it)
+CAREFUL = ("forward", "back", "turn", "explore", "home", "enable", "clear", "newmap", "quiet", "ask")
 # What the first recogniser heard this long ago still counts with what it hears now (audio.SENTENCE_S).
 PIECES_S = 6.0
 SURE = -0.3         # mean log probability of the second recogniser's words: above, it is seldom wrong
@@ -46,7 +47,7 @@ OFTEN = ("enabled", "disabled", "emergency stop", "faults cleared", "arrived", "
          "already disabled", "no faults", "ok", "ok, quiet", "something in the way", "mapped all it can reach",
          "I can't: no room to turn here", "I can't: no way there that has been seen to be free",
          "I have lost the robot's program", "the control program is not running",
-         "the control program is running")
+         "the control program is running", "asking Claude", "Claude is not listening")
 
 
 def pose(state: dict, world: dict) -> tuple[float, float, float] | None:
@@ -342,6 +343,9 @@ class Voice:
         self._awake_until = time.monotonic() + AWAKE_S if command.kind == "name" else 0.0
         print(f"obot voice: heard \"{text}\"" + (f", again \"{again}\" ({score:.2f})" if again else "")
               + f": {command.kind}" + (f" {command.amount:g}" if command.amount else ""), file=sys.stderr, flush=True)
+        if command.kind == "ask":
+            await self.ask(text, again, sound)
+            return
         messages, reply = act(command, self.state, self.world, self.config.name, self.config.explore_radius)
         if self.ws is None and messages:
             self.speaker.say("I have lost the robot's program", urgent=True)
@@ -353,6 +357,36 @@ class Voice:
         if command.kind == "see":
             reply = await self.see()
         self.say(reply, always=True)
+
+    async def ask(self, heard: str, again: str | None, sound: bytes | None) -> None:
+        """A sentence for the assistant: pass on what was said, as well as it can be made out.
+        The page server hands it to whoever listens for such (obot.mcp), and says how many do."""
+        asked = again or ""
+        if self.whisper is not None and sound:   # once more, as plain speech and not as a command
+            import numpy as np
+
+            from .whisper import loud_part
+
+            free, score = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: self.whisper.hear(loud_part(np.frombuffer(sound, np.int16)), asked=True))
+            if self.recorder is not None:
+                self.recorder.note(asked=free, score=round(score, 2))
+            asked = free or asked
+        if not asked.strip():
+            self.say("sorry?", always=True)
+        elif self.ws is None:
+            self.speaker.say("I have lost the robot's program", urgent=True)
+        else:
+            print(f"obot voice: asks \"{asked}\"", file=sys.stderr, flush=True)
+            await self.ws.send_json({"type": "ask", "text": asked.strip(), "heard": heard})
+
+    def on_message(self, data: dict) -> None:
+        """What the page server passes on that is not a state: the assistant's words to say,
+        and whether anybody took what was asked."""
+        if data.get("type") == "say" and isinstance(data.get("text"), str):
+            self.say(data["text"], always=True)
+        elif data.get("type") == "asked":
+            self.say("asking Claude" if data.get("listeners") else "Claude is not listening", always=True)
 
     async def see(self) -> str:
         try:
@@ -372,11 +406,14 @@ class Voice:
             try:
                 async with self.session.ws_connect(self.url + "/ws", heartbeat=10) as ws:
                     self.ws, lost_said = ws, False
+                    await ws.send_json({"type": "speaks"})   # (what an assistant says goes to this one)
                     async for message in ws:
                         if message.type == aiohttp.WSMsgType.TEXT:
                             data = json.loads(message.data)
                             if data.get("type") == "state":
                                 self.on_state(data)
+                            else:
+                                self.on_message(data)
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
                 pass
             self.ws = None

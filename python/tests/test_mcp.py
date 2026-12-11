@@ -396,3 +396,82 @@ async def test_a_page_server_with_a_token_or_none(robot, daemon, tmp_path, monke
         assert (await asyncio.to_thread(rig.picture, mcp.Call()))[0].data[:2] == b"\xff\xd8"
     said = await asyncio.to_thread(mcp.Rig(daemon, page=url).status, mcp.Call())
     assert "robot \"obot3\"" in said and "no answer from the page server" in said
+
+
+async def test_what_is_said_to_the_robot_reaches_the_assistant_and_back(robot, daemon, tmp_path, monkeypatch):
+    """The voice (obot.voice) and the assistant's program meet at the page server."""
+    import aiohttp
+    from aiohttp.test_utils import TestServer
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+
+    class Sink:
+        """What the server writes to the assistant's program."""
+
+        def __init__(self):
+            self.lines = []
+
+        def write(self, line):
+            self.lines.append(json.loads(line))
+
+        def flush(self):
+            pass
+
+    async def next_of(ws, kind, timeout=5.0):
+        async def wait():
+            while True:
+                message = json.loads((await ws.receive()).data)
+                if message.get("type") == kind:
+                    return message
+
+        return await asyncio.wait_for(wait(), timeout)
+
+    async with TestServer(page_server(daemon).app()) as web:
+        url = str(web.make_url(""))
+        rig = mcp.Rig(daemon, page=url, name="r1")
+        server = rig.server()
+        assert server.experimental == {"claude/channel": {}} and "say" in server.tools
+        assert "ask Claude" in server.instructions and "<channel>" in server.instructions
+        assert mcp.Rig(daemon, page=None).server().experimental == {}          # no page server: no voice
+        sink = Sink()
+        server._sink = sink
+        started = [m for m in talk(server, ask(1, "initialize", protocolVersion="2025-06-18"))]
+        assert started[0]["result"]["capabilities"] == {"tools": {}, "experimental": {"claude/channel": {}}}
+
+        async with aiohttp.ClientSession() as session, session.ws_connect(url + "/ws") as voice, \
+                session.ws_connect(url + "/ws") as page:
+            await voice.send_json({"type": "speaks"})
+            # Nobody listens yet: the voice is told so.
+            await voice.send_json({"type": "ask", "text": "count the boxes", "heard": "robot ask claude"})
+            assert (await next_of(voice, "asked"))["listeners"] == 0
+            # The assistant's program says it is ready: from then on it is told.
+            server._sink = sink
+            server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})   # (twice: one listener)
+            for _ in range(50):
+                await voice.send_json({"type": "ask", "text": " R1, ask Claude to count the boxes. ",
+                                       "heard": "r one ask claude [unk]"})
+                if (await next_of(voice, "asked"))["listeners"]:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("the listener did not connect")
+            for _ in range(50):
+                if sink.lines:
+                    break
+                await asyncio.sleep(0.05)
+            assert sink.lines == [{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {
+                "content": "R1, ask Claude to count the boxes.",
+                "meta": {"robot": "r1", "heard": "r one ask claude [unk]"}}}]
+            # Its answer is passed to the voice, and to nobody else.
+            assert await asyncio.to_thread(rig.say, mcp.Call(), "I count   four boxes.") == "said"
+            assert await next_of(voice, "say") == {"type": "say", "text": "I count four boxes."}
+            await page.send_json({"type": "request", "request": "nothing"})
+            with pytest.raises(asyncio.TimeoutError):
+                await next_of(page, "say", timeout=0.3)
+            for bad, why in (("  ", "nothing to say"), ("x" * 401, "400 characters at most")):
+                with pytest.raises(mcp.ToolError, match=why):
+                    await asyncio.to_thread(rig.say, mcp.Call(), bad)
+        # The voice gone: said, not swallowed.
+        with pytest.raises(mcp.ToolError, match="voice is not running"):
+            await asyncio.to_thread(rig.say, mcp.Call(), "anybody there?")

@@ -742,6 +742,7 @@ obot mcp --tools                                                # on the robot: 
 | `map` | the map from above as a picture, with the base and a drive's goal and path, and its extent in metres |
 | `forward`, `back`, `turn`, `go_to`, `explore`, `cancel` | the page's drives on the map, with the limits the voice has (forward 0.1 to 3 m, back 2 to 50 cm, a turn 5 degrees at least) |
 | `move_joints` | arm joints to positions, at a speed (0.3 rad/s unless said) |
+| `say` | says a sentence through the robot's loudspeaker (the voice has to be running) |
 | `logs`, `system` | a service's last lines; uptime, load, memory, disk, temperature, services |
 
 It asks for what an operator can ask for, by the same ways. The state and the four requests go
@@ -767,6 +768,30 @@ What it does differently from the voice, on purpose:
   and when the connection ends a drive begun through it is cancelled.
 - Somebody at the controls (a controller, a page) comes first: a move is refused while an
   operator drives, and `move_joints` while anything else sends commands.
+
+**Asked by voice.** Where the robot has a voice (`obot voice`), a sentence that begins with its
+name and "ask Claude" is for the assistant: "r1, ask Claude to count the boxes in this room". The
+robot says "asking Claude", the assistant gets the sentence, uses the robot as it sees fit, and
+answers with the tool `say`, which the robot speaks.
+
+    microphone -> obot voice: both recognisers hear "<name> ask"; the sentence once more as plain speech
+               -> page server -> obot mcp -> the assistant's program (a channel event)
+    loudspeaker <- obot voice <- page server <- obot mcp (the tool say) <- the assistant
+
+- It needs an assistant's program that lets a server tell it things unasked. In Claude Code that is
+  a *channel*, a research preview: the session is started with
+  `claude --dangerously-load-development-channels server:r1` (the server as named in `claude mcp
+  add`), and only that session gets what is asked; it has to be open. With no assistant's program
+  connected at all the robot says "Claude is not listening".
+- Nobody is at the keyboard to approve a tool while the person is with the robot: what the
+  assistant may do when asked by voice is what that session is allowed without asking (its
+  permission rules for the server's tools). `enable` is still a tool of its own.
+- "ask" is taken as carefully as a move: both recognisers have to hear it, or the first the
+  whole name before it. What the robot says itself is not taken for a request. A sentence with
+  "stop" in it stops the robot, whatever else it says: that rule comes first.
+- The words are those of the small recogniser on the robot (Whisper tiny, heard once more
+  without its list of commands, 6 s of sound at most), so they are often a little wrong; the
+  assistant is told so. What the word-list recogniser made of it comes along as `heard`.
 
 Each call runs in a thread of its own, so `stop` is not kept waiting by a drive. A rig that
 is not a robot of this kind makes its own server of the same parts (`obot.mcp.Rig`, to which

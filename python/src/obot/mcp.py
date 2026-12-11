@@ -16,6 +16,13 @@ It asks for what an operator can ask for, and by the same ways, so the same limi
 - an arm joint to a position: commands to obot-rtd, a little at a time, like the page's
   controller mapping; obot-rtd keeps the joint's limits and holds it when the commands stop.
 
+Where the robot has a voice (obot voice), a sentence said to it that begins "<name> ask claude"
+goes to the assistant, and the assistant's `say` is spoken. That takes an assistant's program
+which lets a server tell it things it did not ask for: Claude Code's channels (a research preview;
+the session is started with `claude --dangerously-load-development-channels server:r1`). To
+others the sentence is said into the void, and the robot says "Claude is not listening" only
+when no such program is connected at all.
+
 What moves the robot does not enable it: the assistant has to ask for that by itself, with
 `enable`, so that the program it runs in (and through it the person) can say no to that one
 thing. A rig that is not a robot of this kind adds its own tools to a `Rig` (ml/pong/mcp.py).
@@ -58,6 +65,7 @@ WAIT_DEFAULT, WAIT_MOST = 60.0, 120.0   # s: how long a move is waited for befor
 JOINT_SPEED, JOINT_TICK = 0.3, 0.02   # rad/s if none is given; s
 JOINT_NEAR, JOINT_STILL, JOINT_SETTLE_S = 0.005, 0.03, 3.0   # rad, rad/s: there, and at rest; s to come to that
 STREAMING_S = 0.25   # a command this new, twice in a row: somebody else is commanding
+SAY_MOST = 400       # characters the robot says in one go: half a minute of speech
 
 
 class ToolError(Exception):
@@ -136,6 +144,9 @@ class Server:
         self._lock = threading.Lock()
         self._sink = None
         self.at_end: list = []   # what to do when the other side is gone, after the calls have ended
+        self.at_start: list = []   # what to do once the other side has said it is ready
+        self.experimental: dict = {}   # capabilities beyond the protocol's own (a channel: see Rig.listen)
+        self._started = False
 
     def add(self, name: str, description: str, run, properties: dict | None = None, required=(),
             read_only: bool = False) -> None:
@@ -151,6 +162,10 @@ class Server:
                 self._sink.flush()
             except (OSError, ValueError):
                 pass   # nobody there any more: the calls are being given up (serve)
+
+    def notify(self, method: str, params: dict) -> None:
+        """Something said to the other side that it did not ask for."""
+        self._send({"method": method, "params": params})
 
     def _error(self, id, code: int, text: str) -> None:
         self._send({"id": id, "error": {"code": code, "message": text}})
@@ -189,7 +204,8 @@ class Server:
         if method == "initialize":
             wanted = params.get("protocolVersion")
             result = {"protocolVersion": wanted if wanted in PROTOCOLS else PROTOCOLS[0],
-                      "capabilities": {"tools": {}},
+                      "capabilities": {"tools": {}, **({"experimental": self.experimental}
+                                                        if self.experimental else {})},
                       "serverInfo": {"name": self.name, "version": self.version}}
             if self.instructions:
                 result["instructions"] = self.instructions
@@ -209,6 +225,12 @@ class Server:
                                       daemon=True)
             self._threads = [t for t in self._threads if t.is_alive()] + [thread]
             thread.start()
+            return None
+        if method == "notifications/initialized":
+            if not self._started:
+                self._started = True
+                for do in self.at_start:
+                    do()
             return None
         if method == "notifications/cancelled":
             with self._lock:
@@ -613,6 +635,60 @@ class Rig:
     def cancel(self, call: Call) -> str:
         return self._page(self._cancel_drive)
 
+    # --- the voice -----------------------------------------------------------------------
+
+    def listen(self, server: Server) -> None:
+        """For as long as this runs: what is said to the robot for the assistant ("<name> ask
+        claude ...") is passed to the assistant's program as a channel event. On a thread of
+        its own; without the page server's packages, or the page server, nothing is passed."""
+        async def follow():
+            import aiohttp
+
+            while True:
+                try:
+                    async with aiohttp.ClientSession() as session, \
+                            session.ws_connect(self._url("/ws"), heartbeat=10) as ws:
+                        await ws.send_json({"type": "listen"})
+                        async for message in ws:
+                            if message.type != aiohttp.WSMsgType.TEXT:
+                                continue
+                            data = json.loads(message.data)
+                            if data.get("type") == "ask" and isinstance(data.get("text"), str):
+                                server.notify("notifications/claude/channel", {
+                                    "content": data["text"],
+                                    "meta": {"robot": self.name, "heard": str(data.get("heard") or "")}})
+                except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError):
+                    pass
+                await asyncio.sleep(3.0)
+
+        def run():
+            try:
+                asyncio.run(follow())
+            except ImportError:
+                pass
+
+        threading.Thread(target=run, daemon=True, name="obot-mcp-listen").start()
+
+    async def _say(self, states, text: str) -> str:
+        await states.ws.send_json({"type": "say", "text": text})
+        began = time.monotonic()
+        while time.monotonic() - began < 5.0:
+            message = await states.ws.receive(timeout=5.0)
+            data = json.loads(message.data) if isinstance(message.data, str) else {}
+            if data.get("type") == "said":
+                if not data.get("speakers"):
+                    raise ToolError("the robot's voice is not running (obot-voice): nothing was said")
+                return "said"
+        raise ToolError("the page server did not say whether it was passed on")
+
+    def say(self, call: Call, text: str) -> str:
+        text = " ".join(text.split())
+        if not text:
+            raise ToolError("nothing to say")
+        if len(text) > SAY_MOST:
+            raise ToolError(f"{SAY_MOST} characters at most ({len(text)} given): say it shorter")
+        return self._page(self._say, text, within=10.0)
+
     def end(self) -> None:
         """The assistant's program is gone: a drive asked for through here does not go on without it."""
         async def give_up(states):
@@ -806,8 +882,23 @@ class Rig:
             "The base is driven on its own map: x and y in metres from where the map began, 0 degrees along x,"
             " 90 along y (to the left). Each move looks for room on the map and ends by itself; it answers when"
             " it is over. A move that fails says why: read it before trying again." if moves else "",
-            "Joints are in radians." if has_arm else "", about)).split()))
+            "Joints are in radians." if has_arm else "",
+            "Somebody near the robot can speak to you through it: a sentence they begin with the robot's name"
+            " and \"ask Claude\" arrives here as a <channel> event (if this session takes such), with the"
+            " sentence as a small recogniser on the robot made it out, so words may be wrong: take the"
+            " likeliest sense, and where it could mean two things that matter, ask back. The attribute"
+            " `heard` is what a second, coarser recogniser made of the same sound. The person cannot see"
+            " this session: answer with `say`, in a sentence or two of plain speech, and before anything"
+            " that takes long or moves the robot, say what you are about to do." if self.page else "",
+            about)).split()))
         server.at_end.append(self.end)
+        if self.page is not None:
+            server.experimental["claude/channel"] = {}
+            server.at_start.append(lambda: self.listen(server))
+            server.add("say", f"""Say something aloud through the robot's loudspeaker, to the people near it:
+                       plain sentences as one would speak them, no lists or symbols, {SAY_MOST} characters at
+                       most. The way to answer what was asked by voice.""", self.say,
+                       {"text": {"type": "string", "description": "what to say"}}, ("text",))
         wait = {"wait_s": {"type": "number", "minimum": 0, "maximum": WAIT_MOST, "description":
                            f"How long to wait for the move to end before answering (default {WAIT_DEFAULT:.0f} s). "
                            "It goes on if this runs out; cancel ends it."}}

@@ -30,6 +30,7 @@ RATE = 16000
 N_FFT, HOP, MELS = 400, 160, 80
 WINDOW_S = 8.0     # what the network is given: the sentence, and silence up to this
 MOST_TOKENS = 18   # of an answer: a command is no longer
+MOST_ASKED = 48    # of a request to the assistant, which is in the speaker's own words
 MIN_SCORE = -1.0   # mean log probability of its words: below, it was guessing
 
 
@@ -89,6 +90,13 @@ def as_heard(text: str, name: str) -> list[str]:
     return out
 
 
+def expect_asked(name: str) -> str:
+    """What the network is told to expect of a sentence that began "<name> ask": plain speech."""
+    said = name.upper() if any(c.isdigit() for c in name) else name.capitalize()
+    return (f"{said}, ask Claude what time it is. {said}, ask Claude to look around the room and tell me "
+            f"what is on the table.")
+
+
 class Whisper:
     def __init__(self, folder: str, name: str = "robot", threads: int = 3):
         """`folder`: the model as CTranslate2 has it (model.bin, tokenizer.json, ...)."""
@@ -106,13 +114,17 @@ class Whisper:
             start += [token("<|en|>"), token("<|transcribe|>")]
         before = self.tokens.encode(" " + expect(name), add_special_tokens=False).ids
         self.prompt = [token("<|startofprev|>"), *before, *start, token("<|notimestamps|>")]
+        asked = self.tokens.encode(" " + expect_asked(name), add_special_tokens=False).ids
+        self.prompt_asked = [token("<|startofprev|>"), *asked, *start, token("<|notimestamps|>")]
 
-    def hear(self, sound: np.ndarray) -> tuple[str, float]:
+    def hear(self, sound: np.ndarray, asked: bool = False) -> tuple[str, float]:
         """What was said in this sound (16 bit, 16 kHz), and how sure it is of it: the mean
-        log probability of its words (MIN_SCORE: below, it was guessing)."""
+        log probability of its words (MIN_SCORE: below, it was guessing). `asked`: it is a
+        request to the assistant, in any words and longer than a command."""
         features = log_mel(sound.astype(np.float32) / 32768.0)[None]
-        result = self.model.generate(self._storage.from_array(features), [self.prompt], beam_size=1,
-                                     max_length=len(self.prompt) + MOST_TOKENS, suppress_blank=True,
+        prompt, most = (self.prompt_asked, MOST_ASKED) if asked else (self.prompt, MOST_TOKENS)
+        result = self.model.generate(self._storage.from_array(features), [prompt], beam_size=1,
+                                     max_length=len(prompt) + most, suppress_blank=True,
                                      return_scores=True)[0]
         return self.tokens.decode(result.sequences_ids[0]).strip(), float(result.scores[0])
 

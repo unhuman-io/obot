@@ -3,13 +3,14 @@ import json
 import math
 import time
 
+import numpy as np
 import pytest
 
 from obot.config import VoiceConfig
 from obot.voice import audio
 from obot.voice.announce import Announcer, status
 from obot.voice.commands import Command, amount_words, parse, words
-from obot.voice.service import Voice, act, seen
+from obot.voice.service import CAREFUL, Voice, act, seen
 
 
 def test_what_a_sentence_asks_for():
@@ -738,3 +739,76 @@ def test_what_the_spotter_hears_stops_the_robot_and_the_sentence_is_not_answered
     assert not voice.driving and not voice.stoppable
     voice.on_state(state("active"))
     assert not voice.driving and voice.stoppable
+
+
+# --- asking the assistant ---------------------------------------------------------------------
+
+
+def test_a_sentence_for_the_assistant_is_not_a_command():
+    assert {"ask", "claude"} <= set(words("robot"))
+    for said in ("robot ask claude what do you see", "robot ask claude to turn left and go forward two meters",
+                 "robot ask [unk] the [unk]", "robot ask"):
+        assert parse(said) == Command("ask"), said
+    assert parse("ask claude what do you see") is None                   # not without the name
+    assert parse("robot what do you see") == Command("see")              # and "ask" has to be said
+    assert parse("robot ask claude to stop") == Command("stop")          # stopping comes first, always
+    assert "ask" in CAREFUL
+
+
+class Ear:
+    """A second recogniser that says what it is told to."""
+
+    def __init__(self, command="", free="", score=-0.2):
+        self.command, self.free, self.score, self.asked = command, free, score, []
+
+    def hear(self, sound, asked=False):
+        self.asked.append(asked)
+        return (self.free if asked else self.command), self.score
+
+
+def test_what_is_asked_goes_to_the_assistant_and_its_answer_is_spoken():
+    voice, speaker, spoken = make_voice()
+    sound = (np.zeros(16000, np.int16) + 1000).tobytes()
+    speaker.wait()
+    spoken.clear()
+
+    async def said():
+        # Both recognisers heard "ask": the sentence is heard once more as plain speech, and that is passed on.
+        voice.whisper = Ear("R1 ask Claude to count the boxes.", "Robot, ask Claude to count the boxes in this room.")
+        voice.config.name = "robot"
+        voice.whisper.command = "Robot ask Claude to count the boxes."
+        await voice.on_heard("robot ask claude [unk] the [unk] [unk] room", True, sound)
+        assert voice.whisper.asked == [False, True]
+        assert voice.ws.sent == [{"type": "ask", "text": "Robot, ask Claude to count the boxes in this room.",
+                                  "heard": "robot ask claude [unk] the [unk] [unk] room"}]
+        # Nothing drives, enables or is said for it by the voice itself ...
+        speaker.wait()
+        assert spoken == []
+        # ... until the page server says whether an assistant took it.
+        voice.on_message({"type": "asked", "listeners": 1})
+        voice.on_message({"type": "say", "text": "I count four boxes."})
+        speaker.wait()
+        assert spoken == ["asking Claude", "I count four boxes."]
+        voice.on_message({"type": "asked", "listeners": 0})
+        voice.on_message({"type": "say"})                    # (nothing to say: nothing said)
+        voice.on_message({"type": "info"})
+        speaker.wait()
+        assert spoken[2:] == ["Claude is not listening"]
+
+        # Only one of them heard "ask", and not the name before it: talk in the room, not a request.
+        voice.ws.sent.clear()
+        voice.whisper = Ear("I'll ask Claude about the boxes.", "I'll ask Claude about the boxes.")
+        await voice.on_heard("[unk] [unk] the [unk]", True, sound)
+        assert voice.ws.sent == []
+        # A request the second recogniser makes nothing of is not passed on as noise.
+        voice.whisper = Ear("", "")
+        await voice.on_heard("robot ask claude [unk]", True, sound)
+        speaker.wait()
+        assert voice.ws.sent == [] and spoken[-1] == "sorry?"
+        # What the robot says itself is not taken for a request (its own voice comes back in the microphone).
+        voice.whisper = Ear("Robot ask Claude to count.", "Robot ask Claude to count.")
+        voice.on_message({"type": "say", "text": "you can say robot ask claude to count"})
+        await voice.on_heard("robot ask claude", True, sound)
+        assert voice.ws.sent == []
+
+    asyncio.run(said())

@@ -38,6 +38,7 @@ RELEASE_S = 1.0  # an operator who touches nothing for this long gives up contro
 TICK_HZ = 50
 STATE_HZ = 15
 PLOT_BATCH_HZ = 10
+SPOKEN_MOST = 1000  # characters of a spoken request, or of an answer to say
 _REQUESTS = {
     "enable": Request.ENABLE,
     "disable": Request.DISABLE,
@@ -58,6 +59,8 @@ class Operator:
         self._watch = InputWatch(controller_timeout_s)
         self.plot_signals: list[str] = []  # what this page plots, and at what rate
         self.plot_rate = 100
+        self.listens = False  # an assistant's program: what is asked by voice goes to it (obot.mcp)
+        self.speaks = False   # the voice: what an assistant says goes to it (obot.voice)
 
     def update(self, pad: GamepadState) -> Request:
         """Take new input. Returns the request a newly pressed button stands for."""
@@ -274,6 +277,21 @@ class UiServer:
                                              ][:plots.MAX_SIGNALS]
                     if data.get("rate") in plots.RATES:
                         operator.plot_rate = data["rate"]
+                elif data.get("type") in ("listen", "speaks"):
+                    setattr(operator, "listens" if data["type"] == "listen" else "speaks", True)
+                elif data.get("type") in ("ask", "say") and isinstance(data.get("text"), str) and data["text"].strip():
+                    # Spoken to the robot for an assistant, or the assistant's answer to be spoken:
+                    # passed on to those who said they take such, and the sender told how many did.
+                    asked = data["type"] == "ask"
+                    message = {"type": data["type"], "text": data["text"].strip()[:SPOKEN_MOST]}
+                    if asked:
+                        message["heard"] = str(data.get("heard") or "")[:SPOKEN_MOST]
+                    to = [w for w, o in self.sockets.items() if w is not ws and (o.listens if asked else o.speaks)]
+                    for other in to:
+                        with contextlib.suppress(ConnectionError, RuntimeError):
+                            await other.send_json(message)
+                    await ws.send_json({"type": "asked", "listeners": len(to)} if asked else
+                                       {"type": "said", "speakers": len(to)})
                 elif data.get("type") == "world" and self.world is not None:
                     if data.get("action") == "clear":
                         self.world.clear()

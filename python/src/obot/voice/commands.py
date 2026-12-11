@@ -18,6 +18,8 @@ was said as those words, with "[unk]" for anything else. `parse` makes a `Comman
     robot cancel                     give up the drive, stay enabled
     robot status | battery | voltage | what do you see
     robot quiet | speak              stop and start announcing what happens
+    robot ask claude ...             the rest of the sentence is for an AI assistant that has
+                                     the robot as its tools (obot.mcp), and answers aloud
 
 Everything but stopping needs the robot's name first, so that talk in the room is not taken
 for commands. Stopping does not: said by mistake it costs a press of a button, not said
@@ -54,7 +56,8 @@ LENGTHS = {"meter": 1.0, "meters": 1.0, "centimeter": 0.01, "centimeters": 0.01,
            "yards": 0.9144}   # m
 _OTHER = ("emergency enable disable reset clear faults forward ahead go drive turn rotate left right around look "
           "explore map the room home come back cancel status report battery what do you see quiet silence speak "
-          "talk degrees a an and wake up relax voltage volts move back backward backwards reverse forget").split()
+          "talk degrees a an and wake up relax voltage volts move back backward backwards reverse forget "
+          "ask claude").split()
 MIN_FORWARD, MAX_FORWARD = 0.1, 3.0   # m: less is within where the base stops; more is not asked for blind
 MIN_BACK, MAX_BACK = 0.02, 0.5        # m: backwards the camera does not look (obot.ui.navigate.Navigator.back)
 MIN_TURN, MAX_TURN = 5.0, 360.0       # degrees
@@ -87,7 +90,7 @@ def words(name: str = "robot", heard_as: tuple[str, ...] | list[str] = ()) -> li
 @dataclass(frozen=True)
 class Command:
     # stop estop enable disable clear forward back turn explore home cancel status battery see quiet speak
-    # newmap;
+    # newmap; ask: what follows is for the assistant (the words are not looked at here);
     # name: the name and nothing else; unknown: the name, and nothing that is understood or done
     kind: str
     amount: float = 0.0   # forward, back: metres; turn: degrees, left is positive
@@ -132,6 +135,8 @@ def _command(said: list[str]) -> Command:
     has = said.__contains__
     if not said:
         return Command("name")
+    if said[0] == "ask":   # (before anything else: what is asked may have any of the words below in it)
+        return Command("ask")
     try:
         amount = number(said)
     except ValueError:
