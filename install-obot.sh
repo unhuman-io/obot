@@ -33,10 +33,11 @@ installs=(
     https://github.com/unhuman-io/motor-realtime/releases/download/${release}/motor-realtime-${arch}${ubuntu_suffix}.deb
 )
 
-apt_deps=(libudev1 dfu-util wget $driver_deps)
+apt_deps=(libudev1 dfu-util wget libcap2-bin $driver_deps)
 apt_installs=()
 for dep in ${apt_deps[@]}; do
-    if ! dpkg -l $dep > /dev/null; then
+    # not dpkg -l: it also succeeds for a package that was removed or is only known
+    if [ "$(dpkg-query -W -f='${db:Status-Status}' $dep 2> /dev/null)" != "installed" ]; then
         apt_installs+=($dep)
     fi
 done
@@ -85,7 +86,6 @@ if [ $arch == "x86_64" ]; then
         esac
     fi
 
-    sudo apt install -y patchelf
     printf "\nInstalling motor_gui (${motor_gui_version}) to /usr/bin\n"
     wget https://github.com/unhuman-io/obot-demo-gui/releases/download/${motor_gui_version}/dist.zip
     unzip dist.zip > /dev/null
@@ -94,12 +94,27 @@ if [ $arch == "x86_64" ]; then
     sudo rm -rf /usr/bin/motor_gui_lib
     sudo mv dist/motor_gui /usr/bin/motor_gui_lib
     sudo mv /usr/bin/motor_gui_lib/motor_gui /usr/bin/motor_gui_lib/motor_gui_bin
-    sudo patchelf --set-rpath '$ORIGIN/_internal' /usr/bin/motor_gui_lib/motor_gui_bin
-    sudo tee /usr/bin/motor_gui <<- 'EOF'
+    # the files come out of the zip owned by whoever runs this script, with the modes
+    # stored in the zip
+    sudo chown -R root:root /usr/bin/motor_gui_lib
+    sudo chmod -R go-w /usr/bin/motor_gui_lib
+    sudo rm -f /usr/bin/motor_gui # was a link into motor_gui_lib in earlier installs
+    if [ -f /usr/bin/motor_gui_lib/motor_gui_launcher ]; then
+        # eth l2 motors need raw sockets (cap_net_raw). The capability cannot go on
+        # motor_gui_bin itself: a program with file capabilities ignores
+        # LD_LIBRARY_PATH and pyinstaller then does not find its bundled libraries.
+        # The launcher holds it instead and starts motor_gui_bin with it.
+        sudo install -o root -g root -m 755 /usr/bin/motor_gui_lib/motor_gui_launcher /usr/bin/motor_gui
+        sudo setcap cap_net_raw+ep /usr/bin/motor_gui || \
+            printf "could not set cap_net_raw on motor_gui, eth l2 motors will need sudo\n"
+    else
+        # motor_gui builds without the launcher: eth l2 motors need sudo
+        sudo tee /usr/bin/motor_gui <<- 'EOF'
 		#!/bin/bash
 		exec /usr/bin/motor_gui_lib/motor_gui_bin "$@"
 		EOF
-    sudo chmod +x /usr/bin/motor_gui
+        sudo chmod +x /usr/bin/motor_gui
+    fi
     # motor_gui bundles its own motor module and libs; if they are older than the
     # motor-realtime installed above the gui fails with a messages version
     # mismatch. Overlay the system copies (same python abi only) to keep them in step.
@@ -118,7 +133,6 @@ if [ $arch == "x86_64" ]; then
         printf "not syncing motor_gui bundled motor-realtime (python abi differs)\n"
     fi
 
-    #sudo setcap cap_net_raw+eip /usr/bin/motor_gui_lib/motor_gui_bin
     sudo rm -f /etc/ld.so.conf.d/motor_gui.conf # this was a bad item, delete it for a while
 fi
 
