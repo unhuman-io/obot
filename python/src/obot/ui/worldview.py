@@ -66,6 +66,7 @@ class WorldView:
                 raise ValueError(f"camera {c.name}: link '{c.link}' is not in the robot model")
         self.joint_names: tuple[str, ...] = ()  # set by whoever calls update_pose with q
         self._on_links = any(c.link for c in self.depth) or any(c.link for c in self.colour.values())
+        self._still_at: tuple[float, float, float, float] | None = None
         self._poses: deque = deque(maxlen=250)  # (time, x, y, yaw, yaw rate, joint angles)
         self._lock = threading.Lock()
         self._last: dict[str, float] = {}
@@ -142,6 +143,9 @@ class WorldView:
             if t is None or (self._poses and t <= self._poses[-1][0]):
                 t = self.clock()
             self._poses.append((t, x, y, yaw, yaw_rate, q))
+            if self._still_at is None or (abs(x - self._still_at[1]) > 0.005 or abs(y - self._still_at[2]) > 0.005
+                                          or abs(world.wrap_angle(yaw - self._still_at[3])) > 0.005):
+                self._still_at = (t, x, y, yaw)  # (when, and where, the base last moved)
         here = world.compose(self.correction, (x, y, yaw))
         self.map.add_pose(here[0], here[1])   # (obot-navd notes where the base stands with it)
         if self.navd is None:
@@ -630,13 +634,7 @@ class WorldView:
     def _stood_still(self, seconds: float) -> bool:
         """Has the base stood still for the last `seconds`?"""
         with self._lock:
-            if not self._poses or self.clock() - self._poses[0][0] < seconds:
-                return False
-            recent = [p for p in self._poses if p[0] >= self.clock() - seconds]
-        if not recent:
-            return False
-        xs, ys, yaws = (np.array([p[i] for p in recent]) for i in (1, 2, 3))
-        return bool(np.ptp(xs) < 0.005 and np.ptp(ys) < 0.005 and np.ptp(yaws) < 0.005)
+            return self._still_at is not None and self.clock() - self._still_at[0] >= seconds
 
     def rebuild(self) -> int:
         """Build the map again from the keyframes, where the loops now have them. Returns how

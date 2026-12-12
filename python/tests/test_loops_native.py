@@ -96,3 +96,21 @@ def test_a_loop_round_the_room_puts_the_wheels_right_and_the_map_is_built_again(
         assert view.describe()["loops"]["rebuilt"] == 1
     finally:
         view.close()
+
+
+def test_the_map_is_built_again_only_once_the_base_has_stood_and_no_drive_is_on():
+    config = ToolsConfig()
+    config.cameras = []
+    config.world.close_loops = True
+    view = WorldView(config, {}, native=True)
+    clock = {"t": 0.0}
+    view.clock = lambda: clock["t"]
+    try:
+        for _ in range(2000):           # 20 s at 100 states a second: longer than the history kept
+            clock["t"] += 0.01
+            view.update_pose(1.0, 2.0, 0.5, 0.0)
+        assert view._stood_still(view.STILL_S)
+        view.update_pose(1.02, 2.0, 0.5, 0.0)
+        assert not view._stood_still(view.STILL_S)
+    finally:
+        view.close()
