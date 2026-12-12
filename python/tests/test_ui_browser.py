@@ -138,6 +138,7 @@ async def test_page_shows_the_robot_and_drives_it(robot, daemon):
     assert errors == []
 
 
+@pytest.mark.slow
 async def test_map_from_above_and_driving_to_a_click(robot, daemon):
     ui = make_server(daemon)
     ui.config.cameras.append(CameraConfig(name="low depth", source="scene:depth", width=320, height=240, fps=15,

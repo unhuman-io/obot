@@ -92,7 +92,7 @@ jobs:
         working-directory: python
         env:
           OBOT_RT_BIN_DIR: ${{ github.workspace }}/rt/build/release
-        run: pytest -v -rs
+        run: pytest -v -rs -m ""   # (everything, the slow ones too)
 
   static-aarch64:
     # Statically linked programs for robots that keep their existing OS (the Jetson Nano's

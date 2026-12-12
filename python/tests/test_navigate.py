@@ -181,6 +181,7 @@ def door(width, y=0.0):
         (2.0, (low - 2.0) / 2, 0.1, low + 2.0), (2.0, (high + 2.0) / 2, 0.1, 2.0 - high)))
 
 
+@pytest.mark.slow
 def test_goes_through_a_gap_it_fits_through_and_not_through_one_it_does_not(monkeypatch):
     # The base is 0.45 m wide. A door of 0.66 m, off to one side so that it has to line up for it.
     monkeypatch.setattr(scene, "BOXES", door(0.66, y=0.7))
@@ -302,6 +303,7 @@ def test_drives_around_things_and_finds_its_way_as_it_sees_more(room, native):
     sim.view.close()
 
 
+@pytest.mark.slow
 def test_a_point_inside_something_and_a_point_out_of_reach(room, monkeypatch):
     # (a pen behind the robot, closed all round)
     sides = ((-2.0, 0.7, (1.5, 0.1, 0.6)), (-2.0, -0.7, (1.5, 0.1, 0.6)),
@@ -327,6 +329,7 @@ TWO_ROOMS = tuple(((x, y, 0.75), (dx, dy, 1.5), (216, 212, 204)) for x, y, dx, d
       ((3.9, 1.0, 0.2), (0.4, 0.4, 0.4), (63, 127, 191)))      # and one in the second
 
 
+@pytest.mark.slow
 def test_maps_two_rooms_by_itself(monkeypatch):
     from obot.ui import native as native_map
 
@@ -365,6 +368,7 @@ def test_maps_two_rooms_by_itself(monkeypatch):
     near.view.close()
 
 
+@pytest.mark.slow
 def test_exploring_backs_out_of_a_corner_it_cannot_look_around_in(monkeypatch):
     # Deep in a passage it cannot turn in, facing its end, knowing the walls but not the
     # floor (as after the map's floor is started again there): it cannot turn to look, and
@@ -394,6 +398,7 @@ def test_exploring_backs_out_of_a_corner_it_cannot_look_around_in(monkeypatch):
     assert sim.view.known((int(-1.5 / cell), int(-1.0 / cell)), (int(1.4 / cell), int(2.0 / cell))).mean() > 0.5
 
 
+@pytest.mark.slow
 def test_stops_for_what_was_not_there_before(room, monkeypatch):
     sim = Sim()
     sim.nav.look_around()
@@ -424,6 +429,7 @@ def test_no_pictures_no_driving(room):
     assert nav.state == "idle" and nav.step(0.02)[0] == 0.0
 
 
+@pytest.mark.slow
 async def test_page_server_drives_to_a_clicked_point_and_keeps_the_map(robot, daemon, tmp_path, monkeypatch):
     """The whole chain with obot-rtd on simulated motors: a page asks for a point, the base
     is enabled and driven there, a controller takes over at once, and the map is saved."""
@@ -572,6 +578,7 @@ def test_laying_one_map_over_another_finds_the_turn_and_the_move():
         maptest.fit(squares(walls)[:50], squares(walls), centre, 0.03)
 
 
+@pytest.mark.slow
 async def test_map_test_measures_what_is_wrong_with_the_map(robot, daemon, room, tmp_path, monkeypatch):
     """`obot map-test` with obot-rtd on simulated motors and a simulated camera: with
     everything as it should be it passes; told that the pictures are 60 ms older than they

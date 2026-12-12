@@ -52,6 +52,7 @@ def path():
     return poses
 
 
+@pytest.mark.slow
 def test_a_loop_round_the_room_puts_the_wheels_right_and_the_map_is_built_again(room):
     config = ToolsConfig()
     mount = {"xyz": (0.116, 0.0175, 0.143), "rpy": (0.0, 0.0, 0.0), "width": 320, "height": 240, "latency": 0.0}

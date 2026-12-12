@@ -34,7 +34,9 @@ obot = ["ui/static/*", "ui/static/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["vcan: needs virtual CAN interfaces vcan0..vcan2"]
+markers = ["vcan: needs virtual CAN interfaces vcan0..vcan2",
+           "slow: takes 18 s or more (real time); left out unless asked for: pytest -m \"\" runs everything"]
+addopts = "-m 'not slow'"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
