@@ -78,10 +78,10 @@ def _error(xi, xj, z):
     return e, a, b
 
 
-def optimize(poses: list, edges: list[Edge], fixed: int = 0, rounds: int = 20, cauchy: float = 1.0,
+def optimize(poses: list, edges: list[Edge], fixed: int | list[int] = 0, rounds: int = 20, cauchy: float = 1.0,
              tolerance: float = 1e-6) -> tuple[list[tuple[float, float, float]], dict]:
     """The poses (x, y, yaw each) that disagree least with the edges, starting from `poses`;
-    pose `fixed` stays where it is. `cauchy`: the size of a robust edge's error (in units of
+    pose `fixed` (or the poses, if a list) stays where it is. `cauchy`: the size of a robust edge's error (in units of
     its own uncertainty) beyond which it counts for less and less.
     Returns (poses, {"rounds", "cost" before and after, "loops" robust edges kept})."""
     x = np.array(poses, np.float64).reshape(-1, 3).copy()
@@ -115,8 +115,9 @@ def optimize(poses: list, edges: list[Edge], fixed: int = 0, rounds: int = 20, c
             h[sj, sj] += b.T @ w @ b
             g[si] += a.T @ w @ r
             g[sj] += b.T @ w @ r
-        k = slice(3 * fixed, 3 * fixed + 3)
-        h[k, k] += np.eye(3) * 1e9
+        for f in [fixed] if isinstance(fixed, int) else fixed:
+            k = slice(3 * f, 3 * f + 3)
+            h[k, k] += np.eye(3) * 1e9
         h += np.eye(3 * n) * 1e-9
         step = -np.linalg.solve(h, g)
         x += step.reshape(-1, 3)

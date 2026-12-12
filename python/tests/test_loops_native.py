@@ -4,6 +4,7 @@ keyframes."""
 
 import math
 
+import numpy as np
 import pytest
 
 from obot import world
@@ -115,3 +116,29 @@ def test_the_map_is_built_again_only_once_the_base_has_stood_and_no_drive_is_on(
         assert not view._stood_still(view.STILL_S)
     finally:
         view.close()
+
+
+def test_the_keyframes_are_kept_with_the_map_and_taken_up_with_it(tmp_path):
+    config = ToolsConfig()
+    config.cameras = []
+    config.world.close_loops = True
+    k = world.Intrinsics(8, 6, 4.0, 4.0, 4.0, 3.0)
+    to_base = world.transform((0.1, 0, 0.14), (0, 0, 0)) @ world.OPTICAL
+    keep = {"depth": np.full((6, 8), 1500, np.uint16), "to_base": to_base, "k": k}
+    scan = (np.array([[1.0, y] for y in np.linspace(-0.5, 0.5, 40)]), np.tile([[-1.0, 0.0]], (40, 1)))
+    view = WorldView(config, {}, native=True)
+    try:
+        for x in np.arange(0.0, 2.0, 0.2):
+            view.loops.offer((x, 0.0, 0.0), (x, 0.0, 0.0), *scan, dict(keep))
+        view.save(str(tmp_path / "map.npz"), "run 1")
+        assert (tmp_path / "map.loops" / "graph.npz").exists()
+        assert view.rebuild() == len(view.loops) == 10 and view.rebuilt == 1
+    finally:
+        view.close()
+    again = WorldView(config, {}, native=True)
+    try:
+        assert again.load(str(tmp_path / "map.npz"), "*")
+        assert len(again.loops) == 10 and again.loops.keep(3)["depth"].shape == (6, 8)
+        assert again.loops.correction() is None   # (none of this run's yet)
+    finally:
+        again.close()

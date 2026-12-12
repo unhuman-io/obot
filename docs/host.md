@@ -473,7 +473,18 @@ that says how far the wheels have drifted since. All of it goes into a pose grap
 (`obot.posegraph`, nodes every 0.3 m or 15 degrees), whose solution corrects the odometry
 (`correction`); a match that disagrees with the rest counts for little. Once the base has
 stood still for 10 s with no drive on (building it takes the map away for some seconds), the map is built again from the keyframes where they now are, so walls
-seen twice become one. It is `obot.loops`, on a thread of its own, and needs obot-navd.
+seen twice become one. It is `obot.loops`, on a thread of its own, and needs obot-navd. The map is
+built beside the one in use, which is used until the new one takes its place.
+
+The keyframes are kept with the map (`map-<robot>.loops/` next to it: graph.npz, and the
+pictures of each keyframe in a file of its own), saved with it and every 50 keyframes. When
+the map is taken up again, so are they: where they were solved to be, and fixed there. This
+run's keyframes are tied to them by where the map has the base at the start, and by every
+loop found with them; only this run's are solved for. Where keyframes pile up over runs,
+only the newest within 10 cm and 8 degrees is taken up. A map that is not taken up (the robot
+was carried away, ...) takes its keyframes with it. Building the map again keeps only what
+the keyframes saw: a map from before loops were closed loses what no keyframe saw at the
+first build.
 
 On r1 (2026-12-11), 25 minutes of exploring the garage: the wheels alone drifted 0.5 m and
 7 degrees; with the loops, the last pictures lay on the map of the first minutes to 4 cm and

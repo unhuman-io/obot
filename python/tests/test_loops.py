@@ -91,3 +91,60 @@ def test_keyframes_are_kept_only_as_the_base_moves_on():
     assert loops.offer((0.2, 0, math.radians(12)), (0, 0, 0), *scan)
     assert len(loops) == 3 and loops.correction() == pytest.approx((0.0, 0.0, 0.0))
     assert not loops.work()                                       # (nothing to close a loop with)
+
+
+def drive(loops, true, turn=0.97, start=(0.0, 0.0, 0.0), here=None, keep=None):
+    """Drive `true` (poses) on wheels whose turns read `turn` of what they are, with odometry
+    starting at `start`; `here`: where the map has the base at the start. Returns the odometry."""
+    odo = [start]
+    for a, b in zip(true, true[1:], strict=False):
+        dx, dy, dyaw = relative(a, b)
+        odo.append(compose(odo[-1], (dx, dy, dyaw * turn)))
+    for k, (o, t) in enumerate(zip(odo, true, strict=True)):
+        if loops.wants(o):
+            loops.offer(o, here if here is not None else t, *scan_at(t), keep({"at": k}) if keep else None)
+        if k % 20 == 0:
+            loops.work()
+    loops.work()
+    return odo
+
+
+def test_a_run_after_a_restart_takes_up_the_keyframes_and_closes_loops_with_them(tmp_path):
+    true = loop_path()
+    lap = len(true) // 2
+    first = Loops()
+    picture = {"depth": np.zeros((3, 4), np.uint16), "to_base": np.eye(4),
+               "k": world.Intrinsics(4, 3, 2.0, 2.0, 2.0, 1.5)}
+    drive(first, true[:lap + 1], turn=1.0, here=true[0], keep=lambda k: dict(picture))
+    first.save(str(tmp_path / "loops"))
+    assert len(list((tmp_path / "loops").glob("k*.npz"))) == len(first)
+
+    # Started again: the odometry starts again from nothing, and drifts; the map has the base
+    # where it stopped (a little off).
+    again = Loops()
+    assert again.load(str(tmp_path / "loops")) == len(first)
+    assert again.correction() is None and again.keep(0)["depth"].shape == (3, 4)
+    off = (0.02, -0.02, 0.01)
+    odo = drive(again, true[lap:], turn=0.97, here=compose(true[lap], off))
+    assert again.loops > 0, again.describe()
+    here = compose(again.correction(), odo[-1])
+    wheels_end = compose(compose(true[lap], off), relative(odo[0], odo[-1]))
+    assert math.hypot(wheels_end[0] - true[-1][0], wheels_end[1] - true[-1][1]) > 0.3
+    assert math.hypot(here[0] - true[-1][0], here[1] - true[-1][1]) < 0.1
+    assert abs(world.wrap_angle(here[2] - true[-1][2])) < math.radians(2)
+    # the first run's keyframes stayed where they were
+    assert again.pose(5) == pytest.approx(first.pose(5))
+
+
+def test_where_keyframes_pile_up_over_runs_only_the_newest_are_taken_up(tmp_path):
+    true = loop_path()
+    lap = true[:len(true) // 2 + 1]
+    loops = Loops()
+    drive(loops, lap, turn=1.0)
+    loops.save(str(tmp_path / "loops"))
+    one = loops.load(str(tmp_path / "loops"))
+    drive(loops, lap, turn=1.0, here=lap[0])
+    loops.save(str(tmp_path / "loops"))
+    both = loops.load(str(tmp_path / "loops"))
+    assert one > 0
+    assert both < 1.3 * one, (one, both)

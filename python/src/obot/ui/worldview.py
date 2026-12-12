@@ -48,9 +48,9 @@ class WorldView:
         program = None if native is False or self.config.correct_odometry else native_map.find()
         if native and program is None:
             raise RuntimeError("obot-navd is not there (or correct_odometry is on, which it does not do)")
+        self._program = program
         if program is not None:
-            self.navd = native_map.Navd(program, self.config.voxel, self.config.max_voxels, self.SEEN_CELL,
-                                        self.SEEN_HALF, self.WAY_HALF_WIDTH, *self.WAY_HEIGHT)
+            self.navd = self._new_navd()
             self.map = native_map.NativeMap(self.navd, self.STAND)
         else:
             self.map = world.WorldMap(self.config.voxel, self.config.max_voxels)
@@ -104,6 +104,8 @@ class WorldView:
         self._loops_thread = threading.Thread(target=self._close_loops, name="loops", daemon=True)
         self._built = 0  # the loops' version the map was last built from
         self._seen_version, self._version_at = 0, 0.0  # the loops' version, and since when
+        self.loops_folder: str | None = None  # where the loops are kept between runs (next to the map)
+        self._retired: list[tuple[float, native_map.Navd]] = []  # maps built over, to end soon
         # Whether a drive is on (the navigator says): the map is not built again then, as
         # that takes the map away for seconds.
         self.driving: Callable[[], bool] = lambda: False
@@ -117,6 +119,10 @@ class WorldView:
     @property
     def active(self) -> bool:
         return bool(self.depth)
+
+    def _new_navd(self) -> native_map.Navd:
+        return native_map.Navd(self._program, self.config.voxel, self.config.max_voxels, self.SEEN_CELL,
+                               self.SEEN_HALF, self.WAY_HALF_WIDTH, *self.WAY_HEIGHT)
 
     def start(self) -> None:
         self._thread.start()
@@ -133,6 +139,8 @@ class WorldView:
         self.stop()
         if self.navd is not None:
             self.navd.close()
+        for _, old in self._retired:
+            old.close()
 
     # --- where things are --------------------------------------------------------------------
 
@@ -589,7 +597,7 @@ class WorldView:
     # --- closing loops -------------------------------------------------------------------------
 
     COLOUR_STEP = 8  # the colour picture kept with a keyframe: every 8th pixel each way
-    QUIET_S = 5.0  # s: and no loop closed for this long (each build takes the map away for seconds)
+    QUIET_S = 5.0  # s: and no loop closed for this long (a build is some seconds of work)
     STILL_S = 10.0  # s: the base has stood this long, with no drive on, before the map is built again
 
     def _keyframe(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> None:
@@ -633,11 +641,18 @@ class WorldView:
         while not self._stop.wait(1.0):
             try:
                 self.close_loops()
-                if len(self.loops) >= saved + 50:   # (for looking into how it went, offline)
-                    saved = len(self.loops)
-                    path = os.path.expanduser("~/.local/state/obot/loops.npz")
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    self.loops.save(path)
+                loops = self.loops
+                if loops.version != self._seen_version:
+                    self._seen_version, self._version_at = loops.version, self.clock()
+                if (loops.version != self._built and len(loops) and self.clock() - self._version_at >= self.QUIET_S
+                        and not self.driving() and self._stood_still(self.STILL_S)):
+                    self.rebuild()
+                # (kept as it goes, for when the power goes before the map is saved)
+                if self.loops_folder and (len(loops) >= saved + 50 or len(loops) < saved):
+                    saved = len(loops)
+                    loops.save(self.loops_folder)
+                while self._retired and time.monotonic() - self._retired[0][0] > 5.0:
+                    self._retired.pop(0)[1].close()
             except Exception as e:  # (say so, and go on)
                 import sys
                 import traceback
@@ -652,32 +667,40 @@ class WorldView:
 
     def rebuild(self) -> int:
         """Build the map again from the keyframes, where the loops now have them. Returns how
-        many were used."""
+        many were used.
+        The map is built anew beside the one in use, which goes on being used (and seeing)
+        until the new one takes its place."""
         loops = self.loops
         version = loops.version
-        frames = [(loops.pose(i), f.keep) for i, f in enumerate(list(loops.keyframes)) if f.keep]
-        self.map.clear()
-        shown = 0
-        for (x, y, yaw), keep in frames:
-            to_map = world.base_pose(x, y, yaw) @ keep["to_base"]
-            _, _, _, shown, _ = self.navd.picture(keep["depth"], keep["k"], 1, self.config.near, self.config.range,
+        poses = [loops.pose(i) for i in range(len(loops))]
+        fresh = self._new_navd()
+        used = shown = 0
+        try:
+            for i, (x, y, yaw) in enumerate(poses):
+                keep = loops.keep(i)
+                if not keep:
+                    continue
+                to_map = world.base_pose(x, y, yaw) @ keep["to_base"]
+                _, _, _, shown, _ = fresh.picture(keep["depth"], keep["k"], 1, self.config.near, self.config.range,
                                                   keep["to_base"], to_map, (x, y, yaw), True, True, keep.get("colour"))
-        self.map.shown = shown
+                used += 1
+        except Exception:
+            fresh.close()
+            raise
+        old, self.navd = self.navd, fresh
+        built = native_map.NativeMap(fresh, self.STAND)
+        built.shown = shown
+        self.map = built
+        self._retired.append((time.monotonic(), old))   # (whoever is asking it something now, may finish)
         self._built = version
         self.rebuilt += 1
-        return len(frames)
+        return used
 
     def _run(self) -> None:
         period = 1.0 / max(0.1, self.config.rate)
         while not self._stop.is_set():
             start = time.monotonic()
             try:
-                if self.loops is not None and self.loops.version != self._seen_version:
-                    self._seen_version, self._version_at = self.loops.version, self.clock()
-                if (self.loops is not None and self.loops.version != self._built and len(self.loops)
-                        and self.clock() - self._version_at >= self.QUIET_S
-                        and not self.driving() and self._stood_still(self.STILL_S)):
-                    self.rebuild()
                 if self.step():
                     self.error = None
                     elapsed = (time.monotonic() - start) * 1000
@@ -694,6 +717,9 @@ class WorldView:
         if self.navd is not None:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             self.navd.save(path, frame)
+            if self.loops is not None:
+                self.loops_folder = self._folder_of(path)
+                self.loops.save(self.loops_folder)
             return
         saved = self.map.dump()
         rows, columns = np.nonzero(self._seen)
@@ -714,9 +740,14 @@ class WorldView:
         it is in; whoever asks knows how that relates to the odometry now). Returns whether
         it was."""
         if self.navd is not None:
+            if self.loops is not None:
+                self.loops_folder = self._folder_of(path)
             if not self.navd.load(path, frame):
                 return False
             self.map.shown = self.navd.count()["shown"]
+            if self.loops is not None:   # (the keyframes the map was last built from)
+                self.loops.load(self.loops_folder)
+                self._built = self._seen_version = self.loops.version
             return True
         try:
             with np.load(path) as saved:
@@ -730,6 +761,10 @@ class WorldView:
             return True
         except Exception:  # not there, not a map, or a map of another kind (obot-navd's own)
             return False
+
+    @staticmethod
+    def _folder_of(path: str) -> str:
+        return (path[:-len(".npz")] if path.endswith(".npz") else path) + ".loops"
 
     def clear(self) -> None:
         self.map.clear()
