@@ -640,7 +640,8 @@ class Rig:
             if loops:
                 lines.append(f"loops: {loops['keyframes']} keyframes, {loops['loops']} loops found "
                              f"({loops['kept']} kept), last moved the base {loops['moved'] * 100:.0f} cm; "
-                             f"map built again {loops['rebuilt']} times")
+                             f"map built again {loops['rebuilt']} times"
+                             + (f"; ERROR {loops['error']}" if loops.get("error") else ""))
         return lines
 
     async def _cancel_drive(self, states) -> str:

@@ -26,6 +26,7 @@ Nothing here knows about cameras or threads: `offer` takes a scan the caller has
 from __future__ import annotations
 
 import math
+import os
 import threading
 from dataclasses import dataclass, field
 
@@ -75,6 +76,8 @@ class Loops:
         self.kept = 0  # ... that the last solve kept
         self.version = 0  # goes up with every solve that moved the keyframes
         self.moved = 0.0  # how far (m) the last solve moved the newest keyframe
+        self.tries = 0  # keyframes laid over others
+        self.last_try: dict | None = None  # how the last of them went
         self._tried: set[tuple[int, int]] = set()  # (keyframe, keyframe) pairs laid over each other
         self._lock = threading.Lock()
 
@@ -166,6 +169,11 @@ class Loops:
             self._tried.add((k, j))
             near = range(max(0, j - 2), min(len(poses) - self.GAP, j + 3))
             m, _ = self._plan(near, poses).match(f.scan, f.normals, here)
+            self.tries += 1
+            if m is not None:
+                self.last_try = {"k": k, "j": j, "matched": m.matched, "share": round(m.share, 2),
+                                 "directions": m.directions,
+                                 "off": round(math.hypot(m.pose[0] - here[0], m.pose[1] - here[1]), 2)}
             if not self._good(m, here):
                 continue
             # keyframe k seen from keyframe j, made a constraint between their nodes
@@ -214,7 +222,20 @@ class Loops:
 
     def describe(self) -> dict:
         return {"keyframes": len(self.keyframes), "nodes": len(self.nodes), "loops": self.loops,
-                "kept": self.kept, "version": self.version, "moved": round(self.moved, 3)}
+                "kept": self.kept, "version": self.version, "moved": round(self.moved, 3), "tries": self.tries,
+                "last_try": self.last_try}
+
+    def save(self, path: str) -> None:
+        """The keyframes' odometry and scans, and the loops found (to look into offline)."""
+        with self._lock:
+            frames = list(self.keyframes)
+            edges = [e for e in self.edges if e.robust]
+        sizes = np.array([len(f.scan) for f in frames], np.int32)
+        np.savez_compressed(path + ".part.npz", odo=np.array([f.odo for f in frames]), sizes=sizes,
+                            scan=np.concatenate([f.scan for f in frames]) if frames else np.empty((0, 2)),
+                            normals=np.concatenate([f.normals for f in frames]) if frames else np.empty((0, 2)),
+                            loops=np.array([(e.i, e.j, *e.z) for e in edges]).reshape(-1, 5))
+        os.replace(path + ".part.npz", path)
 
     def clear(self) -> None:
         with self._lock:

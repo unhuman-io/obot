@@ -103,10 +103,12 @@ class WorldView:
         self.loops = Loops() if self.config.close_loops and self.navd is not None else None
         self._loops_thread = threading.Thread(target=self._close_loops, name="loops", daemon=True)
         self._built = 0  # the loops' version the map was last built from
+        self._seen_version, self._version_at = 0, 0.0  # the loops' version, and since when
         # Whether a drive is on (the navigator says): the map is not built again then, as
         # that takes the map away for seconds.
         self.driving: Callable[[], bool] = lambda: False
         self.rebuilt = 0  # times it was
+        self.loops_error: str | None = None  # the last time closing loops went wrong
         for c in config.cameras:  # scene: cameras draw from where the robot currently is
             if c.name in cameras and c.source.startswith("scene:"):
                 # ... by its wheels: in the simulation those are the truth
@@ -206,7 +208,8 @@ class WorldView:
             "note": self.note,
             "correction": [round(v, 4) for v in self.correction],
             "match": self.match,
-            "loops": None if self.loops is None else {**self.loops.describe(), "rebuilt": self.rebuilt},
+            "loops": None if self.loops is None else {**self.loops.describe(), "rebuilt": self.rebuilt,
+                                                         "error": self.loops_error},
             "cameras": {c.name: [round(float(v), 4) for v in self.camera_pose(c)[:3].ravel()] for c in self.depth},
         }
 
@@ -586,6 +589,7 @@ class WorldView:
     # --- closing loops -------------------------------------------------------------------------
 
     COLOUR_STEP = 8  # the colour picture kept with a keyframe: every 8th pixel each way
+    QUIET_S = 5.0  # s: and no loop closed for this long (each build takes the map away for seconds)
     STILL_S = 10.0  # s: the base has stood this long, with no drive on, before the map is built again
 
     def _keyframe(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> None:
@@ -625,11 +629,21 @@ class WorldView:
         return True
 
     def _close_loops(self) -> None:
+        saved = 0
         while not self._stop.wait(1.0):
             try:
                 self.close_loops()
+                if len(self.loops) >= saved + 50:   # (for looking into how it went, offline)
+                    saved = len(self.loops)
+                    path = os.path.expanduser("~/.local/state/obot/loops.npz")
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    self.loops.save(path)
             except Exception as e:  # (say so, and go on)
-                self.error = f"closing loops: {e}"
+                import sys
+                import traceback
+
+                self.loops_error = f"{type(e).__name__}: {e}"
+                traceback.print_exc(file=sys.stderr)
 
     def _stood_still(self, seconds: float) -> bool:
         """Has the base stood still for the last `seconds`?"""
@@ -658,7 +672,10 @@ class WorldView:
         while not self._stop.is_set():
             start = time.monotonic()
             try:
+                if self.loops is not None and self.loops.version != self._seen_version:
+                    self._seen_version, self._version_at = self.loops.version, self.clock()
                 if (self.loops is not None and self.loops.version != self._built and len(self.loops)
+                        and self.clock() - self._version_at >= self.QUIET_S
                         and not self.driving() and self._stood_still(self.STILL_S)):
                     self.rebuild()
                 if self.step():
