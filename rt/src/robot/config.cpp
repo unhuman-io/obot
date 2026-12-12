@@ -74,10 +74,9 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
     RobotConfig c;
     // [[camera]], [teleop], [battery], [overhead] and the like belong to the operator tools (python/);
     // they are not read here.
-    check_keys(
-        ctx, root, "top level",
-        {"robot", "rt", "bus", "joint", "base", "camera", "teleop", "arm", "model", "world", "segmentation", "voice",
-         "battery", "overhead"});
+    check_keys(ctx, root, "top level",
+               {"robot", "rt", "bus", "joint", "base", "camera", "teleop", "arm", "model", "world", "segmentation",
+                "voice", "battery", "overhead"});
 
     if (const auto* t = subtable(ctx, root, "top level", "robot")) {
         check_keys(ctx, *t, "[robot]",
