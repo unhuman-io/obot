@@ -753,7 +753,7 @@ class UiServer:
                 # (motors off is still; on, the wheels' speeds read up to 0.2 rad/s standing: a drive is 1 and more)
                 still = int(state["mode"]) != RobotMode.ACTIVE or all(abs(float(qd)) < 0.5 for qd in state["qd"])
                 self.battery.update(time.monotonic(), sum(volts) / len(volts) if volts else None, still,
-                                    wall=time.time())
+                                    wall=time.time(), enabled=int(state["mode"]) == RobotMode.ACTIVE)
                 if tick % (TICK_HZ * 30) == 0:
                     asyncio.get_running_loop().run_in_executor(None, self._keep_battery)
             if tick % TICK_HZ == 0:

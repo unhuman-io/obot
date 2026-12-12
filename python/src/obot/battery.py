@@ -50,6 +50,7 @@ class Battery:
     RISE = 0.5 / 3600  # V/s: climbing faster than this, still and settled, is charging (seen: 2 V/h)
     JUMP = 0.15  # V: a jump this big within JUMP_S, standing still, is the charger put on or taken off
     JUMP_S = 6.0
+    QUIET_S = 20.0  # s: a jump this soon after the wheels moved or the motors were switched is their load
     CHARGE_OFFSET = 0.3  # V: how much higher than at rest the charger holds it, until a jump has said
     FULL_CELL = 4.15  # V a cell: on the charger at this, it is (nearly) done
     RESISTANCE = 0.15  # ohm: the pack's, for the voltage at rest from one under a known current
@@ -74,6 +75,8 @@ class Battery:
         self.charging = False
         self._climbing_since = 0.0  # when the trend last said charging
         self._rising_since: float | None = None  # since when the trend has climbed
+        self._enabled: bool | None = None
+        self._switched = -math.inf  # when the motors were last switched on or off
         self.estimate: float | None = None  # % full, the last estimate
         self.estimated_at: float | None = None  # when it was made (it stands while driving)
         self._history: collections.deque[dict] = collections.deque()
@@ -82,12 +85,17 @@ class Battery:
     # --- readings ---------------------------------------------------------------------------
 
     def update(self, t: float, volts: float | None, still: bool, amps: float | None = None,
-               wall: float | None = None) -> None:
+               wall: float | None = None, enabled: bool | None = None) -> None:
         """A reading: `t` a monotonic clock (s), `volts`, whether the wheels are `still`, and
-        `amps` if a sensor gives it. `wall`: the time of day (time.time()), for history()."""
+        `amps` if a sensor gives it. `wall`: the time of day (time.time()), for history().
+        `enabled`: whether the motors have power; switching it moves the voltage at once."""
         if volts is None or not math.isfinite(volts) or volts < 1.0:
             return
         self._now = t
+        if enabled is not None and enabled != self._enabled:
+            if self._enabled is not None:
+                self._switched = t
+            self._enabled = enabled
         if self._moved is None:
             self._moved = t
         if amps is not None and math.isfinite(amps):
@@ -119,7 +127,10 @@ class Battery:
         before = sorted(v for s, v in self._still if self.JUMP_S <= t - s <= self.JUMP_S + 2.0)
         if before:
             jump = self.volts - before[len(before) // 2]
-            if abs(jump) >= self.JUMP and math.copysign(1.0, jump) != self._jumped:
+            # (the motors' load coming off as the wheels stop, or as they are switched off, is a
+            # jump up too: r1 on 2026-12-11 after a drive. Not the charger.)
+            load = t - self._moved < self.QUIET_S or t - self._switched < self.QUIET_S
+            if abs(jump) >= self.JUMP and math.copysign(1.0, jump) != self._jumped and not load:
                 self._jumped = math.copysign(1.0, jump)
                 self._still = collections.deque((s, v) for s, v in self._still if t - s < 2.0)  # (a new trend)
                 self.charging = jump > 0
@@ -144,13 +155,15 @@ class Battery:
                 self.charging = True
             return
         self._rising_since = None
-        if self._jumped <= 0 and self.charging:
-            # Put on with no jump seen. A climb that stops soon after may still have been the voltage
-            # coming back after a drive; once it has climbed for HOLD_S it is the charger, and near
-            # full its climb slows to nothing (r1 on 2026-12-11 at 40.7 V): then only sinking ends it.
-            held = t - self._climbing_since >= self.HOLD_S
-            if self.rate < (-self.RISE / 2 if held else self.RISE / 4):
-                self.charging = False
+        if not self.charging:
+            return
+        if self.rate < -self.RISE / 2:
+            self.charging = False   # (sinking: on no charger, however it came to be thought on one)
+        elif self._jumped <= 0 and t - self._climbing_since < self.HOLD_S and self.rate < self.RISE / 4:
+            # Put on with no jump seen, and the climb stopped soon: it was the voltage coming back
+            # after a drive. Once it has climbed for HOLD_S it is the charger, and near full its
+            # climb slows to nothing (r1 on 2026-12-11 at 40.7 V): then only sinking ends it.
+            self.charging = False
 
     # --- estimates --------------------------------------------------------------------------
 

@@ -70,6 +70,31 @@ def test_coming_back_up_after_a_drive_from_before_it_started_is_not_charging():
     assert said == {False}, b.describe()
 
 
+def test_the_load_coming_off_after_a_drive_is_not_the_charger():
+    b = Battery()                                                # (r1 on 2026-12-11, after exploring)
+    t = feed(b, 0, 300, lambda t: 39.0)
+    for s in range(t, t + 60):                                   # driving, enabled: the voltage sags
+        b.update(s, 38.7, False, enabled=True)
+    t += 60
+    for s in range(t, t + 5):                                    # stopped, still enabled
+        b.update(s, 38.75, True, enabled=True)
+    t += 5
+    said = set()
+    for s in range(t, t + 400):                                  # switched off: back up 0.3 V at once
+        b.update(s, 39.05 - 0.0004 * (s - t), True, enabled=False)
+        said.add(b.charging)
+    assert said == {False} and b.refuse() is None, b.describe()
+
+
+def test_sinking_is_off_the_charger_however_it_came_to_be_thought_on():
+    b = Battery()
+    t = feed(b, 0, 200, lambda t: 38.0)
+    t = feed(b, t, 10, lambda t: 38.4)                           # a jump up: the charger, it seems
+    assert b.charging
+    feed(b, t, 400, lambda s: 38.4 - 0.0004 * (s - t))           # but it sinks, 1.4 V an hour
+    assert not b.charging
+
+
 def test_too_low_to_set_off():
     b = Battery(low=34.0, empty=33.0)
     feed(b, 0, 5, lambda t: 33.6)
