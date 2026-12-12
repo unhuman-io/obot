@@ -67,6 +67,10 @@ class WorldConfig:
     # Correct the wheel odometry with what the depth cameras on the base see. Experimental:
     # on the one robot it was tried on, it did worse than the wheels alone.
     correct_odometry: bool = False
+    # Close loops (obot.loops): where the base comes back to where it has been, the depth camera
+    # says how far the wheels have drifted, and the map is put right (built again from the
+    # keyframes once the base stands still).
+    close_loops: bool = False
 
 
 @dataclass
@@ -214,7 +218,8 @@ def load(path: str | None = None) -> ToolsConfig:
             raise ValueError(f"{found}: camera {camera.name}: color = \"{camera.color}\" is not a camera")
     world = doc.get("world", {})
     for key, kind in (("enabled", bool), ("voxel", float), ("range", float), ("near", float), ("max_voxels", int),
-                      ("stride", int), ("rate", float), ("max_turn_rate", float), ("correct_odometry", bool)):
+                      ("stride", int), ("rate", float), ("max_turn_rate", float), ("correct_odometry", bool),
+                      ("close_loops", bool)):
         if key in world:
             setattr(config.world, key, kind(world[key]))
     segmentation = doc.get("segmentation", {})

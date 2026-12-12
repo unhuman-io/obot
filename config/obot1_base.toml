@@ -162,3 +162,4 @@ voxel = 0.03                  # m: size of a map cell
 range = 2.5                   # m: farther readings are not used (3.5 smeared boxes 3-5 m away into long streaks)
 max_voxels = 250000
 correct_odometry = false      # experimental, see docs/host.md: on this robot the wheels alone do better
+close_loops = true            # where it comes back to, the depth camera puts the wheels right (docs/host.md)

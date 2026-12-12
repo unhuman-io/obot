@@ -464,6 +464,21 @@ Two things from those recordings that matter either way:
   taken (depth over V4L2), that time is used; the picture is still some 27 ms older than
   that. `latency` on a camera overrides either.
 
+### Closing loops (`close_loops = true`)
+
+`close_loops = true` under `[world]` keeps a keyframe every 15 cm or 10 degrees of the base:
+where the wheels had it, and what the depth camera saw of upright surfaces from above. When
+the base comes back near a keyframe from long before, the two are laid over each other, and
+that says how far the wheels have drifted since. All of it goes into a pose graph
+(`obot.posegraph`, nodes every 0.3 m or 15 degrees), whose solution corrects the odometry
+(`correction`); a match that disagrees with the rest counts for little. Once the base has
+stood still for 3 s, the map is built again from the keyframes where they now are, so walls
+seen twice become one. It is `obot.loops`, on a thread of its own, and needs obot-navd.
+
+On r1 (2026-12-11), 25 minutes of exploring the garage: the wheels alone drifted 0.5 m and
+7 degrees; with the loops, the last pictures lay on the map of the first minutes to 4 cm and
+1 degree. The old per-picture correction above is something else, and stays off.
+
 ### Testing the map on the robot: `obot map-test`
 
 A test to start by hand, on the robot, with the page server running and the robot standing

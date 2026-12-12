@@ -22,6 +22,7 @@ import numpy as np
 
 from .. import world
 from ..config import CameraConfig, ToolsConfig
+from ..loops import Loops
 from . import model
 from . import native as native_map
 
@@ -95,6 +96,12 @@ class WorldView:
         self.error: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="world", daemon=True)
+        # Closing loops (native map only): keyframes taken here, searched and solved on a
+        # thread of their own; the map is built again from them once the base stands still.
+        self.loops = Loops() if self.config.close_loops and self.navd is not None else None
+        self._loops_thread = threading.Thread(target=self._close_loops, name="loops", daemon=True)
+        self._built = 0  # the loops' version the map was last built from
+        self.rebuilt = 0  # times it was
         for c in config.cameras:  # scene: cameras draw from where the robot currently is
             if c.name in cameras and c.source.startswith("scene:"):
                 # ... by its wheels: in the simulation those are the truth
@@ -106,6 +113,8 @@ class WorldView:
 
     def start(self) -> None:
         self._thread.start()
+        if self.loops is not None:
+            self._loops_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -189,6 +198,7 @@ class WorldView:
             "note": self.note,
             "correction": [round(v, 4) for v in self.correction],
             "match": self.match,
+            "loops": None if self.loops is None else {**self.loops.describe(), "rebuilt": self.rebuilt},
             "cameras": {c.name: [round(float(v), 4) for v in self.camera_pose(c)[:3].ravel()] for c in self.depth},
         }
 
@@ -553,6 +563,8 @@ class WorldView:
             colour_stamp, picture = self.cameras[partner.name].raw()
             if picture is not None and abs(colour_stamp - stamp) < 0.5:
                 colour = (picture, partner.intrinsics(), world.invert(self.camera_pose(partner, taken)) @ pose)
+        if self.loops is not None and on_base and for_map:
+            self._keyframe(c, depth, k, taken)
         ahead, _, _, shown, agreement = self.navd.picture(
             depth, k, self.config.stride, self.config.near, self.config.range, self.mounts[c.name] @ world.OPTICAL,
             pose, self.base_pose(taken), on_base, for_map, colour)
@@ -563,11 +575,90 @@ class WorldView:
             self.ahead = (ahead, stamp)
         return int(for_map)
 
+    # --- closing loops -------------------------------------------------------------------------
+
+    COLOUR_STEP = 8  # the colour picture kept with a keyframe: every 8th pixel each way
+    STILL_S = 3.0  # s: the base has stood this long before the map is built again
+
+    def _keyframe(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> None:
+        """Offer the loops a keyframe of this depth picture, if the base has moved on enough."""
+        _, x, y, yaw, _, _ = self._pose_at(taken)
+        if not self.loops.wants((x, y, yaw)):
+            return
+        stride, half = self.config.stride, self.config.stride // 2
+        to_base = self.mounts[c.name] @ world.OPTICAL
+        points = world.apply(to_base, world.depth_to_points(depth, k, stride, self.config.near, self.config.range))
+        scan, normals = world.scan_surfaces(world.scan_2d(points, to_base[:2, 3], stride / k.fx))
+        # what the map is built again from: the pixels the map uses of the picture, and a small
+        # colour picture
+        small = np.ascontiguousarray(depth[half::stride, half::stride])
+        keep = {"depth": small, "to_base": to_base,
+                "k": world.Intrinsics(small.shape[1], small.shape[0], k.fx / stride, k.fy / stride,
+                                      (k.cx - half) / stride, (k.cy - half) / stride)}
+        partner = self.colour.get(c.name)
+        if partner is not None:
+            stamp, picture = self.cameras[partner.name].raw()
+            if picture is not None and abs(stamp - taken) < 0.5:
+                n, ck = self.COLOUR_STEP, partner.intrinsics()
+                keep["colour"] = (np.ascontiguousarray(picture[::n, ::n]),
+                                  world.Intrinsics(-(-ck.width // n), -(-ck.height // n), ck.fx / n, ck.fy / n,
+                                                   ck.cx / n, ck.cy / n),
+                                  world.invert(self.camera_pose(partner, taken)) @ self.camera_pose(c, taken))
+        self.loops.offer((x, y, yaw), self.base_pose(taken), scan, normals, keep)
+
+    def close_loops(self) -> bool:
+        """Look for loops at the new keyframes and, if any closed, correct the odometry by
+        them. Returns whether it changed (the map is built again once the base stands)."""
+        if not self.loops.work():
+            return False
+        correction = self.loops.correction()
+        if correction is not None:
+            self.correction = correction
+        return True
+
+    def _close_loops(self) -> None:
+        while not self._stop.wait(1.0):
+            try:
+                self.close_loops()
+            except Exception as e:  # (say so, and go on)
+                self.error = f"closing loops: {e}"
+
+    def _stood_still(self, seconds: float) -> bool:
+        """Has the base stood still for the last `seconds`?"""
+        with self._lock:
+            if not self._poses or self.clock() - self._poses[0][0] < seconds:
+                return False
+            recent = [p for p in self._poses if p[0] >= self.clock() - seconds]
+        if not recent:
+            return False
+        xs, ys, yaws = (np.array([p[i] for p in recent]) for i in (1, 2, 3))
+        return bool(np.ptp(xs) < 0.005 and np.ptp(ys) < 0.005 and np.ptp(yaws) < 0.005)
+
+    def rebuild(self) -> int:
+        """Build the map again from the keyframes, where the loops now have them. Returns how
+        many were used."""
+        loops = self.loops
+        version = loops.version
+        frames = [(loops.pose(i), f.keep) for i, f in enumerate(list(loops.keyframes)) if f.keep]
+        self.map.clear()
+        shown = 0
+        for (x, y, yaw), keep in frames:
+            to_map = world.base_pose(x, y, yaw) @ keep["to_base"]
+            _, _, _, shown, _ = self.navd.picture(keep["depth"], keep["k"], 1, self.config.near, self.config.range,
+                                                  keep["to_base"], to_map, (x, y, yaw), True, True, keep.get("colour"))
+        self.map.shown = shown
+        self._built = version
+        self.rebuilt += 1
+        return len(frames)
+
     def _run(self) -> None:
         period = 1.0 / max(0.1, self.config.rate)
         while not self._stop.is_set():
             start = time.monotonic()
             try:
+                if (self.loops is not None and self.loops.version != self._built and len(self.loops)
+                        and self._stood_still(self.STILL_S)):
+                    self.rebuild()
                 if self.step():
                     self.error = None
                     elapsed = (time.monotonic() - start) * 1000
@@ -623,6 +714,9 @@ class WorldView:
 
     def clear(self) -> None:
         self.map.clear()
+        if self.loops is not None:
+            self.loops.clear()
+            self._built = self.loops.version
         self.plan = world.FloorPlan()
         self._seen[:] = False
         self._things[:] = 0
