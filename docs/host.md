@@ -472,7 +472,7 @@ the base comes back near a keyframe from long before, the two are laid over each
 that says how far the wheels have drifted since. All of it goes into a pose graph
 (`obot.posegraph`, nodes every 0.3 m or 15 degrees), whose solution corrects the odometry
 (`correction`); a match that disagrees with the rest counts for little. Once the base has
-stood still for 3 s, the map is built again from the keyframes where they now are, so walls
+stood still for 10 s with no drive on (building it takes the map away for some seconds), the map is built again from the keyframes where they now are, so walls
 seen twice become one. It is `obot.loops`, on a thread of its own, and needs obot-navd.
 
 On r1 (2026-12-11), 25 minutes of exploring the garage: the wheels alone drifted 0.5 m and

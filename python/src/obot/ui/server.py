@@ -431,6 +431,7 @@ class UiServer:
 
                 self.nav = Navigator(self.world)
                 self.nav.may_not_go = self.battery.refuse
+                self.world.driving = lambda: self.nav.active
                 self._start_labels()
             if self.cameras:
                 from .collect import Collector

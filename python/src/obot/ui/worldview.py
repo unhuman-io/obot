@@ -17,6 +17,7 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 import numpy as np
 
@@ -101,6 +102,9 @@ class WorldView:
         self.loops = Loops() if self.config.close_loops and self.navd is not None else None
         self._loops_thread = threading.Thread(target=self._close_loops, name="loops", daemon=True)
         self._built = 0  # the loops' version the map was last built from
+        # Whether a drive is on (the navigator says): the map is not built again then, as
+        # that takes the map away for seconds.
+        self.driving: Callable[[], bool] = lambda: False
         self.rebuilt = 0  # times it was
         for c in config.cameras:  # scene: cameras draw from where the robot currently is
             if c.name in cameras and c.source.startswith("scene:"):
@@ -578,7 +582,7 @@ class WorldView:
     # --- closing loops -------------------------------------------------------------------------
 
     COLOUR_STEP = 8  # the colour picture kept with a keyframe: every 8th pixel each way
-    STILL_S = 3.0  # s: the base has stood this long before the map is built again
+    STILL_S = 10.0  # s: the base has stood this long, with no drive on, before the map is built again
 
     def _keyframe(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> None:
         """Offer the loops a keyframe of this depth picture, if the base has moved on enough."""
@@ -657,7 +661,7 @@ class WorldView:
             start = time.monotonic()
             try:
                 if (self.loops is not None and self.loops.version != self._built and len(self.loops)
-                        and self._stood_still(self.STILL_S)):
+                        and not self.driving() and self._stood_still(self.STILL_S)):
                     self.rebuild()
                 if self.step():
                     self.error = None

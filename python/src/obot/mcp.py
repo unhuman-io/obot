@@ -636,6 +636,11 @@ class Rig:
             lines.append(f"map: {world.get('voxels', 0)} voxels"
                          + (f", ERROR {world['error']}" if world.get("error") else "")
                          + (f", {world['note']}" if world.get("note") else ""))
+            loops = world.get("loops")
+            if loops:
+                lines.append(f"loops: {loops['keyframes']} keyframes, {loops['loops']} loops found "
+                             f"({loops['kept']} kept), last moved the base {loops['moved'] * 100:.0f} cm; "
+                             f"map built again {loops['rebuilt']} times")
         return lines
 
     async def _cancel_drive(self, states) -> str:
