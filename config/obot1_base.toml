@@ -64,9 +64,12 @@ sim = { inertia = 0.3, damping = 0.05, current_limit = 20.0 }
 left = "left_wheel_joint"
 right = "right_wheel_joint"
 wheel_radius = 0.125          # m, 250 mm tyre
-track_width = 0.3845          # m. Between the tyre centres it is 0.38756 (CAD); turning on the spot the
-                              # base turns 0.8 % more than that gives, measured with the depth camera
-                              # over six turns (three each way, the same both ways).
+track_width = 0.3829          # m. Between the tyre centres it is 0.38756 (CAD); turning on the spot the
+                              # base turns 1.2 % more than that gives. First measured as 0.8 % with the
+                              # depth camera over six turns (0.3845); then on 2026-12-11 `obot map-test`
+                              # found it still turning 0.47 % more on the garage's gym mat and 0.38 % on
+                              # its painted concrete (0.4 % is 1.5 degrees a turn: 27 degrees after two
+                              # hours of exploring).
 v_max = 1.0                   # m/s. That is each wheel at its qd_max (8 rad/s): turning at this speed,
                               # the outer wheel stays at that, and the base goes slower and turns less
                               # than it was told.
