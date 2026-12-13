@@ -11,6 +11,6 @@ from score import Score
 for d,F in (('net1',A),('net2',courts('rec/net2')),('bright1',courts('rec/bright1')),('rtd_track2 (dark)',courts('rec/rtd_track2'))):
     s=Score(); ev=[]; p=None
     for t,q in F:
-        s.read(q)
+        s.read(q,t)
         if (s.ours,s.machine)!=p: p=(s.ours,s.machine); ev.append('%d:%s-%s'%(t,*p))
     print(d,' '.join(ev),'| points %d : %d, matches %d : %d'%(*s.points,s.won,s.lost))

@@ -23,16 +23,18 @@ have been trained with pictures from there as well (`~/obot-data/pong/rig2`, `ri
 
 ## Things to know
 
-- **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The pictures are pushed over a
-  websocket as they come, and the page connects anew when they stop. Points are read off the
-  display (`score.py`), and counted only while playing.
+- **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The page keeps two
+  requests under way, each answered with the next new picture. (They were pushed over a websocket; a Chrome that
+  was busy with other things then showed 8 a second, with gaps, of the 30 sent.) Points are read off the
+  display (`score.py`), and counted only while playing; after a digit was out of view, not for what it missed.
 - **For an AI assistant:** `claude mcp add pong -- ssh root@RIG pong/mcp.sh` gives it the rig as tools
   (`mcp.py`, of the parts of `obot mcp`, docs/host.md): the motor's state, Enable, Disable and Stop, the
   player's picture, the score, the logs. Nothing listens for it: it runs while the assistant's ssh does.
 - **Lost points on video:** while playing, `clips.py` keeps the last 8 s of pictures; when the
   machine's score goes up it writes `~/pong/lost/DATE-TIME.webm` (6 s before the score changed,
   1.5 s after; the camera's picture above the straightened court, our target in green, the
-  paddle in yellow), in a thread of lowest priority: about 6 s of 1.3 CPUs and 1 MB each. The
+  paddle in yellow), 15 pictures a second, in a thread of lowest priority: with a noisy picture about 10 s of one
+  CPU and several MB each. The
   newest 300 are kept. http://RIG:8081/lost shows them.
 - **Frame rate:** the player answers to every picture and looks back in steps of 1/30 s, so it can take
   60 a second. It asks for 60 (1280 x 720), and the C922 agrees, but sends 30 whatever its exposure, gain
@@ -86,7 +88,11 @@ The one point lost in the first was under way when the motor was enabled. The sa
 two things were changed: the eye took the cat's nose for the ball (it saw 17 pixels round a place, now 49, and is
 trained with pieces of the room in front of the court), and what it said of the machine's paddle behind the cat was
 noise, which spoiled the aim. When that paddle is not in view the player now works out where it is, from the ball and
-the machine's rule (`Net.follow`).
+the machine's rule (`Net.follow`). The cat's ear was still taken for that paddle now and then, and a ball that
+came out from behind the cat left the player 0.4 s of noise to aim by: so the eye is believed only near where the rule
+has the paddle, or after ten pictures on end, and the ball's way is put in afterwards (`Net.mend`). Played again
+from the videos of points lost before that, with a paddle that follows the new aim, it would have missed none of 51
+balls, instead of 30.
 
 The network's score is read off the display's digits. The first three were on a Jetson Nano, where this began.
 

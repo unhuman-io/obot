@@ -105,34 +105,32 @@ async function refresh() {
   ]);
 }
 
-// The pictures are pushed; each is answered once it is on the screen. If they stop, the connection is made anew.
-let socket = null, newest = performance.now(), heard = 0, shown = [];
+// Two requests are always under way, each answered with the next new picture. Pushed over a
+// websocket they stuttered in a Chrome that was busy with other things.
+const viewer = Math.random().toString(36).slice(2);
+let newest = performance.now(), asked = 0, drawn = 0, shown = [];
 const canvas = $("picture").getContext("2d", { alpha: false, desynchronized: true });
-function connect() {
-  const ws = socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/pictures");
-  ws.binaryType = "blob"; heard = performance.now();
-  ws.onmessage = async (e) => {
-    heard = performance.now();
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+async function watch() {
+  for (;;) {
+    if (document.hidden) { newest = performance.now(); await pause(200); continue; }
+    const n = ++asked, picture = new Image();
     try {
-      const picture = await createImageBitmap(e.data);
-      const c = canvas.canvas;   // as many pixels as the camera sends: the overlay stays in 1280 x 720 units
-      if (c.width !== picture.width || c.height !== picture.height) { c.width = picture.width; c.height = picture.height; }
-      canvas.drawImage(picture, 0, 0); picture.close(); newest = performance.now(); shown.push(newest);
-    } catch { /* a broken picture: the next one will do */ }
-    if (ws.readyState === 1) ws.send("");
-  };
-  ws.onclose = () => { if (socket === ws) socket = null; };
+      picture.src = `/picture?viewer=${viewer}&n=${n}`;
+      await picture.decode();
+    } catch { await pause(200); continue; }   // none came, or a broken one: the next one will do
+    if (n < drawn) continue;
+    drawn = n;
+    const c = canvas.canvas, w = picture.naturalWidth, h = picture.naturalHeight;
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }   // the overlay stays in 1280 x 720 units
+    canvas.drawImage(picture, 0, 0); newest = performance.now(); shown.push(newest);
+  }
 }
-setInterval(() => {
-  if (document.hidden) { if (socket) { socket.close(); socket = null; } newest = performance.now(); return; }
-  if (socket && performance.now() - heard > 3000) { socket.close(); socket = null; }
-  if (!socket) connect();
-}, 500);
 setInterval(() => {
   const now = performance.now(), age = (now - newest) / 1000;
   shown = shown.filter((t) => now - t < 1000);
   $("stale").hidden = age < 2; $("stale").textContent = `No new picture for ${Math.round(age)} s`;
 }, 100);
-connect(); refresh(); setInterval(refresh, 500);
+watch(); watch(); refresh(); setInterval(refresh, 500);
 </script>
 </html>

@@ -1,7 +1,7 @@
 """Videos of the points the machine wins: the last seconds of pictures are kept all the time while playing, and
 written out when the score says a point was lost.
 
-Each video (lost/YYYYmmdd-HHMMSS.webm, VP8, 30 a second) shows the webcam's picture on top and the court as the
+Each video (lost/YYYYmmdd-HHMMSS.webm, VP8, 15 a second) shows the webcam's picture on top and the court as the
 player saw it below, with where we wanted the paddle (green) and where it was (yellow). The score is read a
 little after the ball is gone, so the video ends AFTER s past that moment and starts BEFORE s ahead of it.
 """
@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.join(HERE, "lost")
 BEFORE, AFTER = 6.0, 1.5
 KEEP = 300  # videos; the oldest go
-RATE = 30
+RATE = 15  # every second picture: writing all 30 took a core for 22 s a video
 
 
 def small(picture):
@@ -82,7 +82,11 @@ class Clips:
         if not out.isOpened():
             raise OSError("cannot write VP8")
         start = time.monotonic()
+        due = frames[0][0]
         for t, jpeg, (m, ss, (w, h)), goal, paddle, score in frames:
+            if t < due - 0.5 / RATE:
+                continue
+            due = max(due + 1 / RATE, t - 0.5 / RATE)
             camera = small(cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2))
             if camera is None:
                 continue

@@ -50,6 +50,7 @@ def when(name):
 class Page:
     def __init__(self, shm):
         self.shm, self.robot, self.cpu, self.cpu_last = shm, None, [], None
+        self.viewers = {}  # name: [the last picture's time, one request after the other, when it last asked]
 
     def connect(self):
         if self.robot is not None and not self.robot.alive():
@@ -114,37 +115,23 @@ class Page:
                     return stamp, f.read()
         return after, None
 
-    async def pictures(self, request):
-        """A websocket that gets every picture as it comes. The page answers to each one it has shown; with two
-        unanswered it gets no more until it does, and then the newest, so a slow link shows fewer, not older ones."""
-        ws = web.WebSocketResponse(heartbeat=5, compress=False)
-        await ws.prepare(request)
-        shown = asyncio.Semaphore(2)
-
-        async def send():
-            stamp, told = 0, 0.0
-            while True:
-                await shown.acquire()
-                picture = None
-                while picture is None:
-                    if time.monotonic() - told > 1:
-                        told = time.monotonic()
-                        with contextlib.suppress(OSError), open(f"{SHARED}/watched", "w"):
-                            pass  # somebody is looking: the player keeps the pictures coming
-                    stamp, picture = self.newest(stamp)
-                    if picture is None:
-                        await asyncio.sleep(0.003)
-                await ws.send_bytes(picture)
-
-        sender = asyncio.create_task(send())
-        try:
-            async for _ in ws:
-                shown.release()
-        finally:
-            sender.cancel()
-            with contextlib.suppress(asyncio.CancelledError, ConnectionError):
-                await sender
-        return ws
+    async def picture(self, request):
+        """The next picture this viewer (`?viewer=`) has not had, as soon as there is one. The page keeps two of these
+        requests under way and asks again for each one it has shown, so a slow one shows fewer, not older ones."""
+        now, name = time.monotonic(), request.query.get("viewer", "")[:40]
+        for old in [k for k, v in self.viewers.items() if now - v[2] > 60]:
+            del self.viewers[old]
+        viewer = self.viewers.setdefault(name, [0, asyncio.Lock(), now])
+        viewer[2] = now
+        with contextlib.suppress(OSError), open(f"{SHARED}/watched", "w"):
+            pass  # somebody is looking: the player keeps the pictures coming
+        async with viewer[1]:
+            while time.monotonic() - now < 2:
+                viewer[0], picture = self.newest(viewer[0])
+                if picture is not None:
+                    return web.Response(body=picture, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+                await asyncio.sleep(0.003)
+        raise web.HTTPServiceUnavailable(text="no new picture")
 
     async def lost(self, request):
         """The videos of lost points, newest first."""
@@ -174,7 +161,7 @@ def main():
     app = web.Application()
     app.router.add_get("/", page.index)
     app.router.add_get("/status", page.status)
-    app.router.add_get("/pictures", page.pictures)
+    app.router.add_get("/picture", page.picture)
     app.router.add_post("/press/{what}", page.press)
     app.router.add_get("/lost", page.lost)
     os.makedirs(LOST, exist_ok=True)

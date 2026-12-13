@@ -54,6 +54,8 @@ CAMERA = ((0x9A090C, 0), (0x9A090A, FOCUS),  # no autofocus
           (0x980913, 130), (0x98090C, 0), (0x98091A, 4500))  # fmt: skip # gain; white balance by hand, 4500 K
 PICTURES, APART = 12, 1 / 30  # what the network looks at: the last pictures 1/30 s apart, as it was trained
 MACHINE = 180.0  # court pixels a second, the machine's paddle
+STEADY = 10  # pictures on end in which the eye has to see the machine's paddle to be believed against the rule
+JUMP = 60.0  # court pixels between two pictures: the ball does not fly that far, so one of the two was not it
 YMIN, YMAX = 33.0, 326.0  # the paddle's middle, court pixels (the court is 640 x 360)
 
 
@@ -136,9 +138,11 @@ class Net:
         self.forget()
 
     def forget(self):
-        self.seen = []  # (time, the ball's x and y, the machine's paddle, ours, the joint), all -1..1
+        self.seen = []  # [time, the ball's x and y, the machine's paddle, ours, the joint], all -1..1
         self.machine = 0.0  # its paddle, seen or worked out
-        self.sure = True  # it was seen
+        self.sure, self.steady, self.before = True, 0, 0.0  # it was seen; for how many pictures on end; where
+        self.clear = True  # the ball was seen
+        self.goal = 180.0
 
     def look(self, court):
         """The middle of each of the eye's maps."""
@@ -149,20 +153,46 @@ class Net:
         there = p[1, :, -5:].sum(1)  # a paddle in view is all of its map, in one place at the court's end
         k = int(there.argmax())
         self.sure = there[max(0, k - 2) : k + 3].sum() > 0.95
+        self.clear = p[0].max() > 0.3
         return [x, *(p.sum(2) @ np.linspace(-1, 1, p.shape[1], dtype=np.float32))]
 
     def follow(self, t, x, y, machine):
         """The machine's paddle. With something in front of it, what the eye says of it is noise, and that spoils our
-        own aim: it is then where the machine's rule takes it, after the ball that comes to it, else to the middle."""
-        if self.sure or not self.seen:
-            self.machine = machine if self.sure else 0.0
-            return self.machine
-        before = self.seen[max(0, len(self.seen) - 3)]
-        goal = y if x > before[1] else 0.0
-        step = MACHINE / 180 * (t - self.seen[-1][0])
-        moved = self.machine + np.clip(goal - self.machine, -step, step)
-        self.machine = float(np.clip(moved, YMIN / 180 - 1, YMAX / 180 - 1))
+        own aim: it is then where the machine's rule takes it, after the ball that comes to it, else to the middle.
+        The eye is believed near there, or when it has seen a paddle without a break and without a jump."""
+        self.steady = self.steady + 1 if self.sure and abs(machine - self.before) < 20 / 180 else int(self.sure)
+        self.before = machine
+        if self.seen:
+            goal = y if x > self.seen[max(0, len(self.seen) - 3)][1] else 0.0
+            step = MACHINE / 180 * (t - self.seen[-1][0])
+            moved = self.machine + np.clip(goal - self.machine, -step, step)
+            self.machine = float(np.clip(moved, YMIN / 180 - 1, YMAX / 180 - 1))
+        if self.sure and (self.steady >= STEADY or not self.seen or abs(machine - self.machine) < 25 / 180):
+            self.machine = machine
         return self.machine
+
+    def mend(self):
+        """The ball comes out from behind something: before that the eye saw it here and there, and the player, which
+        goes by the ball's last steps, would need until those are forgotten. Once it flies straight again, its way
+        there is put in their place. False while there is no telling where it is."""
+        a = np.float64([s[:3] for s in self.seen]) * (1, 320, 180)
+        jumps = np.flatnonzero(np.hypot(*np.diff(a[:, 1:], axis=0).T) > JUMP)
+        if not len(jumps):
+            return self.clear
+        k = jumps[-1] + 1
+        new = a[k:]
+        if len(new) < 4:
+            return False
+        t = new[:, 0] - new[-1, 0]
+        (vx, x), (vy, y) = np.polyfit(t, new[:, 1], 1), np.polyfit(t, new[:, 2], 1)
+        if np.abs(vx * t + x - new[:, 1]).max() > 8 or np.abs(vy * t + y - new[:, 2]).max() > 12 or abs(vx) < 150:
+            return self.clear
+        for s in self.seen[:k]:
+            ago = s[0] - new[-1, 0]
+            s[1] = float(np.clip((x + vx * ago) / 320, -0.95, 0.95))
+            high = (y + vy * ago + 180 - 6) % (2 * 348)  # thrown back by the walls
+            s[2] = ((2 * 348 - high if high > 348 else high) + 6) / 180 - 1
+        return True
 
     def back(self, t):
         """What was seen now, 1/30 s ago, 2/30 s ago ...; zeros from before the play."""
@@ -176,14 +206,17 @@ class Net:
     def __call__(self, court, t, paddle):
         self.seen = [s for s in self.seen if t - s[0] < APART * (PICTURES + 1)]
         x, y, machine, ours = self.look(court)
-        self.seen.append((t, x, y, self.follow(t, x, y, machine), ours, (paddle - 180) / 180))
+        self.seen.append([t, x, y, self.follow(t, x, y, machine), ours, (paddle - 180) / 180])
+        if not self.mend():
+            return self.goal
         m = self.back(t)
         x = np.concatenate([m[:1], (m[:-1] - m[1:]) * 8]).ravel()
         for k, (w, b) in enumerate(self.layers):
             x = w @ x + b
             if k < len(self.layers) - 1:
                 x = np.maximum(x, 0)
-        return height(x)
+        self.goal = height(x)
+        return self.goal
 
 
 class Where:
@@ -505,7 +538,7 @@ class Player:
             small = court if court.shape[0] == 180 else cv2.resize(court, (320, 180), interpolation=cv2.INTER_AREA)
             s = self.score
             before = s.won, s.lost, list(s.points)
-            s.read(small)
+            s.read(small, t)
             if not playing:  # the game goes on without us: those points are nobody's merit
                 s.won, s.lost, s.points = before
         return court

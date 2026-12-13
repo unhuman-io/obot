@@ -10,6 +10,7 @@ import numpy as np
 # Where the digits are in the 320 x 180 picture of the court; some room round them.
 OURS, MACHINE, TOP, SIZE = 67, 228, 75, (30, 25)
 ROOM = 3
+HIDDEN, POINT = 4.0, 2.0  # seconds: longer without a score is a digit out of view; a point takes at least this long
 MATCH = 9  # the first to have this many has won, and the display starts again at 0 : 0
 
 
@@ -23,7 +24,7 @@ class Score:
         self.ours = self.machine = None
         self.won = self.lost = 0
         self.points = [0, 0]
-        self._last, self._times = None, 0
+        self._last, self._times, self._at = None, 0, 0.0
 
     def _digit(self, grey, left):
         h, w = SIZE
@@ -33,18 +34,24 @@ class Score:
         like.sort()
         return best if like[-1] > 0.7 and like[-1] - like[-2] > 0.03 else None  # (the ball or a hand in front)
 
-    def read(self, court):
+    def read(self, court, t):
+        """`t`: when, in seconds. With a digit out of view for a while, the score may have changed by any number of
+        points, or be another match's: then it is taken as it is, and nobody gets points for it."""
         grey = court[..., 1]
         seen = (self._digit(grey, OURS), self._digit(grey, MACHINE))
         if None in seen:
             return
         self._times = self._times + 1 if seen == self._last else 1
         self._last = seen
-        if self._times < 3 or seen == (self.ours, self.machine):
+        if self._times < 3:
+            return
+        away, self._at = t - self._at, t
+        if seen == (self.ours, self.machine):
             return
         before = (self.ours, self.machine)
         self.ours, self.machine = seen
-        if before[0] is None:
+        more = sum(seen) - sum(before) if None not in before else 0
+        if before[0] is None or (away > HIDDEN and not 0 < more <= 1 + away / POINT):
             return
         if seen[0] >= before[0] and seen[1] >= before[1]:
             self.points[0] += seen[0] - before[0]
