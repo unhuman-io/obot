@@ -65,7 +65,8 @@ header then shows up on the host as `0955:7023 NVIDIA Corp. APX`.
 - `motor_util` of motor-realtime (recipe `motor-realtime`, with `motor_util trajectory`) for
   working with the motor drivers by hand, with tab completion in the login shell. On CAN:
   `motor_util -f m2can0`, or `motor_util -f m2can0:2` for a driver whose firmware does not
-  answer the search.
+  answer the search. The same from the image's Python: `import motor` (package
+  `motor-realtime-python`), for example `motor.MotorManager().get_motors_can(["m2can0"])`.
 - `efi=runtime` is kept on the command line although NVIDIA's realtime guide removes it:
   the A/B boot slot logic needs EFI variables.
 

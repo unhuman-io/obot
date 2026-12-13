@@ -16,8 +16,9 @@ IMAGE_INSTALL:append = " \
     kernel-modules \
 "
 IMAGE_INSTALL:append:tegra = " nvidia-kernel-oot-canbus tegra-tools-tegrastats"
-# motor_util: the motor drivers by hand (list, status, text api, commands, trajectories).
-IMAGE_INSTALL:append = " motor-realtime"
+# motor_util: the motor drivers by hand (list, status, text api, commands, trajectories),
+# and the same from Python: import motor
+IMAGE_INSTALL:append = " motor-realtime motor-realtime-python"
 # The M.2 CAN FD card: its driver (not the kernel's own ctucanfd), interface names, flash tool.
 IMAGE_INSTALL:append = " ctucanfd-fpga2 ctucanfd-fpga2-tools"
 # Kvaser USB CAN adapters, for as long as a rig uses one: delete this line to drop the driver.
