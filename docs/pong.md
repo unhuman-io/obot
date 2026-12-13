@@ -37,6 +37,13 @@ have been trained with pictures from there as well (`~/obot-data/pong/rig2`, `ri
   paddle in yellow), 15 pictures a second, in a thread of lowest priority: with a noisy picture about 10 s of one
   CPU and several MB each. The
   newest 300 are kept. http://RIG:8081/lost shows them.
+- **Long rallies:** the network ends most points after two returns. So every 5th point `rally.py` (`EVERY`,
+  `RETURNS`) first gives the ball back 20 times towards the middle of the machine's end, flat enough for the
+  machine's paddle to follow, and then the network plays on to win; about 50 s in all, as the ball gains 19 px/s with
+  each hit, up to about 600. Points are counted by the ball, which waits in the middle before each, not by the score:
+  a cat can hide that for minutes. The page shows how far it is. In the simulator, with the ball's top speed added,
+  9 in 10 rallies reach 20 (94 of 103, and one of those points was lost); most others end early because a ball that
+  arrives right at a wall cannot be sent back flat.
 - **Frame rate:** the player answers to every picture and looks back in steps of 1/30 s, so it can take
   60 a second. It asks for 60 (1280 x 720), and the C922 agrees, but sends 30 whatever its exposure, gain
   and other settings; the same on two computers. A camera that does send 60 has not been tried.

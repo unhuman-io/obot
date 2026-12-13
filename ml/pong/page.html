@@ -95,6 +95,8 @@ async function refresh() {
     p && ["Network runs on", p.runs_on, p.runs_on === "GPU" ? "good" : "warn"],
     p && ["Player", p.policy],
     p && ["Network", playing ? `${p.fps} pictures a second, ${p.ms} ms each` : "waits for Enable"],
+    p && p.rally && ["Long rally", p.rally.on ? `now: ${p.rally.done} of ${p.rally.returns} returns`
+      : `in ${p.rally.in} point${p.rally.in === 1 ? "" : "s"}`, p.rally.on ? "good" : ""],
     p && ["Court", p.court ? "found" : "looking for it: the whole court has to be in view", p.court ? "good" : "warn"],
     p && ["Webcam", p.waiting || `${p.camera}, ${p.fps} a second`],
     ["This page shows", `${shown.length} pictures a second`],

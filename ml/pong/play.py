@@ -35,6 +35,7 @@ from clips import Clips, small
 from court import Court
 from obot.client import JointMode, Request, Robot, RobotMode
 from obot.ui.segment import Segd
+from rally import Rally
 from score import Score
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -62,6 +63,7 @@ YMIN, YMAX = 33.0, 326.0  # the paddle's middle, court pixels (the court is 640 
 class Track:
     size = (640, 360)
     name, runs_on = "hand-written, finds the ball by its colour", "CPU"
+    rally = None
 
     def __init__(self):
         self.forget()
@@ -135,6 +137,7 @@ class Net:
             self.eye, self.runs_on = CpuEye(os.path.join(folder, "eye.onnx")), "CPU"
         with np.load(os.path.join(folder, "player.npz")) as f:
             self.layers = [(f[f"f_{k}_weight"], f[f"f_{k}_bias"]) for k in (0, 2, 4, 6)]
+        self.rally = Rally()
         self.forget()
 
     def forget(self):
@@ -143,6 +146,7 @@ class Net:
         self.sure, self.steady, self.before = True, 0, 0.0  # it was seen; for how many pictures on end; where
         self.clear = True  # the ball was seen
         self.goal = 180.0
+        self.rally.forget()
 
     def look(self, court):
         """The middle of each of the eye's maps."""
@@ -209,6 +213,10 @@ class Net:
         self.seen.append([t, x, y, self.follow(t, x, y, machine), ours, (paddle - 180) / 180])
         if not self.mend():
             return self.goal
+        easy = self.rally((np.float64([s[:3] for s in self.seen]) + (0, 1, 1)) * (1, 320, 180), YMIN, YMAX)
+        if easy is not None:
+            self.goal = easy
+            return easy
         m = self.back(t)
         x = np.concatenate([m[:1], (m[:-1] - m[1:]) * 8]).ravel()
         for k, (w, b) in enumerate(self.layers):
@@ -461,6 +469,7 @@ class Report:
             "fps": round(len(self.times) / 2), "ms": round(1e3 * float(np.median(self.took))) if self.took else None,
             "court": bool(self.where.found), "corners": self.where.corners.round().astype(int).tolist(),
             "waiting": self.waiting,
+            "rally": self.policy.rally.tell() if self.policy.rally else None,
             "score": {"ours": s.ours, "machine": s.machine, "won": s.won, "lost": s.lost, "points": s.points},
         }).encode())  # fmt: skip
 
