@@ -35,7 +35,8 @@ from clips import Clips, small
 from court import Court
 from obot.client import JointMode, Request, Robot, RobotMode
 from obot.ui.segment import Segd
-from rally import Rally
+from rally import BOTTOM, OURS, SERVED, TOP, Rally
+from rally import MACHINE as MACHINES
 from score import Score
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -145,20 +146,54 @@ class Net:
         self.machine = 0.0  # its paddle, seen or worked out
         self.sure, self.steady, self.before = True, 0, 0.0  # it was seen; for how many pictures on end; where
         self.clear = True  # the ball was seen
+        self.ball, self.missed, self.still = [], 0, 0.0  # find(): where it was, pictures without it, what stays
         self.goal = 180.0
         self.rally.forget()
 
-    def look(self, court):
-        """The middle of each of the eye's maps."""
+    def find(self, p, t):
+        """The ball, in the eye's map of it. There can be more than one place there: in a dark room the M of MACHINE
+        looked more like a ball than the ball. But the ball goes on from where it was, and never stays in one place,
+        except in the middle before a point."""
+        high, wide = p.shape
+        xs, ys = np.linspace(0, 640, wide), np.linspace(0, 360, high)[:, None]
+        served = np.hypot(xs - SERVED[0], ys - SERVED[1])
+        self.still = self.still + 0.03 * (p * (served > 20) - self.still)
+        likely = 1e-3 * 3.0**self.missed + 0.03 * np.exp(-((served / 12) ** 2))
+        expected = None
+        if len(self.ball) > 1:
+            (t0, x0, y0), (t1, x1, y1) = self.ball[0], self.ball[-1]
+            ahead = min((t - t1) / max(t1 - t0, 0.02), 4.0)
+            expected = [a + ahead * (b - c) for a, b, c in ((x1, x1, x0), (y1, y1, y0))]
+            for k, (low, top) in enumerate(((OURS, MACHINES), (TOP, BOTTOM))):  # thrown back
+                expected[k] = low + abs(expected[k] - low)
+                expected[k] = top - abs(top - expected[k])
+            likely = likely + np.exp(-(np.hypot(xs - expected[0], ys - expected[1]) / 25) ** 2)
+        q = p * likely / (0.02 + self.still)
+        row, column = np.unravel_index(q.argmax(), q.shape)
+        part = np.s_[max(0, row - 3) : row + 4, max(0, column - 3) : column + 4]
+        there = float(p[part].sum())
+        x, y = float((p[part] * xs[part[1]]).sum() / there), float((p[part] * ys[part[0]]).sum() / there)
+        follows = expected is not None and np.hypot(x - expected[0], y - expected[1]) < 40
+        self.clear = there > 0.3 or (follows and there > 0.003)
+        if self.clear and (follows or expected is None or served[row, column] < 12):
+            self.missed = 0
+        else:
+            self.missed = min(self.missed + 1, 6)
+        if self.clear:
+            if not follows:
+                self.ball = []
+            self.ball = [*self.ball[-2:], (t, x, y)]
+        return x / 320 - 1, y / 180 - 1
+
+    def look(self, court, t):
+        """Where the eye sees the ball, and the middle of each of its other maps."""
         maps = self.eye(court)
         p = np.exp(maps - maps.max((1, 2), keepdims=True))
         p /= p.sum((1, 2), keepdims=True)
-        x = p[0].sum(0) @ np.linspace(-1, 1, p.shape[2], dtype=np.float32)
         there = p[1, :, -5:].sum(1)  # a paddle in view is all of its map, in one place at the court's end
         k = int(there.argmax())
         self.sure = there[max(0, k - 2) : k + 3].sum() > 0.95
-        self.clear = p[0].max() > 0.3
-        return [x, *(p.sum(2) @ np.linspace(-1, 1, p.shape[1], dtype=np.float32))]
+        return [*self.find(p[0], t), *(p[1:].sum(2) @ np.linspace(-1, 1, p.shape[1], dtype=np.float32))]
 
     def follow(self, t, x, y, machine):
         """The machine's paddle. With something in front of it, what the eye says of it is noise, and that spoils our
@@ -209,7 +244,7 @@ class Net:
 
     def __call__(self, court, t, paddle):
         self.seen = [s for s in self.seen if t - s[0] < APART * (PICTURES + 1)]
-        x, y, machine, ours = self.look(court)
+        x, y, machine, ours = self.look(court, t)
         self.seen.append([t, x, y, self.follow(t, x, y, machine), ours, (paddle - 180) / 180])
         if not self.mend():
             return self.goal

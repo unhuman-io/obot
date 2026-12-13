@@ -42,7 +42,7 @@ have been trained with pictures from there as well (`~/obot-data/pong/rig2`, `ri
   machine's paddle to follow, and then the network plays on to win; about 50 s in all, as the ball gains 19 px/s with
   each hit, up to about 600. Points are counted by the ball, which waits in the middle before each, not by the score:
   a cat can hide that for minutes. The page shows how far it is. In the simulator, with the ball's top speed added,
-  9 in 10 rallies reach 20 (94 of 103, and one of those points was lost); most others end early because a ball that
+  9 in 10 rallies reach 20 (136 of 150, and four of those points were lost); most others end early because a ball that
   arrives right at a wall cannot be sent back flat.
 - **Frame rate:** the player answers to every picture and looks back in steps of 1/30 s, so it can take
   60 a second. It asks for 60 (1280 x 720), and the C922 agrees, but sends 30 whatever its exposure, gain
@@ -101,6 +101,12 @@ came out from behind the cat left the player 0.4 s of noise to aim by: so the ey
 has the paddle, or after ten pictures on end, and the ball's way is put in afterwards (`Net.mend`). Played again
 from the videos of points lost before that, with a paddle that follows the new aim, it would have missed none of 51
 balls, instead of 30.
+
+In a dark room the eye took the M of MACHINE, then the brightest thing there, for the ball now and then (0.98 to 0.02 in
+one picture), and a match was lost 4 : 9. So of all places that look like the ball the player takes the one where the
+ball goes on from where it was, and none that stays in one place, except the middle before a point (`Net.find`). In the
+videos of two of the points lost that way the ball was more than 60 px off its way in 6 % of the pictures before, and
+in 1 to 3 % now.
 
 The network's score is read off the display's digits. The first three were on a Jetson Nano, where this began.
 
