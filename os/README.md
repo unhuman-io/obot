@@ -93,9 +93,12 @@ repository's `litefury_canfd/sw/driver`, at the commit in `SRCREV`:
 - **`ctucanfd-flash`** (that repository's `sw/flash.py`): `ctucanfd-flash info` for the running
   FPGA image, its temperature and supplies, `ctucanfd-flash update top.bin` for a new one.
 
-Seen on an AGX Orin with the card on a PCIe slot adapter: the four interfaces come up under
-their names and `ctucanfd-flash info` reads the card. No frame has been sent through it and no
-FPGA image written from the Orin yet.
+Run on an AGX Orin with the card on a PCIe slot adapter: the four interfaces come up under
+their names, obot motor drivers answer `motor_util` at 1 Mbit/s with 8 Mbit/s data, and
+`ctucanfd-flash update` writes and verifies a new FPGA image. After the FPGA reloads, the
+Orin's PCIe port does not bring the link up again (the tool reports that the card did not come
+back, and a bus rescan does not help): reboot the Orin, and the new image is running. The
+one-lane image runs about 13 C cooler there than the four-lane one (59 C against 72 C).
 
 ## Not verified on hardware
 
