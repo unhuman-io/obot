@@ -58,7 +58,7 @@ config="${2:?robot configuration, e.g. config/obot1.toml}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 opts="-o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 [ -n "$jump" ] && opts="$opts -J $jump"
-env="OBOT_CPU=$cpu OBOT_ISOLATE=$isolate OBOT_TOOLS=$tools OBOT_FORCE_CONFIG=$force OBOT_GPU=$gpu OBOT_VOICE=$voice OBOT_OLED=$oled OBOT_ARGS=$args"
+env="OBOT_CPU=$cpu OBOT_ISOLATE=$isolate OBOT_TOOLS=$tools OBOT_FORCE_CONFIG=$force OBOT_GPU=$gpu OBOT_VOICE=$voice OBOT_OLED=$oled OBOT_ARGS=$args${OBOT_MOTOR_WHEELS:+ OBOT_MOTOR_WHEELS=$OBOT_MOTOR_WHEELS}"
 run() { ssh $opts "$target" "$@"; }
 
 verify() {

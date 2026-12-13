@@ -86,7 +86,8 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl > /dev/null
     }
     # The OS's own Python may be too old (3.6 on L4T R32); uv brings one.
-    sudo -u "$user" -H OBOT_EXTRAS="$extras" sh -c '
+    sudo -u "$user" -H OBOT_EXTRAS="$extras" \
+        OBOT_MOTOR_WHEELS="${OBOT_MOTOR_WHEELS:-https://github.com/unhuman-io/motor-realtime/releases/expanded_assets/develop}" sh -c '
         set -e
         [ -x "$HOME/.local/bin/uv" ] || curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1
         [ -x "$HOME/obot-venv/bin/python" ] || "$HOME/.local/bin/uv" venv -q --python 3.12 "$HOME/obot-venv"
@@ -100,6 +101,20 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
             "$HOME/.local/bin/uv" venv -q --python 3.12 "$HOME/obot-venv"
             $install || $install --offline
         }
+        # import motor: the Python module of motor-realtime, for talking to the motor drivers
+        # directly (not while obot-rtd commands them). From the wheels which the CI of that
+        # project adds to its release, and from nowhere else (--no-index: on PyPI the name
+        # is not ours). No apostrophes in here: this is inside a quoted sh -c.
+        # Never a reason to fail: without internet access, or with no wheel there for this
+        # Python, the environment stays as it is.
+        if "$HOME/.local/bin/uv" pip install -q -p "$HOME/obot-venv" --no-index --upgrade \
+                --find-links "$OBOT_MOTOR_WHEELS" motor-realtime 2>/dev/null; then
+            echo "motor module: $("$HOME/obot-venv/bin/python" -c "import motor; print(motor.version())" 2>&1 | tail -n 1)"
+        else
+            "$HOME/obot-venv/bin/python" -c "import motor" 2>/dev/null \
+                && echo "motor module: kept as installed (no newer wheel reached)" \
+                || echo "motor module: not installed (no wheel reached at $OBOT_MOTOR_WHEELS)"
+        fi
     '
     sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-ui.service" > /etc/systemd/system/obot-ui.service
     if [ "$voice" = 1 ]; then

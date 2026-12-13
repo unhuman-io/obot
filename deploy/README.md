@@ -120,5 +120,12 @@ USB boards need the `usb_rt` driver (`sudo modprobe usb_rt`; `motor_util` lists 
 names the description refers to) and the `obot` user needs access to the device nodes: the
 driver's udev rule makes them world writable.
 
+`import motor`, the Python module of motor-realtime for talking to the motor drivers directly,
+is installed into `~/obot-venv` as well when a wheel for it can be reached: the ones that
+project's CI adds to its `develop` release, or those at `OBOT_MOTOR_WHEELS` (a folder on the
+robot or a page of links) when that is set for `deploy.sh`. The deployment says which it was
+and does not fail without one. The text api over USB has a known problem with these wheels on
+the Nano's 4.9 kernel (they are built without `SYSFS_REOPEN_AFTER_EMPTY_READ`).
+
 The Python tools need Python 3.10 or newer. Where the OS has none, run them from the
 container in `docker/` with `--ipc=host`.
