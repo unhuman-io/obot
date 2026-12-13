@@ -22,6 +22,12 @@ do_install() {
     install -m 0644 ${S}/90-obot-realtime.conf ${D}${sysconfdir}/sysctl.d/
     install -m 0644 ${S}/obot-modules.conf ${D}${sysconfdir}/modules-load.d/obot.conf
     echo "OBOT_RT_CPU=${OBOT_RT_CPU}" > ${D}${sysconfdir}/default/obot-rt-tuning
+    # The root filesystem is flashed at the size of the image; where its partition is bigger
+    # (a whole NVMe drive with kas/agx-orin-nvme.yml) it grows to fill it at boot. The unit is
+    # systemd's own, which nothing asks for without x-systemd.growfs in fstab.
+    install -d ${D}${sysconfdir}/systemd/system/local-fs.target.wants
+    ln -s ${systemd_system_unitdir}/systemd-growfs-root.service \
+        ${D}${sysconfdir}/systemd/system/local-fs.target.wants/systemd-growfs-root.service
 }
 
 SYSTEMD_SERVICE:${PN} = "obot-rt-tuning.service"

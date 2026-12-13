@@ -1,0 +1,11 @@
+# Jetson AGX Orin developer kit, whole system on an NVMe drive (M.2 key M slot, or an adapter
+# in the PCIe slot). Only the boot firmware stays on the module (QSPI flash): flashing writes
+# the drive and erases the module's eMMC, which is then unused.
+header:
+  version: 14
+  includes:
+    - agx-orin.yml
+
+local_conf_header:
+  agx-orin-nvme: |
+    TNSPEC_BOOTDEV = "nvme0n1p1"

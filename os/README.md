@@ -12,7 +12,9 @@ runtime for the Python / ML side.
 | Build tool | [kas](https://kas.readthedocs.io); every layer pinned in `kas/obot.yml` |
 
 Machines: `kas/orin-nano.yml` (Orin Nano dev kit incl. Super, NVMe), `kas/orin-nano-sd.yml`,
-`kas/agx-orin.yml`.
+`kas/agx-orin.yml` (AGX Orin dev kit, system on the module's 64 GB eMMC) and
+`kas/agx-orin-nvme.yml` (the same with the whole system on an NVMe drive; flashing it erases
+the eMMC, and the root filesystem grows to the size of the drive at the first boot).
 
 ## Build
 
@@ -44,7 +46,9 @@ mkdir flash && cd flash && tar -xf .../obot-image-jetson-orin-nano-devkit-nvme.t
 sudo ./initrd-flash
 ```
 
-See meta-tegra's `docs/Flashing.md`.
+See meta-tegra's `docs/Flashing.md`. Recovery mode on the AGX Orin dev kit: hold the middle
+button (Force Recovery), press and release Reset, release; the USB-C port next to the 40 pin
+header then shows up on the host as `0955:7023 NVIDIA Corp. APX`.
 
 ## What the image sets up
 
@@ -69,7 +73,9 @@ bench.
 
 The four-port card of [leemagnusson/fpga](https://github.com/leemagnusson/fpga/tree/main/litefury_canfd)
 (`artix_m2_canfd`: an Artix-7 with four CTU CAN FD cores, PCI ID `1760:ff00`) goes into the
-M.2 key M slot. `meta-obot/recipes-kernel/ctucanfd-fpga2` builds its driver, the copy in that
+M.2 key M slot, or, where an NVMe drive has that slot (`kas/agx-orin-nvme.yml`), into an M.2
+adapter in the PCIe slot: the driver and the interface names go by the card, not by the slot.
+`meta-obot/recipes-kernel/ctucanfd-fpga2` builds its driver, the copy in that
 repository's `litefury_canfd/sw/driver`, at the commit in `SRCREV`:
 
 - **Modules** `ctucanfd` and `ctucanfd_pci`, loaded by udev when the card is there. The
@@ -87,11 +93,14 @@ repository's `litefury_canfd/sw/driver`, at the commit in `SRCREV`:
 - **`ctucanfd-flash`** (that repository's `sw/flash.py`): `ctucanfd-flash info` for the running
   FPGA image, its temperature and supplies, `ctucanfd-flash update top.bin` for a new one.
 
-Not run with a card yet: the modules compile and load on the image's kernel, nothing more.
+Seen on an AGX Orin with the card on a PCIe slot adapter: the four interfaces come up under
+their names and `ctucanfd-flash info` reads the card. No frame has been sent through it and no
+FPGA image written from the Orin yet.
 
 ## Not verified on hardware
 
-The image has been built but not booted. In particular: the CAN pins of the Orin Nano
+The image boots on the AGX Orin dev kit, from the eMMC and from an NVMe drive; the Orin Nano
+images have been built but not booted. Not verified: the CAN pins of the Orin Nano
 carrier (header J17 needs soldering and an external transceiver; the AGX Orin has two
 controllers on the 40 pin header), which add-on CAN adapters the 1 kHz loop tolerates, and
 the latency of the isolated CPU. NVIDIA labels its PREEMPT_RT kernel a developer preview.
