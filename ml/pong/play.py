@@ -31,7 +31,7 @@ import time
 
 import cv2
 import numpy as np
-from clips import Clips
+from clips import Clips, small
 from court import Court
 from obot.client import JointMode, Request, Robot, RobotMode
 from obot.ui.segment import Segd
@@ -40,8 +40,13 @@ from score import Score
 HERE = os.path.dirname(os.path.abspath(__file__))
 PX = 297.3  # court pixels per joint rad; a positive joint angle moves the paddle up
 SHARED = "/dev/shm/pong"  # for page.py: status.json, picture.jpg; and from it: watched
+# Exposure in units of 0.1 ms. 156 suits a C922, which has a gain to go with it; a LifeCam Studio,
+# which has none, shows the display washed out at that and well at 39 (rig.env: PONG_EXPOSURE).
+EXPOSURE = int(os.environ.get("PONG_EXPOSURE", "156"))
+# What the webcam is asked for, 16:9 (rig.env: PONG_CAMERA=1920x1080). The player works on 640 x 360 whatever it is.
+WIDTH, HEIGHT = (int(n) for n in os.environ.get("PONG_CAMERA", "1280x720").split("x"))
 CAMERA = ((0x9A090C, 0), (0x9A090A, 0),  # no autofocus; focus far
-          (0x9A0901, 1), (0x9A0903, 0), (0x9A0902, 156),  # exposure by hand, the frame rate kept, 15.6 ms
+          (0x9A0901, 1), (0x9A0903, 0), (0x9A0902, EXPOSURE),  # exposure by hand, the frame rate kept
           (0x980913, 130), (0x98090C, 0), (0x98091A, 4500))  # fmt: skip # gain; white balance by hand, 4500 K
 PICTURES, APART = 12, 1 / 30  # what the network looks at: the last pictures 1/30 s apart, as it was trained
 YMIN, YMAX = 33.0, 326.0  # the paddle's middle, court pixels (the court is 640 x 360)
@@ -224,16 +229,19 @@ class Where:
 
 
 class Webcam:
-    """The JPEGs as they come from the webcam, always the newest, each with the time it was taken. The webcam has
-    60 a second only at this size."""
+    """The JPEGs as they come from the webcam, always the newest, each with the time it was taken. The first USB
+    webcam there is; a C922 has 60 a second only at this size, others give what they have (a LifeCam Studio 30)."""
 
-    name = "1280 x 720"
+    name = f"{WIDTH} x {HEIGHT}"
 
     def __init__(self):
-        device = os.path.realpath(glob.glob("/dev/v4l/by-id/usb-046d*index0")[0])
+        cameras = sorted(glob.glob("/dev/v4l/by-id/usb-*index0"))
+        if not cameras:
+            raise OSError("no USB webcam (/dev/v4l/by-id/usb-*index0)")
+        device = os.path.realpath(cameras[0])
         self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2, [
-            cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"), cv2.CAP_PROP_FRAME_WIDTH, 1280,
-            cv2.CAP_PROP_FRAME_HEIGHT, 720, cv2.CAP_PROP_FPS, 60])  # fmt: skip
+            cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"), cv2.CAP_PROP_FRAME_WIDTH, WIDTH,
+            cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT, cv2.CAP_PROP_FPS, 60])  # fmt: skip
         if not self.cap.isOpened():
             raise OSError(f"{device}: cannot open the webcam")
         self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
@@ -271,9 +279,8 @@ class Webcam:
 
 
 def decode(jpeg):
-    """640 x 360: half the size costs far less to decode, and is enough."""
-    picture = cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2)
-    return picture if picture is not None and picture.shape[:2] == (360, 640) else None
+    """640 x 360: half the size costs far less to decode, and is enough. A larger 16:9 picture is brought down to it."""
+    return small(cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2))
 
 
 def put(name, data):

@@ -13,6 +13,14 @@ page: stop the service, then `pong.sh [net|track] [SECONDS] [RECORDING]`.
 `ml/pong/deploy.sh [HOST] [KVASER_USB.KO]` installs it all from the PC that built the image;
 `install.sh --remove` in `~/pong` on the rig undoes it.
 
+**Another rig** differs in `~/pong/rig.env`, which `deploy.sh` writes from its environment:
+`CAN=m2can0` for the motor on the M.2 CAN FD card (its bit timing is set to suit),
+`EXPOSURE=39` and `CAMERA=1920x1080` for the webcam. The second Orin runs that way with a
+LifeCam Studio, which gives 30 pictures a second at either size and has no gain control: at
+the C922's exposure it shows the display washed out. The player takes the first USB webcam.
+There the daemon runs the motor's bus through the card and the player gets its pictures; a
+game has not been played yet.
+
 ## Things to know
 
 - **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The pictures are pushed over a

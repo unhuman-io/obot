@@ -24,6 +24,15 @@ KEEP = 300  # videos; the oldest go
 RATE = 30
 
 
+def small(picture):
+    """A decoded camera picture at the 640 x 360 the player works on, or None if it is none or not 16:9. The
+    pictures are decoded at half size: a 1280 x 720 camera's are there already, a larger one's are averaged down."""
+    if picture is None or picture.shape[:2] == (360, 640):
+        return picture
+    h, w = picture.shape[:2]
+    return cv2.resize(picture, (640, 360), interpolation=cv2.INTER_AREA) if w * 9 == h * 16 and w > 640 else None
+
+
 class Clips:
     def __init__(self, folder=FOLDER):
         self.folder, self.frames, self.due = folder, collections.deque(), []
@@ -73,8 +82,8 @@ class Clips:
             raise OSError("cannot write VP8")
         start = time.monotonic()
         for t, jpeg, (m, ss, (w, h)), goal, paddle, score in frames:
-            camera = cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2)
-            if camera is None or camera.shape[:2] != (360, 640):
+            camera = small(cv2.imdecode(jpeg, cv2.IMREAD_REDUCED_COLOR_2))
+            if camera is None:
                 continue
             court = cv2.warpPerspective(camera, m, (w * ss, h * ss))
             court = cv2.resize(court, (640, 360), interpolation=cv2.INTER_AREA if w * ss > 640 else cv2.INTER_LINEAR)
