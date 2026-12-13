@@ -105,8 +105,7 @@ async function refresh() {
   ]);
 }
 
-// Two requests are always under way, each answered with the next new picture. Pushed over a
-// websocket they stuttered in a Chrome that was busy with other things.
+// Two requests are always under way, each answered with the next new picture.
 const viewer = Math.random().toString(36).slice(2);
 let newest = performance.now(), asked = 0, drawn = 0, shown = [];
 const canvas = $("picture").getContext("2d", { alpha: false, desynchronized: true });

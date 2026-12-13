@@ -24,8 +24,9 @@ have been trained with pictures from there as well (`~/obot-data/pong/rig2`, `ri
 ## Things to know
 
 - **Page:** `page.py`, fed by the player through `/dev/shm/pong`. The page keeps two
-  requests under way, each answered with the next new picture. (They were pushed over a websocket; a Chrome that
-  was busy with other things then showed 8 a second, with gaps, of the 30 sent.) Points are read off the
+  requests under way, each answered with the next new picture. If it shows far fewer than the 30 a second the
+  rig sends, look at the browser: a Chrome whose main process was busy with other tabs showed 3 to 8, whether the
+  pictures were pushed over a websocket or asked for, while a fresh Chrome beside it showed 30. Points are read off the
   display (`score.py`), and counted only while playing; after a digit was out of view, not for what it missed.
 - **For an AI assistant:** `claude mcp add pong -- ssh root@RIG pong/mcp.sh` gives it the rig as tools
   (`mcp.py`, of the parts of `obot mcp`, docs/host.md): the motor's state, Enable, Disable and Stop, the
