@@ -47,7 +47,8 @@ class Clips:
             self.frames.popleft()
         while self.due and t >= self.due[0] + AFTER:
             point = self.due.pop(0)
-            self.todo.put((point, [f for f in self.frames if f[0] >= point - BEFORE]))
+            if self.todo.qsize() < 2:  # lost faster than they are written: not all of them, each holds some 80 MB
+                self.todo.put((point, [f for f in self.frames if f[0] >= point - BEFORE]))
 
     def lost(self, t):
         self.due.append(t)

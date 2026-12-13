@@ -115,7 +115,9 @@ function connect() {
     heard = performance.now();
     try {
       const picture = await createImageBitmap(e.data);
-      canvas.drawImage(picture, 0, 0, 1280, 720); picture.close(); newest = performance.now(); shown.push(newest);
+      const c = canvas.canvas;   // as many pixels as the camera sends: the overlay stays in 1280 x 720 units
+      if (c.width !== picture.width || c.height !== picture.height) { c.width = picture.width; c.height = picture.height; }
+      canvas.drawImage(picture, 0, 0); picture.close(); newest = performance.now(); shown.push(newest);
     } catch { /* a broken picture: the next one will do */ }
     if (ws.readyState === 1) ws.send("");
   };
