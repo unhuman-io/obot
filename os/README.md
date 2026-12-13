@@ -62,6 +62,10 @@ header then shows up on the host as `0955:7023 NVIDIA Corp. APX`.
   to the control CPU at priority 70.
 - `obot-rtd.service`: the daemon as user `obot` with only `CAP_SYS_NICE` and
   `CAP_IPC_LOCK`. Members of group `obot` can attach to `/dev/shm/obot`.
+- `motor_util` of motor-realtime (recipe `motor-realtime`, with `motor_util trajectory`) for
+  working with the motor drivers by hand, with tab completion in the login shell. On CAN:
+  `motor_util -f m2can0`, or `motor_util -f m2can0:2` for a driver whose firmware does not
+  answer the search.
 - `efi=runtime` is kept on the command line although NVIDIA's realtime guide removes it:
   the A/B boot slot logic needs EFI variables.
 
