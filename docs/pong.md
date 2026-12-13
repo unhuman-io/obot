@@ -33,8 +33,8 @@ page: stop the service, then `pong.sh [net|track] [SECONDS] [RECORDING]`.
   `training/corners.py`) and the court's lines. On recorded pictures turned and tilted at random by
   computer: found in about 84 % (87-91 % up to 30 degrees, 72 % from 90 to 180), more than 8 px off
   in 2 %. The whole court has to be in view.
-- **Kvaser U100:** Linux 6.8's own `kvaser_usb`, which the image did not have (it is in `obot-can.cfg`
-  now). `install.sh` names it `kvaser0`: as `can2` the robot's own daemon would take it for the base.
+- **Kvaser U100:** Linux 6.8's own `kvaser_usb`, which the image did not have (the recipe
+  `kvaser-usb` adds it now). `install.sh` names it `kvaser0`: as `can2` the robot's own daemon would take it for the base.
 - **8 Mbit/s** reaches the board only with the data sample point at 0.6 or earlier (0.7: nothing), with this adapter and with a PCAN-USB FD.
   `start.sh` sets 0.5. `motor_util -f kvaser0` works.
 - **Firmware** (`obot3_tmotor_driver`): no STATE controller, so `position_controller = "drive"`;
