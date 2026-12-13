@@ -5,6 +5,7 @@
 #   CAN=m2can0 deploy.sh HOST               the motor on another CAN interface than the Kvaser's
 #   EXPOSURE=39 deploy.sh HOST              the webcam's exposure in 0.1 ms (play.py: 156 for a C922)
 #   CAMERA=1920x1080 deploy.sh HOST         the webcam's picture size (play.py: 1280x720)
+#   FOCUS=16 deploy.sh HOST                 the webcam's focus in its own steps (play.py: 0, far)
 #
 # Needs here: obot-rtd and motor_util for aarch64, linked statically (RTD=, MOTOR_UTIL=; deploy/deploy.sh
 # builds the first; for the second, motor-realtime's develop configured with -DBUILD_SHARED_LIBS=OFF and
@@ -19,7 +20,7 @@ cp -r "$here"/{play,page,court,score,clips,mcp}.py "$here"/{page.html,court.png,
 cp -r "$repo/python/src/obot" "$b/python"; find "$b" -name __pycache__ -prune -exec rm -rf {} +
 "$here/gpu/build.sh" "$b/pong-eye" 2> "$work/log" || { cat "$work/log" >&2; exit 1; }
 [ -z "$ko" ] || cp "$ko" "$b/kvaser_usb.ko"
-can="${CAN:-kvaser0}"; echo "CAN=$can" > "$b/rig.env"; [ -z "${EXPOSURE:-}" ] || echo "PONG_EXPOSURE=$EXPOSURE" >> "$b/rig.env"; [ -z "${CAMERA:-}" ] || echo "PONG_CAMERA=$CAMERA" >> "$b/rig.env"; sed -i "s/^interface = .*/interface = \"$can\"/" "$b/pong.toml"
+can="${CAN:-kvaser0}"; echo "CAN=$can" > "$b/rig.env"; [ -z "${EXPOSURE:-}" ] || echo "PONG_EXPOSURE=$EXPOSURE" >> "$b/rig.env"; [ -z "${CAMERA:-}" ] || echo "PONG_CAMERA=$CAMERA" >> "$b/rig.env"; [ -z "${FOCUS:-}" ] || echo "PONG_FOCUS=$FOCUS" >> "$b/rig.env"; sed -i "s/^interface = .*/interface = \"$can\"/" "$b/pong.toml"
 chmod +x "$b"/*.sh "$b"/{obot-rtd,motor_util,pong-eye}
 if ! ssh "$host" '[ -d pong/site/cv2 ]'; then      # the image has no pip: its Python's packages, from here
     python3 -m pip download -q --only-binary=:all: --platform manylinux_2_28_aarch64 --platform manylinux_2_17_aarch64 \

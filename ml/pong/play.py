@@ -43,12 +43,17 @@ SHARED = "/dev/shm/pong"  # for page.py: status.json, picture.jpg; and from it: 
 # Exposure in units of 0.1 ms. 156 suits a C922, which has a gain to go with it; a LifeCam Studio,
 # which has none, shows the display washed out at that and well at 39 (rig.env: PONG_EXPOSURE).
 EXPOSURE = int(os.environ.get("PONG_EXPOSURE", "156"))
+# Focus, in the webcam's own steps. 0 is far, which is sharp for a C922 at the display's distance, and is left alone.
+# Any other (rig.env: PONG_FOCUS) is where Focus below starts from: a LifeCam Studio's lens wanders, the sharpest
+# setting was 16 and half an hour later 20 with nothing moved.
+FOCUS = int(os.environ.get("PONG_FOCUS", "0"))
 # What the webcam is asked for, 16:9 (rig.env: PONG_CAMERA=1920x1080). The player works on 640 x 360 whatever it is.
 WIDTH, HEIGHT = (int(n) for n in os.environ.get("PONG_CAMERA", "1280x720").split("x"))
-CAMERA = ((0x9A090C, 0), (0x9A090A, 0),  # no autofocus; focus far
+CAMERA = ((0x9A090C, 0), (0x9A090A, FOCUS),  # no autofocus
           (0x9A0901, 1), (0x9A0903, 0), (0x9A0902, EXPOSURE),  # exposure by hand, the frame rate kept
           (0x980913, 130), (0x98090C, 0), (0x98091A, 4500))  # fmt: skip # gain; white balance by hand, 4500 K
 PICTURES, APART = 12, 1 / 30  # what the network looks at: the last pictures 1/30 s apart, as it was trained
+MACHINE = 180.0  # court pixels a second, the machine's paddle
 YMIN, YMAX = 33.0, 326.0  # the paddle's middle, court pixels (the court is 640 x 360)
 
 
@@ -132,6 +137,8 @@ class Net:
 
     def forget(self):
         self.seen = []  # (time, the ball's x and y, the machine's paddle, ours, the joint), all -1..1
+        self.machine = 0.0  # its paddle, seen or worked out
+        self.sure = True  # it was seen
 
     def look(self, court):
         """The middle of each of the eye's maps."""
@@ -139,7 +146,23 @@ class Net:
         p = np.exp(maps - maps.max((1, 2), keepdims=True))
         p /= p.sum((1, 2), keepdims=True)
         x = p[0].sum(0) @ np.linspace(-1, 1, p.shape[2], dtype=np.float32)
+        there = p[1, :, -5:].sum(1)  # a paddle in view is all of its map, in one place at the court's end
+        k = int(there.argmax())
+        self.sure = there[max(0, k - 2) : k + 3].sum() > 0.95
         return [x, *(p.sum(2) @ np.linspace(-1, 1, p.shape[1], dtype=np.float32))]
+
+    def follow(self, t, x, y, machine):
+        """The machine's paddle. With something in front of it, what the eye says of it is noise, and that spoils our
+        own aim: it is then where the machine's rule takes it, after the ball that comes to it, else to the middle."""
+        if self.sure or not self.seen:
+            self.machine = machine if self.sure else 0.0
+            return self.machine
+        before = self.seen[max(0, len(self.seen) - 3)]
+        goal = y if x > before[1] else 0.0
+        step = MACHINE / 180 * (t - self.seen[-1][0])
+        moved = self.machine + np.clip(goal - self.machine, -step, step)
+        self.machine = float(np.clip(moved, YMIN / 180 - 1, YMAX / 180 - 1))
+        return self.machine
 
     def back(self, t):
         """What was seen now, 1/30 s ago, 2/30 s ago ...; zeros from before the play."""
@@ -152,7 +175,8 @@ class Net:
 
     def __call__(self, court, t, paddle):
         self.seen = [s for s in self.seen if t - s[0] < APART * (PICTURES + 1)]
-        self.seen.append((t, *self.look(court), (paddle - 180) / 180))
+        x, y, machine, ours = self.look(court)
+        self.seen.append((t, x, y, self.follow(t, x, y, machine), ours, (paddle - 180) / 180))
         m = self.back(t)
         x = np.concatenate([m[:1], (m[:-1] - m[1:]) * 8]).ravel()
         for k, (w, b) in enumerate(self.layers):
@@ -167,11 +191,17 @@ class Where:
     were, next to the game; otherwise only now and then."""
 
     LIKE = 0.85
+    SAVED = os.path.join(HERE, "court.npy")
 
     def __init__(self, size):
         self.size, self.court, self.lock = size, Court(), threading.Condition()
         self.picture, self.mark, self.found, self.looks, self.moves = None, None, False, 0, 0
         self.bad, self.checked, self.looked, self.busy = 0, 0.0, 0.0, False
+        try:  # where it was the last time: the camera has hardly moved since, and something may stand in front now
+            self.court.corners, self.court.known = np.load(self.SAVED).astype(np.float32).reshape(4, 2), True
+            self.court.shape, self.court.least = self.court.corners, 0.6
+        except (OSError, ValueError):
+            pass
         self._use(self.court.corners)
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -222,6 +252,10 @@ class Where:
                 if np.abs(self.court.corners - self.corners).max() > 2.5:  # less is the finder's own noise
                     self.moves += 1
                     self._use(self.court.corners)
+                    try:
+                        np.save(self.SAVED, self.corners)
+                    except OSError as e:
+                        print("where the court is cannot be kept:", e, flush=True)
                 self.mark, self.found = self._edges(self.straight(picture)), True
             elif self.bad >= 2:
                 self.found = False
@@ -245,16 +279,22 @@ class Webcam:
         if not self.cap.isOpened():
             raise OSError(f"{device}: cannot open the webcam")
         self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
+        self.device, self.last = device, (None, 0)
         # A short exposure, for a sharp ball, with gain to make up for it.
-        with open(device, "rb+", buffering=0) as f:
-            for control, value in CAMERA:
-                try:
-                    fcntl.ioctl(f, 0xC008561C, struct.pack("<Ii", control, value))  # VIDIOC_S_CTRL
-                except OSError as e:
-                    print(f"webcam: control {control:#x}: {e}", flush=True)
+        for control, value in CAMERA:
+            self.set(control, value)
         self.new, self.jpeg, self.stop = threading.Condition(), None, False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+
+    def set(self, control, value):
+        try:
+            with open(self.device, "rb+", buffering=0) as f:
+                fcntl.ioctl(f, 0xC008561C, struct.pack("<Ii", control, value))  # VIDIOC_S_CTRL
+            return True
+        except OSError as e:
+            print(f"webcam: control {control:#x} to {value}: {e}", flush=True)
+            return False
 
     def _run(self):
         while not self.stop:
@@ -263,7 +303,7 @@ class Webcam:
                 time.sleep(0.05)
                 continue
             with self.new:
-                self.jpeg = np.asarray(jpeg).ravel().copy(), self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1e3
+                self.jpeg = self.last = np.asarray(jpeg).ravel().copy(), self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1e3
                 self.new.notify()
 
     def read(self, timeout=0.2):
@@ -276,6 +316,68 @@ class Webcam:
         self.stop = True
         self.thread.join(3)
         self.cap.release()
+
+
+class Focus:
+    """Keeps the webcam sharp on the court's title and the machine's name: now and then it looks whether one step
+    nearer or farther is sharper, and goes on that way while it is. One step off is hardly seen by the player."""
+
+    LETTERS = np.float32([[[250, 4], [390, 4], [390, 22], [250, 22]], [[430, 338], [555, 338], [555, 354], [430, 354]]])
+
+    def __init__(self, where):
+        self.where, self.at, self.way, self.source = where, FOCUS, 1, None
+        if FOCUS:
+            threading.Thread(target=self._run, daemon=True).start()
+
+    def _sharpness(self, after, letters):
+        """Over three pictures taken later than `after`; None without a court to look at."""
+        seen, until = {}, time.time() + 2
+        while len(seen) < 3 and time.time() < until:
+            jpeg, taken = self.source.last
+            if jpeg is None or taken in seen or not self.where.court.known:
+                time.sleep(0.01)
+                continue
+            if time.time() < after:
+                time.sleep(0.02)
+                continue
+            grey = cv2.imdecode(jpeg, cv2.IMREAD_GRAYSCALE)
+            m = cv2.getPerspectiveTransform(np.float32([[0, 0], [640, 0], [640, 360], [0, 360]]),
+                                            self.where.corners * np.float32(grey.shape[1] / 1280))  # fmt: skip
+            s = 0.0
+            for box in cv2.perspectiveTransform(letters, m):
+                (x0, y0), (x1, y1) = box.min(0).astype(int), box.max(0).astype(int)
+                part = grey[max(y0, 0) : y1, max(x0, 0) : x1]
+                if part.size:
+                    s += cv2.Laplacian(cv2.GaussianBlur(part, (3, 3), 0), cv2.CV_32F).var() / (part.mean() + 10)
+            seen[taken] = s
+        return float(np.median(list(seen.values()))) if len(seen) == 3 else None
+
+    def _try(self, at, letters):
+        if at < 1 or not self.source.set(0x9A090A, at):
+            return None
+        return self._sharpness(time.time() + 0.35, letters)  # the lens moves, and pictures are on their way
+
+    def _run(self):
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)  # this thread only
+        settled = 0
+        while True:
+            time.sleep(6 if settled > 1 else 0.2)
+            if self.source is None or not self.where.found:
+                continue
+            # Whatever stands in front of the name is nearer, and not what is to be sharp.
+            letters = self.LETTERS if self.where.court.like_by_piece[1, 5:7].min() > 0.6 else self.LETTERS[:1]
+            try:
+                here, there = self._sharpness(0, letters), self._try(self.at + self.way, letters)
+            except (AttributeError, cv2.error):  # the webcam was closed meanwhile
+                continue
+            if here and there and there > 1.04 * here:
+                self.at, settled = self.at + self.way, 0
+                print(f"webcam: focus {self.at} is sharper", flush=True)
+            else:
+                self.way, settled = -self.way, settled + 1
+                if self.source is not None:
+                    self.source.set(0x9A090A, self.at)
+                    time.sleep(0.4)
 
 
 def decode(jpeg):
@@ -355,6 +457,7 @@ class Player:
         self.where, self.score = Where(self.policy.size), Score()
         self.report = Report(self.policy, self.where, self.score)
         self.clips = Clips()
+        self.focus = Focus(self.where)
         self.source, self.command = None, self.robot.new_command()
         self.command["joint_mode"][0] = JointMode.POSITION
 
@@ -376,7 +479,9 @@ class Player:
     def use(self, source):
         if self.source is not None:
             self.source.close()
-        self.source = source
+        self.source = self.focus.source = source
+        if source and FOCUS:
+            source.set(0x9A090A, self.focus.at)
         self.report.camera = source.name if source else "none"
 
     def take_webcam(self):

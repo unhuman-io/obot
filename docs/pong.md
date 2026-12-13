@@ -15,11 +15,11 @@ page: stop the service, then `pong.sh [net|track] [SECONDS] [RECORDING]`.
 
 **Another rig** differs in `~/pong/rig.env`, which `deploy.sh` writes from its environment:
 `CAN=m2can0` for the motor on the M.2 CAN FD card (its bit timing is set to suit),
-`EXPOSURE=39` and `CAMERA=1920x1080` for the webcam. The second Orin runs that way with a
+`EXPOSURE=39`, `CAMERA=1920x1080` and `FOCUS=16` for the webcam. The second Orin runs that way with a
 LifeCam Studio, which gives 30 pictures a second at either size and has no gain control: at
 the C922's exposure it shows the display washed out. The player takes the first USB webcam.
-There the daemon runs the motor's bus through the card and the player gets its pictures; a
-game has not been played yet.
+Its display is shinier and shows reflections, and a cat likes to sit in front of it: the networks
+have been trained with pictures from there as well (`~/obot-data/pong/rig2`, `rig2play`).
 
 ## Things to know
 
@@ -40,7 +40,14 @@ game has not been played yet.
 - **Camera position:** `court.py` finds the court, with a small network (`corners.onnx`,
   `training/corners.py`) and the court's lines. On recorded pictures turned and tilted at random by
   computer: found in about 84 % (87-91 % up to 30 degrees, 72 % from 90 to 180), more than 8 px off
-  in 2 %. The whole court has to be in view.
+  in 2 %. The place is kept in `court.npy` for the next start. Something may stand in front of one end
+  of the court (a cat does): the shape it had is then only moved and bent as far as the lines and letters still
+  in view ask for, and a push of up to some 70 pixels is followed. From nothing, with no place known,
+  the whole court should be in view: with the cat there it is found in some pictures only, and a hidden corner
+  may be 50 pixels off.
+- **Focus:** a webcam's lens drifts (the LifeCam's sharpest step went from 16 to 20 in an hour), and automatic
+  focus goes for whatever is nearest. The player tries a step either way every few seconds, also while it
+  plays, and keeps the one that shows the title sharpest. `PONG_FOCUS` is where it starts; 0 leaves the lens alone.
 - **Kvaser U100:** Linux 6.8's own `kvaser_usb`, which the image did not have (the recipe
   `kvaser-usb` adds it now). `install.sh` names it `kvaser0`: as `can2` the robot's own daemon would take it for the base.
 - **8 Mbit/s** reaches the board only with the data sample point at 0.6 or earlier (0.7: nothing), with this adapter and with a PCAN-USB FD.
@@ -62,7 +69,7 @@ paddle's middle. Outgoing vertical speed is about 1.07 x incoming + 7.4 x offset
 `render.py` draws it as the webcam sees it. `eye.py` trains a small convolutional network to
 say where ball and paddles are, on rendered pictures only. `head.py` trains the player, on
 the eye's last 12 answers and the joint's position, to do as the planner does in games it
-plays itself. `export.py` joins the two into one ONNX file.
+plays itself. `export.py` joins the two into one ONNX file; `xeye.py` writes a new eye alone into `net/`.
 
 | on the real display | points | time |
 |---|---|---|
@@ -71,6 +78,15 @@ plays itself. `export.py` joins the two into one ONNX file.
 | network, its eye on the GPU | 11 : 0 | 120 s |
 | the same on the Orin | 13 : 0 | 125 s |
 | the same, looking back by time | 14 : 0 | 122 s |
+| second Orin, LifeCam, a cat in front of the lower right corner | 7 : 1 | 61 s |
+
+In a second minute there the cat covered the right half, the machine's digit with it, so the score was not counted to
+its end: the display showed 6 for the player, and the ball was seen to pass it once.
+The one point lost in the first was under way when the motor was enabled. The same rig lost nearly every point before
+two things were changed: the eye took the cat's nose for the ball (it saw 17 pixels round a place, now 49, and is
+trained with pieces of the room in front of the court), and what it said of the machine's paddle behind the cat was
+noise, which spoiled the aim. When that paddle is not in view the player now works out where it is, from the ball and
+the machine's rule (`Net.follow`).
 
 The network's score is read off the display's digits. The first three were on a Jetson Nano, where this began.
 

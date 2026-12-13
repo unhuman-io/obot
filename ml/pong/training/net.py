@@ -3,7 +3,10 @@ K,WIN,FEAT,BINS=3,12,4,64
 class Eye(nn.Module):
     """One picture (3x180x320, 0..1) -> the ball's x and y, the machine's paddle, ours; -1..1 over the court"""
     def __init__(s):
-        super().__init__(); s.c=nn.Sequential(nn.Conv2d(3,8,5,2,2),nn.ReLU(),nn.Conv2d(8,16,3,2,1),nn.ReLU(),nn.Conv2d(16,16,3,1,1),nn.ReLU(),nn.Conv2d(16,K,1))
+        # It sees 49 of the 320 pixels' width round a point. With 17 it took a cat's nose for the ball.
+        super().__init__(); L=[nn.Conv2d(3,12,5,2,2),nn.ReLU(),nn.Conv2d(12,32,3,2,1),nn.ReLU()]
+        for _ in range(5): L+=[nn.Conv2d(32,32,3,1,1),nn.ReLU()]
+        s.c=nn.Sequential(*L,nn.Conv2d(32,K,1))
         s.register_buffer('gx',torch.linspace(-1,1,80)[None,None]); s.register_buffer('gy',torch.linspace(-1,1,45)[None,None])
     def forward(s,x):
         p=s.c((x-.1)*5).flatten(2).softmax(-1).reshape(-1,K,45,80); X=(p.sum(2)*s.gx).sum(-1); Y=(p.sum(3)*s.gy).sum(-1); return torch.cat([X[:,:1],Y],1)
