@@ -51,6 +51,18 @@ def arrival(t, x, y):
     return float(there), float(c[k, 0] * speed * way), float(speed)
 
 
+def incoming(t, x, y):
+    """arrival() from the ball's last positions, oldest first; None if it does not come to us, or it is too early."""
+    turned = np.flatnonzero(np.diff(x) >= 0)
+    first = turned[-1] + 1 if len(turned) else 0
+    if len(t) - first < 4 or x[-1] < OURS + 12:
+        return None
+    ball = arrival(t[first:], x[first:], y[first:])
+    if ball is None and len(t) - first > 6:  # it came out from behind something: only the last ones count
+        ball = arrival(t[-6:], x[-6:], y[-6:])
+    return ball
+
+
 def aim(y, vy, speed, low, high):
     """The paddle's middle, between low and high, for a ball that arrives like that to come near the middle of the
     other end. Straight: one that goes there off a wall is steep, and the machine's paddle too slow for it."""
@@ -105,15 +117,10 @@ class Rally:
             if x[-1] > OURS + 90 or self.goal is None:  # until then it stays: the picture is late
                 self.goal = MIDDLE
             return self.goal
-        turned = np.flatnonzero(step >= 0)
-        first = turned[-1] + 1 if len(turned) else 0
-        if len(t) - first >= 4 and x[-1] > OURS + 12:
-            ball = arrival(t[first:], x[first:], y[first:])
-            if ball is None and len(t) - first > 6:  # it came out from behind something: only the last ones count
-                ball = arrival(t[-6:], x[-6:], y[-6:])
-            self.unclear = 0 if ball else self.unclear + 1
-            if ball:
-                self.coming, self.goal = True, aim(*ball, low, high)
-            elif not self.coming or self.unclear > 3:
-                return None
+        ball = incoming(t, x, y)
+        self.unclear = 0 if ball else self.unclear + 1
+        if ball:
+            self.coming, self.goal = True, aim(*ball, low, high)
+        elif x[-1] > OURS + 12 and (not self.coming or self.unclear > 3):
+            return None
         return self.goal

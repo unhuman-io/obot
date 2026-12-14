@@ -108,6 +108,11 @@ ball goes on from where it was, and none that stays in one place, except the mid
 videos of two of the points lost that way the ball was more than 60 px off its way in 6 % of the pictures before, and
 in 1 to 3 % now.
 
+With the cat in front of the machine's side the eye also saw that paddle in its fur, in one place for seconds on end,
+and the network then aimed up to 50 px beside the ball. Now such a paddle is believed only if it moved, and
+the network's aim is held within 23 px of where the ball arrives (`REACH`; the paddle reaches 30). With a false paddle
+put into recorded games 4 of 96 balls would be missed, instead of 70, and in the simulator it wins as fast as before.
+
 The network's score is read off the display's digits. The first three were on a Jetson Nano, where this began.
 
 ## On the GPU

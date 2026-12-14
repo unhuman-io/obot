@@ -35,7 +35,7 @@ from clips import Clips, small
 from court import Court
 from obot.client import JointMode, Request, Robot, RobotMode
 from obot.ui.segment import Segd
-from rally import BOTTOM, OURS, SERVED, TOP, Rally
+from rally import BOTTOM, OURS, SERVED, TOP, Rally, incoming
 from rally import MACHINE as MACHINES
 from score import Score
 
@@ -56,6 +56,7 @@ CAMERA = ((0x9A090C, 0), (0x9A090A, FOCUS),  # no autofocus
           (0x980913, 130), (0x98090C, 0), (0x98091A, 4500))  # fmt: skip # gain; white balance by hand, 4500 K
 PICTURES, APART = 12, 1 / 30  # what the network looks at: the last pictures 1/30 s apart, as it was trained
 MACHINE = 180.0  # court pixels a second, the machine's paddle
+REACH = 23.0  # court pixels off its middle where the paddle, which is 30 to either side, may be made to take the ball
 STEADY = 10  # pictures on end in which the eye has to see the machine's paddle to be believed against the rule
 JUMP = 60.0  # court pixels between two pictures: the ball does not fly that far, so one of the two was not it
 YMIN, YMAX = 33.0, 326.0  # the paddle's middle, court pixels (the court is 640 x 360)
@@ -145,6 +146,7 @@ class Net:
         self.seen = []  # [time, the ball's x and y, the machine's paddle, ours, the joint], all -1..1
         self.machine = 0.0  # its paddle, seen or worked out
         self.sure, self.steady, self.before = True, 0, 0.0  # it was seen; for how many pictures on end; where
+        self.span = 0.0, 0.0  # from where to where it was in those pictures
         self.clear = True  # the ball was seen
         self.ball, self.missed, self.still = [], 0, 0.0  # find(): where it was, pictures without it, what stays
         self.goal = 180.0
@@ -198,15 +200,20 @@ class Net:
     def follow(self, t, x, y, machine):
         """The machine's paddle. With something in front of it, what the eye says of it is noise, and that spoils our
         own aim: it is then where the machine's rule takes it, after the ball that comes to it, else to the middle.
-        The eye is believed near there, or when it has seen a paddle without a break and without a jump."""
+        The eye is believed near there, or when it has seen a paddle without a break and without a jump, which moved:
+        a cat's fur can look like one for minutes."""
         self.steady = self.steady + 1 if self.sure and abs(machine - self.before) < 20 / 180 else int(self.sure)
+        if self.steady < 2:
+            self.span = machine, machine
+        self.span = min(self.span[0], machine), max(self.span[1], machine)
+        steady = self.steady >= STEADY and self.span[1] - self.span[0] > 40 / 180
         self.before = machine
         if self.seen:
             goal = y if x > self.seen[max(0, len(self.seen) - 3)][1] else 0.0
             step = MACHINE / 180 * (t - self.seen[-1][0])
             moved = self.machine + np.clip(goal - self.machine, -step, step)
             self.machine = float(np.clip(moved, YMIN / 180 - 1, YMAX / 180 - 1))
-        if self.sure and (self.steady >= STEADY or not self.seen or abs(machine - self.machine) < 25 / 180):
+        if self.sure and (steady or not self.seen or abs(machine - self.machine) < 25 / 180):
             self.machine = machine
         return self.machine
 
@@ -248,7 +255,8 @@ class Net:
         self.seen.append([t, x, y, self.follow(t, x, y, machine), ours, (paddle - 180) / 180])
         if not self.mend():
             return self.goal
-        easy = self.rally((np.float64([s[:3] for s in self.seen]) + (0, 1, 1)) * (1, 320, 180), YMIN, YMAX)
+        flight = (np.float64([s[:3] for s in self.seen]) + (0, 1, 1)) * (1, 320, 180)
+        easy = self.rally(flight, YMIN, YMAX)
         if easy is not None:
             self.goal = easy
             return easy
@@ -259,6 +267,9 @@ class Net:
             if k < len(self.layers) - 1:
                 x = np.maximum(x, 0)
         self.goal = height(x)
+        ball = incoming(*flight.T)
+        if ball:  # whatever the network makes of a picture with something in front: the ball is to be hit
+            self.goal = float(np.clip(self.goal, ball[0] - REACH, ball[0] + REACH))
         return self.goal
 
 
