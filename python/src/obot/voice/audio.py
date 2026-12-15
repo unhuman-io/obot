@@ -110,11 +110,13 @@ class Speaker:
     """Says sentences one after another, on a thread of its own."""
 
     def __init__(self, device: str | None = None, voice: str = "en-us", rate: int = 160, play=None,
-                 piper: str = "", kept: str | None = None, out=None):
+                 piper: str = "", kept: str | None = None, out=None, lead_in: float = 0.0):
         """`piper`: a Piper voice (.onnx), used if the file and Piper are there. `kept`: the
-        folder for what it has made (default: under ~/.cache/obot/voice). For tests: `play`
-        in place of everything from a sentence on, `out` in place of the loudspeaker."""
-        self.device, self.voice, self.rate = device, voice, rate
+        folder for what it has made (default: under ~/.cache/obot/voice). `lead_in`: seconds
+        of silence played before each sentence (a loudspeaker that wakes when sound comes
+        cuts off the first of it). For tests: `play` in place of everything from a sentence
+        on, `out` in place of the loudspeaker."""
+        self.device, self.voice, self.rate, self.lead_in = device, voice, rate, lead_in
         self.quiet = False            # only what is urgent is said
         self.error: str | None = None
         self._play = play or self._speak
@@ -281,8 +283,28 @@ class Speaker:
 
     def _aplay(self, sound: bytes) -> None:
         device = ["-D", self.device] if self.device else []
-        subprocess.run(["aplay", "-q", *device], input=sound, check=True, capture_output=True, timeout=60,
-                       env=without_pulse() if self.device else None)
+        subprocess.run(["aplay", "-q", *device], input=with_lead_in(sound, self.lead_in), check=True,
+                       capture_output=True, timeout=60, env=without_pulse() if self.device else None)
+
+
+def with_lead_in(sound: bytes, seconds: float) -> bytes:
+    """A WAV recording with this much silence before it (as it was, if it is not one that
+    can be read)."""
+    import wave
+
+    if seconds <= 0:
+        return sound
+    try:
+        with wave.open(io.BytesIO(sound), "rb") as recording:
+            params = recording.getparams()
+            frames = recording.readframes(recording.getnframes())
+    except (wave.Error, EOFError):
+        return sound
+    out = io.BytesIO()
+    with wave.open(out, "wb") as longer:
+        longer.setparams(params)
+        longer.writeframes(bytes(int(seconds * params.framerate) * params.sampwidth * params.nchannels) + frames)
+    return out.getvalue()
 
 
 class Recorder:

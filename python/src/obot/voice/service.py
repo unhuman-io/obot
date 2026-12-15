@@ -458,7 +458,7 @@ async def run(config, url: str, device: str | None = None, hear: str | None = No
     from .commands import words
 
     device = device or config.device or audio.find_device()
-    speaker = audio.Speaker(device, config.voice, config.rate, piper=config.piper)
+    speaker = audio.Speaker(device, config.voice, config.rate, piper=config.piper, lead_in=config.lead_in)
     speaker.prepare([*OFTEN, f"voice ready. my name is {config.name}",
                      f"I can't move: emergency stop is on. say {config.name} reset",
                      f"I can't: emergency stop is on. say {config.name} reset"])

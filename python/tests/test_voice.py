@@ -441,6 +441,23 @@ class FakePiper:
         recording.writeframes(b"\0\0" * 10)
 
 
+def test_a_sentence_is_played_after_a_moment_of_silence():
+    import io
+    import wave
+
+    made = io.BytesIO()
+    with wave.open(made, "wb") as recording:
+        recording.setparams((1, 2, 22050, 0, "NONE", "NONE"))
+        recording.writeframes(b"\1\0" * 100)
+    longer = audio.with_lead_in(made.getvalue(), 0.5)
+    with wave.open(io.BytesIO(longer), "rb") as recording:
+        assert recording.getframerate() == 22050 and recording.getnframes() == 11025 + 100
+        frames = recording.readframes(recording.getnframes())
+    assert frames == bytes(2 * 11025) + b"\1\0" * 100
+    assert audio.with_lead_in(made.getvalue(), 0.0) == made.getvalue()
+    assert audio.with_lead_in(b"not a recording", 0.5) == b"not a recording"
+
+
 def test_piper_speaks_keeps_what_it_made_and_espeak_stands_in(tmp_path, monkeypatch):
     piper = FakePiper()
     model = tmp_path / "voice.onnx"

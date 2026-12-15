@@ -162,6 +162,9 @@ class VoiceConfig:
     piper: str = "/var/lib/obot/voice/en_US-lessac-medium.onnx"
     voice: str = "en-us"  # espeak-ng's voice: what speaks otherwise
     rate: int = 160  # words a minute, of espeak-ng
+    # s of silence before each sentence: a speakerphone that wakes when sound comes (a Jabra) cuts off
+    # the beginning of what is played
+    lead_in: float = 0.5
     battery_low: float = 0.0  # V: said when the motor boards measure less (0: never)
     explore_radius: float = 4.0  # m: how far "explore" maps from where the robot stands
 
@@ -250,7 +253,7 @@ def load(path: str | None = None) -> ToolsConfig:
     for key, kind in (("name", str), ("also_called", list), ("heard_as", list), ("mute_while_speaking", bool),
                       ("device", str), ("model", str),
                       ("whisper", str), ("whisper_threads", int),
-                      ("piper", str), ("voice", str), ("rate", int),
+                      ("piper", str), ("voice", str), ("rate", int), ("lead_in", float),
                       ("battery_low", float), ("explore_radius", float)):
         if key in voice:
             setattr(config.voice, key, kind(voice[key]))
