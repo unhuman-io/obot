@@ -1,0 +1,306 @@
+"""A scripted picker that knows where every piece is: the teacher in simulation.
+
+It reads each piece's pose from the simulator (privileged), plans a top-down grasp with the
+jaws closing across the piece's narrow side, moves there with inverse kinematics, closes,
+lifts and drops the piece in a bin. Its runs are the demonstrations the camera policy
+learns from; its success rate is the bar the policy has to reach.
+
+Gripper geometry (measured from the jaw hulls in scene.py, in the gripper_frame site):
+the jaws close along +x, the fixed jaw's inner face is at x = -2.5 mm, the finger is
+16 mm wide from y = -1 to +15 mm, the tips reach 6-8 mm past the site along +z (the
+approach direction). Tip gap = about 15.6 mm + 73 mm/rad x gripper angle; closed at -0.17.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import mujoco
+import numpy as np
+import scene
+
+SITE = "so101_gripper_frame"
+FIXED_FACE = -0.0025
+FINGER_Y = 0.007
+TIP_REACH = 0.0065
+TIP_CLEAR = 0.0005  # m, jaw tips above the floor at the grasp (0.5 mm beat 1.5 and 3 in a sweep)
+GRASP_DEPTH = 0.012  # m, how far below a piece's top the tips go at most
+CLOSED = -0.17
+IK_JOINTS = scene.ARM_JOINTS[:5]
+
+
+def gripper_for_gap(gap: float) -> float:
+    return float(np.clip((gap * 1000 - 15.6) / 73.0, CLOSED, 0.7))
+
+
+@dataclass
+class Grasp:
+    site_pos: np.ndarray
+    closing: np.ndarray  # world, horizontal unit vector the jaws close along
+    width: float  # m, across the jaws
+    top: float  # m, highest point of the piece
+
+
+class Arm:
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData):
+        self.m, self.d = model, data
+        self.site = model.site(SITE).id
+        self.jnt = [model.joint(n).id for n in scene.ARM_JOINTS]
+        self.qadr = np.array([model.jnt_qposadr[j] for j in self.jnt])
+        self.dadr = np.array([model.jnt_dofadr[j] for j in self.jnt])
+        self.act = np.array([model.actuator(n).id for n in scene.ARM_JOINTS])
+        self.lo = model.jnt_range[self.jnt, 0]
+        self.hi = model.jnt_range[self.jnt, 1]
+        self._scratch = mujoco.MjData(model)
+        names = [model.body(i).name for i in range(model.nbody)]
+        self.arm_bodies = {i for i, n in enumerate(names) if n.startswith("so101_") and n != "so101_base_link"}
+        self.base_bodies = {i for i, n in enumerate(names) if n in ("base_link", "left_wheel", "right_wheel", "caster_fork", "caster_wheel")
+                            or n.startswith(("left_wheel", "right_wheel", "caster"))}
+        self.on_step = None  # called after every physics step (recording, rendering)
+
+    # -- kinematics on a scratch copy, so planning never disturbs the simulation --
+    def site_pose(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        s = self._scratch
+        s.qpos[:] = self.d.qpos
+        s.qpos[self.qadr] = q
+        mujoco.mj_kinematics(self.m, s)
+        mujoco.mj_comPos(self.m, s)
+        return s.site_xpos[self.site].copy(), s.site_xmat[self.site].reshape(3, 3).copy()
+
+    def ik(self, pos, x_axis, z_axis, q0=None, iters=200) -> tuple[np.ndarray, float]:
+        """Joint angles putting the site at pos with its x and z axes as given.
+        Returns (q, error); error mixes metres and radians (0.01 rad ~ 1 cm)."""
+        x_axis = np.asarray(x_axis, float) / np.linalg.norm(x_axis)
+        z_axis = np.asarray(z_axis, float) / np.linalg.norm(z_axis)
+        target = np.column_stack([x_axis, np.cross(z_axis, x_axis), z_axis])
+        q = (self.d.qpos[self.qadr] if q0 is None else np.asarray(q0, float)).copy()
+        s = self._scratch
+        jacp = np.zeros((3, self.m.nv))
+        jacr = np.zeros((3, self.m.nv))
+        err_n = 1e9
+        for _ in range(iters):
+            p, r = self.site_pose(q)
+            ep = np.asarray(pos) - p
+            qe = np.zeros(4)
+            mujoco.mju_mat2Quat(qe, (target @ r.T).flatten())
+            er = np.zeros(3)
+            mujoco.mju_quat2Vel(er, qe, 1.0)
+            e = np.concatenate([ep, 0.1 * er])
+            err_n = float(np.linalg.norm(e))
+            if err_n < 2e-4:
+                break
+            mujoco.mj_jacSite(self.m, s, jacp, jacr, self.site)
+            j = np.vstack([jacp[:, self.dadr[:5]], 0.1 * jacr[:, self.dadr[:5]]])
+            dq = j.T @ np.linalg.solve(j @ j.T + 1e-4 * np.eye(6), e)
+            q[:5] = np.clip(q[:5] + np.clip(dq, -0.2, 0.2), self.lo[:5] + 1e-3, self.hi[:5] - 1e-3)
+        return q, err_n
+
+    # -- moving the simulated servos --
+    def step(self, n=1):
+        for _ in range(n):
+            mujoco.mj_step(self.m, self.d)
+            if self.on_step:
+                self.on_step()
+
+    def target(self) -> np.ndarray:
+        return self.d.ctrl[self.act].copy()
+
+    def move(self, q, speed=1.5, settle=0.15):
+        """Ramp the servo targets to q at `speed` rad/s on the fastest joint, then wait."""
+        q = np.asarray(q, float)
+        q0 = self.target()
+        dt = self.m.opt.timestep
+        n = max(1, int(np.abs(q - q0).max() / speed / dt))
+        for k in range(1, n + 1):
+            self.d.ctrl[self.act] = q0 + (q - q0) * k / n
+            self.step()
+        self.step(int(settle / dt))
+
+    def move_line(self, pos, x_axis, z_axis, speed=0.08, gripper=None):
+        """Straight line of the site to pos, solving IK along the way."""
+        p0, _ = self.site_pose(self.d.qpos[self.qadr])
+        n = max(1, int(np.linalg.norm(np.asarray(pos) - p0) / 0.005))
+        q = self.target()
+        for k in range(1, n + 1):
+            qk, err = self.ik(p0 + (np.asarray(pos) - p0) * k / n, x_axis, z_axis, q0=q)
+            if gripper is not None:
+                qk[5] = gripper
+            else:
+                qk[5] = q[5]
+            self.move(qk, speed=speed / 0.12, settle=0.0)
+            q = qk
+        self.step(int(0.1 / self.m.opt.timestep))
+        return err
+
+    def set_gripper(self, g, t=0.4):
+        q = self.target()
+        q[5] = g
+        self.move(q, speed=2.0, settle=t)
+
+
+def plan_grasp(model, data, body: str, across_long=False) -> Grasp | None:
+    gid = model.body(body).geomadr[0]
+    r = data.geom_xmat[gid].reshape(3, 3)
+    c_local, half = model.geom_aabb[gid][:3], model.geom_aabb[gid][3:]
+    centre = data.geom_xpos[gid] + r @ c_local
+    k = int(np.argmax(np.abs(r[2, :])))  # the axis nearest vertical
+    others = sorted((i for i in range(3) if i != k), key=lambda a: half[a])
+    i = others[1] if across_long else others[0]  # close across the narrower side, or the other
+    closing = r[:, i].copy()
+    closing[2] = 0
+    if np.linalg.norm(closing) < 1e-6:
+        return None
+    closing /= np.linalg.norm(closing)
+    top = centre[2] + np.abs(r[2, :]) @ half
+    width = 2 * half[i]
+    if width > 0.045:
+        return None
+    return Grasp(centre, closing, width, top)
+
+
+def grasp_frames(g: Grasp):
+    """Site position for a grasp, for both ways round the jaws can face."""
+    down = np.array([0.0, 0, -1])
+    tip_bottom = max(TIP_CLEAR, g.top - GRASP_DEPTH)
+    z = tip_bottom + TIP_REACH
+    for sign in (1.0, -1.0):
+        x = sign * g.closing
+        y = np.cross(down, x)
+        site = g.site_pos - x * (FIXED_FACE - g.width / 2 - 0.0015) - y * FINGER_Y
+        site = np.array([site[0], site[1], z])
+        yield site, x, down
+
+
+SEEDS = [np.array([0, 1.0, -1.0, 1.2, 0, 0]), np.array([0, 0.5, 0.5, 1.2, 0, 0]), np.array([0, 1.4, -1.5, 1.0, 0, 0])]
+
+
+def solve(arm: Arm, pos, x, z, tol=0.0015):
+    best = (None, 1e9)
+    for s in [arm.target(), *SEEDS]:
+        q, e = arm.ik(pos, x, z, q0=s, iters=120)
+        if e < best[1]:
+            best = (q, e)
+        if e < tol:
+            break
+    return best
+
+
+def hits_robot(arm: Arm, q) -> bool:
+    """Whether the arm at q touches the robot's own base, wheels or caster."""
+    arm.site_pose(q)
+    s = arm._scratch
+    mujoco.mj_collision(arm.m, s)
+    arm_bodies, base_bodies = arm.arm_bodies, arm.base_bodies
+    for c in s.contact[: s.ncon]:
+        b1, b2 = arm.m.geom_bodyid[c.geom1], arm.m.geom_bodyid[c.geom2]
+        if c.dist < 0.002 and ((b1 in arm_bodies and b2 in base_bodies) or (b2 in arm_bodies and b1 in base_bodies)):
+            return True
+    return False
+
+
+def clearance(arm: Arm, q, body: str, jaw_geoms: list[int], piece_geoms: dict[str, int]) -> float:
+    """Smallest gap between the open jaws at q and any other piece (m, capped at 2 cm)."""
+    arm.site_pose(q)  # puts q into the scratch data
+    s = arm._scratch
+    ft = np.zeros(6)
+    gap = 0.02
+    for name, pg in piece_geoms.items():
+        if name == body:
+            continue
+        if np.linalg.norm(s.geom_xpos[pg][:2] - s.site_xpos[arm.site][:2]) > 0.08:
+            continue
+        for jg in jaw_geoms:
+            gap = min(gap, mujoco.mj_geomDistance(arm.m, s, jg, pg, 0.02, ft))
+    return gap
+
+
+def choose(arm: Arm, body: str, piece_geoms: dict[str, int]):
+    """The reachable grasp with the most room round the jaws, or None."""
+    m, d = arm.m, arm.d
+    jaw_geoms = [i for i in range(m.ngeom) if "_print_hull" in (m.geom(i).name or "") and m.geom_bodyid[i] in
+                 (m.body("so101_gripper_link").id, m.body("so101_moving_jaw_link").id)]
+    best = None
+    for across_long in (False, True):
+        g = plan_grasp(m, d, body, across_long)
+        if g is None:
+            continue
+        g_open = gripper_for_gap(g.width + 0.010)
+        for site, x, z in grasp_frames(g):
+            q, e = solve(arm, site, x, z)
+            if e > 0.0015:
+                continue
+            qh, eh = solve(arm, site + [0, 0, 0.06], x, z)
+            if eh > 0.0015:
+                continue
+            if hits_robot(arm, q) or hits_robot(arm, qh):
+                continue
+            q[5] = g_open
+            room = clearance(arm, q, body, jaw_geoms, piece_geoms)
+            score = room - 0.01 * across_long
+            if best is None or score > best[0]:
+                best = (score, g, site, x, z, qh, g_open, room)
+    return best
+
+
+def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -> bool:
+    d = arm.d
+    c = choose(arm, body, piece_geoms)
+    if c is None:
+        log(f"{body}: no reachable grasp")
+        return False
+    _, g, site, x, z, qh, g_open, room = c
+    qh[5] = g_open
+    arm.move(qh, speed=1.5)
+    arm.move_line(site, x, z, speed=0.06, gripper=g_open)
+    arm.set_gripper(CLOSED, t=0.5)
+    arm.move_line(site + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
+    lifted = d.body(body).xpos[2] > 0.04
+    q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.10], [1, 0, 0], [0, 0, -1])
+    q_bin[5] = CLOSED
+    arm.move(q_bin, speed=1.5)
+    held = d.body(body).xpos[2] > 0.04
+    arm.set_gripper(0.4, t=0.6)
+    log(f"{body}: width {g.width * 1000:.0f} mm, room {room * 1000:.0f} mm, lifted {lifted}, carried {held}")
+    return held
+
+
+if __name__ == "__main__":
+    import sys
+    import time
+    from pathlib import Path
+
+    from PIL import Image
+
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else None
+    seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    model, pieces = scene.build(scene.Options(pieces=10, pile=0, seed=seed))
+    data = mujoco.MjData(model)
+    rest = scene.rest_pose(model)
+    for n, q in rest.items():
+        data.joint(n).qpos = q
+        data.actuator(n).ctrl = q
+    arm = Arm(model, data)
+    arm.step(int(1.0 / model.opt.timestep))
+    frames = []
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+        r = mujoco.Renderer(model, 360, 480)
+        count = [0]
+
+        def grab():
+            count[0] += 1
+            if count[0] % 25 == 0:  # 20 fps
+                r.update_scene(data, camera="overview")
+                frames.append(Image.fromarray(r.render()))
+
+        arm.on_step = grab
+    bin_pos = [0.12, -0.32, 0.0]  # on the floor to the right of the robot, for now
+    t = time.time()
+    ok = 0
+    piece_geoms = {p.body: model.body(p.body).geomadr[0] for p in pieces}
+    for p in pieces:
+        ok += pick(arm, p.body, bin_pos, piece_geoms)
+    print(f"{ok}/{len(pieces)} carried; simulated {data.time:.1f} s in {time.time() - t:.1f} s")
+    if out and frames:
+        frames[0].save(out / "picks.gif", save_all=True, append_images=frames[1::2], duration=100, loop=0)
+        frames[-1].save(out / "last.png")
