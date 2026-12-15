@@ -12,11 +12,11 @@ Simulation first, with a teacher that cheats:
 1. **Scene** (`scene.py`, done): r1 and the arm from `description/obot3_so101`, servos as
    position actuators with the STS3215's torque, pieces from the LDraw library
    (`ldraw.py`) dropped in the arm's reach, the robot's cameras.
-2. **Teacher** (`expert.py`, working): reads where every piece is from the simulator,
+2. **Teacher** (`expert.py`, working, piles and bins too): reads where every piece is from the simulator,
    picks a top-down grasp that the arm reaches without touching the robot or the
    neighbours, and carries the piece away. Its runs are the demonstrations, so no leader
    arm is needed; its success rate is the bar.
-3. **Part classifier**: a small network trained on LDraw parts drawn in thousands of
+3. **Part classifier** (`crops.py`, `parts_net.py`, `see.py`, first version): a small network trained on LDraw parts drawn in thousands of
    poses, colours and lights; it says part number and colour from a crop of the camera.
 4. **Camera policy**: learns the teacher's moves from the robot's own camera pictures and
    joint angles (behaviour cloning, chunks of moves at 10-30 Hz, the servos at 200 Hz in
@@ -33,14 +33,26 @@ uv venv -p 3.12 ~/venvs/obot-sim && VIRTUAL_ENV=~/venvs/obot-sim uv pip install 
 mkdir -p ~/obot-data/ldraw && cd ~/obot-data/ldraw && curl -O https://library.ldraw.org/library/updates/complete.zip && unzip -q complete.zip
 cd ml/lego
 MUJOCO_GL=egl ~/venvs/obot-sim/bin/python scene.py OUT_DIR       # pictures from each camera
-MUJOCO_GL=egl ~/venvs/obot-sim/bin/python expert.py "" SEED       # the teacher on 10 pieces
-MUJOCO_GL=egl ~/venvs/obot-sim/bin/python expert.py OUT_DIR SEED  # ... with a GIF
+MUJOCO_GL=egl ~/venvs/obot-sim/bin/python expert.py "" SEED [PILE]       # the teacher sorts 12 pieces (PILE of them heaped)
+MUJOCO_GL=egl ~/venvs/obot-sim/bin/python expert.py OUT_DIR SEED [PILE]  # ... with a GIF and inventory.json
+MUJOCO_GL=egl ~/venvs/obot-sim/bin/python crops.py ~/obot-data/lego/crops_train.npz 60000 1   # classifier pictures
+~/venvs/obot-ml/bin/python parts_net.py train TRAIN.npz VAL.npz ~/obot-data/lego/parts1        # train (GPU)
+MUJOCO_GL=egl ~/venvs/obot-sim/bin/python see.py ~/obot-data/lego/scenes_val.npz 40           # whole-scene crops
+~/venvs/obot-ml/bin/python parts_net.py eval ~/obot-data/lego/parts1/parts_net.pt ~/obot-data/lego/scenes_val.npz
+~/venvs/obot-sim/bin/python camera_mount.py OUT_DIR   # the wide camera's mount, STL (needs manifold3d)
 ```
 
-The LDraw library (CC BY 4.0) is 620 MB unpacked; `LDRAW=...` points elsewhere. On this
-PC MuJoCo draws on the CPU (llvmpipe, about 10 ms a 640 x 480 picture); the WSL GPU path
-(`GALLIUM_DRIVER=d3d12`) was 70 times slower. Without pictures the simulation runs about
-30 times faster than real time.
+## The wide camera's mount (`camera_mount.py`)
+
+A wedge that holds the IMX219 board 50 deg down and 45 deg right, lens 1 cm past the
+deck's front edge, in place of the old printed block left of the D435. It screws into
+that block's two M3-tapped deck holes (12 mm apart, 25.5 mm behind the front edge, 69 and
+81 mm left of the middle), with channels above them for a long driver; the board goes on
+four M2 self-tapping screws the same way up as before. Board, block and holes are from the
+2021 freebot assembly robot2c (obot3_claude docs/r1_wide_camera): check them on r1 first.
+`camera_mount.stl` is in print position (foot on the bed); print with supports under the
+camera face, PLA or PETG, 4 walls. Nothing of it is in the camera's view. `scene.py` puts
+the simulated camera where this mount holds it.
 
 ## What the simulation says so far (2026-12-15)
 
@@ -66,6 +78,23 @@ PC MuJoCo draws on the CPU (llvmpipe, about 10 ms a 640 x 480 picture); the WSL 
   lower edge. The simulation models rubber crudely (no real deformation), and slips while
   carrying fast are where rubber should pay off on the real arm. If used: thin, firm, on
   the inner faces only, leaving the tips bare so they still get within 0.5 mm of the floor.
+- **Sorting**: the teacher clears the floor highest piece first (the top of a pile first)
+  into four bins on the floor right of the robot (bricks, plates, tiles, the rest) and
+  writes the inventory (part number, name, colour, bin). Over 24 scenes of 12 pieces each:
+  87 % binned scattered, 88 % with half in a heap, 87 % all in one heap; 1-2 pieces in
+  the wrong bin (knocked in by a neighbour); about 9 s a piece. Most of the rest are out
+  of reach from where the robot stands.
+- **Part classifier** (21 parts, 20 colours, 0.9 M parameters, 64 x 64 crops plus the
+  crop's width in metres): trained only on lone pieces drawn from all sides it scored 85 %
+  on more of the same but 12 % on crops cut from whole scenes through the re-aimed wide
+  camera (darker, framed tighter, no clutter). Trained on 75 k crops from 5000 randomized
+  scenes (floor, light, camera pose a few mm and degrees off, loose boxes, noise) plus 60 k
+  lone pieces: 85.5 % part, 92 % colour, 80 % both, on 607 crops from 40 unseen scenes.
+  Its confidence sorts the doubtful ones out: above 0.7, two thirds of the pieces are
+  decided from the floor and 96.5 % of those are right; the other third would be held up
+  to the D435 (18 cm away, 2-3 x the pixels; reachable, tested in simulation) or put down
+  turned and grasped again. The worst mix-ups are the near twins: tile and plate (studs
+  or not), slope and brick seen from behind.
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
@@ -74,5 +103,7 @@ PC MuJoCo draws on the CPU (llvmpipe, about 10 ms a 640 x 480 picture); the WSL 
 - The wide camera re-aimed on r1, then calibrated where it points (the arm can carry a
   marker round its view), and its distortion in the simulated pictures.
 - Rubber on the real jaws, and a carrying test (shaking) in the simulation.
-- Piles: pieces on top of each other, picked from the top.
-- Bins on the deck, the inventory, the part classifier.
+- Where the bins go on the real robot (on the deck, to carry them, or on the floor).
+- More parts in the classifier (hundreds of common ones), and a detector in place of the
+  simulator's perfect one.
+- The camera policy, learned from the teacher.

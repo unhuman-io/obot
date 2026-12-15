@@ -258,6 +258,12 @@ def choose(arm: Arm, body: str, piece_geoms: dict[str, int]):
     return best
 
 
+def in_hand(arm: Arm, body: str) -> bool:
+    """Whether the piece is between the jaws: near the gripper, not merely high (a piece the
+    simulation's contacts throw away is high too)."""
+    return float(np.linalg.norm(arm.d.body(body).xpos - arm.d.site_xpos[arm.site])) < 0.05
+
+
 def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -> bool:
     """Pick one piece and drop it over bin_pos. True if it was still held over the bin."""
     d = arm.d
@@ -271,11 +277,11 @@ def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -
     arm.move_line(site, x, z, speed=0.06, gripper=g_open)
     arm.set_gripper(CLOSED, t=0.5)
     arm.move_line(site + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
-    lifted = d.body(body).xpos[2] > g.top + 0.03
+    lifted = d.body(body).xpos[2] > g.top + 0.03 and in_hand(arm, body)
     q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.11], [1, 0, 0], [0, 0, -1])
     q_bin[5] = CLOSED
     arm.move(q_bin, speed=1.5)
-    held = d.body(body).xpos[2] > 0.06
+    held = d.body(body).xpos[2] > 0.06 and in_hand(arm, body)
     arm.set_gripper(0.4, t=0.6)
     log(f"{body}: width {g.width * 1000:.0f} mm, room {room * 1000:.0f} mm, lifted {lifted}, carried {held}")
     return held
