@@ -265,7 +265,13 @@ def load(path: str | None = None) -> ToolsConfig:
                                [float(v) for v in arm["zero"]], arm.get("roll"))
     model = doc.get("model", {})
     if "urdf" in model:
-        config.urdf = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(found)), model["urdf"]))
+        here = os.path.dirname(os.path.abspath(found))
+        config.urdf = os.path.normpath(os.path.join(here, model["urdf"]))
+        # In the repo the configs sit in config/ beside description/; a deploy puts
+        # description/ beside robot.toml in /etc/obot.
+        beside = os.path.normpath(os.path.join(here, model["urdf"].removeprefix("../")))
+        if not os.path.isfile(config.urdf) and os.path.isfile(beside):
+            config.urdf = beside
     teleop = doc.get("teleop", {})
     for key in ("base_speed", "base_turn_speed", "arm_speed", "deadband", "max_lead", "controller_timeout_s",
                 "cartesian_speed", "pitch_speed"):

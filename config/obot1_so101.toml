@@ -1,0 +1,290 @@
+# obot v1 (r1) with an SO-101 follower arm on its deck: the base of obot1_base.toml (the two
+# wheel boards on USB) and the arm's six Feetech STS3215 servos on their own serial line.
+# The robot model is the obot3 CAD base with the SO-101 standing on the deck's right front
+# corner (description/obot3_so101, from obot-cad's URDF obot3_so101).
+#
+# Everything marked VERIFY is a placeholder.
+
+[robot]
+name = "obot1_so101"
+period_us = 1000
+command_timeout_ms = 150
+comm_timeout_cycles = 10
+
+[rt]
+cpu = 3
+priority = 80
+lock_memory = true
+
+[[bus]]
+name = "usb"
+interface = "usbrt"
+
+# --- Base ------------------------------------------------------------------------------
+
+# Signs: every joint has direction 1 (the default, so the key is not written). Which way is
+# positive is settled in each motor controller's firmware (phase order and encoder
+# direction), so that the host never has to know how a motor is mounted: a positive wheel
+# velocity drives the robot forward on both sides.
+#
+# wrap: the wheel firmware keeps its position within plus or minus its encoder rollover (one
+# revolution here) and jumps by twice that, two revolutions, at either end. The daemon
+# counts the turns up again. The value is that jump: 2 * the firmware's `mrollover`.
+
+[[joint]]
+name = "left_wheel_joint"
+bus = "usb"
+usb_name = "wl"
+id = 1
+gear_ratio = 1.0
+torque_constant = 0.5         # N m / A, VERIFY
+continuous = true
+wrap = 12.5663706             # rad: the firmware position runs over +-1 revolution
+qd_max = 8.0
+qdd_max = 15.0
+tau_max = 8.0
+kd = 2.0
+sim = { inertia = 0.3, damping = 0.05, current_limit = 20.0 }
+
+[[joint]]
+name = "right_wheel_joint"
+bus = "usb"
+usb_name = "wr"
+id = 2
+gear_ratio = 1.0
+torque_constant = 0.5         # N m / A, VERIFY
+continuous = true
+wrap = 12.5663706             # rad: the firmware position runs over +-1 revolution
+qd_max = 8.0
+qdd_max = 15.0
+tau_max = 8.0
+kd = 2.0
+sim = { inertia = 0.3, damping = 0.05, current_limit = 20.0 }
+
+# --- Arm: SO-101 ------------------------------------------------------------------------
+# Six Feetech STS3215 (12 V) on one half-duplex line through the arm's USB adapter (CH343).
+# obot-rtd talks to them in a thread of its own (rt/include/obot/actuator/feetech.h), about
+# 200 times a second; each servo runs its own position loop, so the joints take
+# position_controller = "drive" and kp, kd are not sent. Idle turns the torque off: the arm
+# goes limp and sinks onto its rest.
+#
+# Servo ids, offsets and position limits were set with python/src/obot/so101.py (setid,
+# range) on 2026-12-14: step 2048 is the middle of each joint's travel, which is 0 in the
+# official SO-101 URDF (so101_new_calib) too. direction 1 assumes the URDF turns the way
+# the servos count, as LeRobot does with drive_mode 0: VERIFY on the page.
+#
+# q_min / q_max: the travel recorded by so101.py range, pulled in by 0.03 rad (the arm
+# rests against its stops: the shoulder lift at its low end, the elbow at its high end).
+# torque_limit: of the servo's stall torque (about 2.9 N m at 12 V), set in the servo.
+
+[[bus]]
+name = "arm"
+interface = "feetech:/dev/serial/by-id/usb-1a86_USB_Single_Serial_5C93208371-if00"
+bitrate = 1_000_000
+
+[[joint]]
+name = "shoulder_pan"
+bus = "arm"
+driver = "feetech"
+id = 1
+position_controller = "drive"
+torque_limit = 0.5
+torque_constant = 1.0         # N m / A, VERIFY: only scales the reported torque
+q_min = -1.89                 # the URDF's limits; the servo travels 2.10 either way
+q_max = 1.89
+qd_max = 1.5
+qdd_max = 6.0
+tau_max = 1.5
+temperature_max = 65.0
+sim = { inertia = 0.003, damping = 0.02, current_limit = 3.0 }
+
+[[joint]]
+name = "shoulder_lift"
+bus = "arm"
+driver = "feetech"
+id = 2
+position_controller = "drive"
+torque_limit = 0.5
+torque_constant = 1.0         # VERIFY
+q_min = -1.80                 # folded back onto its rest
+q_max = 1.80
+qd_max = 1.5
+qdd_max = 6.0
+tau_max = 1.5
+temperature_max = 65.0
+sim = { inertia = 0.006, damping = 0.03, gravity = 0.5, current_limit = 3.0 }
+
+[[joint]]
+name = "elbow_flex"
+bus = "arm"
+driver = "feetech"
+id = 3
+position_controller = "drive"
+torque_limit = 0.5
+torque_constant = 1.0         # VERIFY
+q_min = -1.66
+q_max = 1.66                  # folded
+qd_max = 2.0
+qdd_max = 8.0
+tau_max = 1.5
+temperature_max = 65.0
+sim = { inertia = 0.003, damping = 0.02, gravity = 0.3, current_limit = 3.0 }
+
+[[joint]]
+name = "wrist_flex"
+bus = "arm"
+driver = "feetech"
+id = 4
+position_controller = "drive"
+torque_limit = 0.5
+torque_constant = 1.0         # VERIFY
+q_min = -1.62                 # the URDF's; the servo travels 1.80 either way
+q_max = 1.62
+qd_max = 2.5
+qdd_max = 10.0
+tau_max = 1.5
+temperature_max = 65.0
+sim = { inertia = 0.001, damping = 0.01, current_limit = 3.0 }
+
+[[joint]]
+name = "wrist_roll"
+bus = "arm"
+driver = "feetech"
+id = 5
+position_controller = "drive"
+torque_limit = 0.5
+torque_constant = 1.0         # VERIFY
+q_min = -3.10                 # the servo's whole turn (the URDF allows -2.74 .. 2.84; the
+q_max = 3.10                  # measured position must stay inside wherever it is left)
+qd_max = 3.0
+qdd_max = 12.0
+tau_max = 1.5
+temperature_max = 65.0
+sim = { inertia = 0.0005, damping = 0.005, current_limit = 3.0 }
+
+[[joint]]
+name = "gripper"
+bus = "arm"
+driver = "feetech"
+id = 6
+position_controller = "drive"
+torque_limit = 0.5
+torque_constant = 1.0         # VERIFY
+zero_offset = -1.0            # VERIFY: the servo's angle with the jaws just closed (URDF 0)
+q_min = -0.08                 # servo -1.115 .. 1.114 rad is q -0.115 .. 2.114
+q_max = 2.08
+qd_max = 3.0
+qdd_max = 12.0
+tau_max = 1.5
+temperature_max = 65.0
+sim = { inertia = 0.0005, damping = 0.005, current_limit = 3.0 }
+
+[base]
+left = "left_wheel_joint"
+right = "right_wheel_joint"
+wheel_radius = 0.125          # m, 250 mm tyre
+track_width = 0.3829          # m. Between the tyre centres it is 0.38756 (CAD); turning on the spot the
+                              # base turns 1.2 % more than that gives. First measured as 0.8 % with the
+                              # depth camera over six turns (0.3845); then on 2026-12-11 `obot map-test`
+                              # found it still turning 0.47 % more on the garage's gym mat and 0.38 % on
+                              # its painted concrete (0.4 % is 1.5 degrees a turn: 27 degrees after two
+                              # hours of exploring).
+v_max = 1.0                   # m/s. That is each wheel at its qd_max (8 rad/s): turning at this speed,
+                              # the outer wheel stays at that, and the base goes slower and turns less
+                              # than it was told.
+omega_max = 1.5
+accel_time = 0.27             # s. The wheels' qdd_max is 1.9 m/s^2 at the tyre, which this leaves as it
+                              # is up to 0.5 m/s. Faster than that, the base gets up to speed, and
+                              # stops, in about this time: 3.7 m/s^2 at 1.0 m/s. (0.16 was tried on
+                              # obot v1 and found too fast.) The wheel firmware has a limit of its
+                              # own, acceleration_limit in its parameters, which has to be above this.
+
+# --- Operator tools (read by the Python side, ignored by obot-rtd) ----------------------
+
+# Driving with a controller: full stick is 0.3 m/s and 0.9 rad/s, and with the right
+# trigger pulled it goes up to the limits above, 1.0 m/s and 1.5 rad/s.
+[teleop]
+base_speed = 0.3              # of v_max
+base_turn_speed = 0.6         # of omega_max
+
+[[camera]]
+name = "front"
+# The CSI camera on the Jetson Nano, through NVIDIA's camera source and JPEG encoder.
+source = "gst:nvarguscamerasrc ! video/x-raw(memory:NVMM),width=1280,height=720,framerate=15/1 ! nvjpegenc"
+fps = 15
+
+# An Intel RealSense D435. On the Jetson Nano there is no librealsense; the kernel presents
+# the camera as video devices, and realsense: finds the right ones whatever their numbers.
+#
+# xyz and rpy say where the camera is on the base (x forward, y left, z up from the floor
+# between the wheels; rpy[1] > 0 looks down). The 3D view on the operator page places what
+# the depth camera sees with them.
+#
+# The camera faces forward and is level, on its block at the front of the deck. From the
+# CAD model (base_camera_link in obot3.urdf): the centre of its front face is 120 mm ahead
+# of the wheel axis and 18.45 mm above it, so 143 mm above the floor with 125 mm wheels.
+# Within the camera (RealSense D435 data sheet) the depth origin is 17.5 mm to the left of
+# the centre and 4 mm behind the front glass, and the colour sensor 15 mm further left.
+# "Level to floor" on the page measures height and tilt from the floor in view, to check.
+
+[[camera]]
+name = "d435"
+source = "realsense:color"
+width = 640
+height = 480
+fps = 15
+xyz = [0.116, 0.0325, 0.143]
+rpy = [0.0, 0.0, 0.0]
+
+[[camera]]
+name = "d435_depth"
+source = "realsense:depth"
+width = 640
+height = 480
+fps = 15
+xyz = [0.116, 0.0175, 0.143]
+rpy = [0.0, 0.0, 0.0]
+color = "d435"                # colours the 3D points
+
+# What the things around the robot are, said by a network on the GPU: laid over this
+# camera's picture on the page, and kept for the squares of the map from above. Used if the
+# robot has obot-segd and the network (deploy.sh --gpu sees to both); without, it goes without.
+[segmentation]
+model = "/var/lib/obot/models/FCN-ResNet18-SUN-RGBD-512x400/fcn_resnet18.onnx"
+rate = 3.0                    # pictures a second (one takes the GPU 40 ms on a Jetson Nano)
+
+[battery]
+# 10 lithium-ion cells, 32 to 42 V. Below `empty` the base does not set off on a drive and
+# mapping stops; on its charger (the voltage climbing with the wheels still) it does not either.
+low = 34.0
+empty = 33.0
+cells = 10
+
+[overhead]
+# The garage's own cameras (a Lorex recorder), looking down on where r1 drives: `obot mcp`'s
+# overhead tool. The login (LOREX_USER, LOREX_PASS: a view-only user) is in the credentials file
+# on the robot, readable by its user only, and not here.
+credentials = "/etc/obot/overhead.env"
+cameras = { "garage stairs" = "rtsp://${LOREX_USER}:${LOREX_PASS}@192.168.0.207:554/cam/realmonitor?channel=5&subtype=0", "garage post" = "rtsp://${LOREX_USER}:${LOREX_PASS}@192.168.0.207:554/cam/realmonitor?channel=4&subtype=0" }
+
+# Spoken commands and announcements (obot voice; deploy.sh --voice installs it): "robot
+# forward one meter", "stop"; and it says when the robot stops, arrives or cannot go on.
+# The microphone and loudspeaker are the first USB sound card unless `device` names one.
+[voice]
+name = "robot"                # what a command begins with
+also_called = ["robot"]       # other names it answers to (with a name of its own)
+battery_low = 34.0            # V: "battery low" is said below this. A guess for a 10-cell
+                              # pack (42 V full): set it to what this robot's battery needs
+
+# The map of what the depth cameras have seen. These are the defaults.
+[world]
+voxel = 0.03                  # m: size of a map cell
+range = 2.5                   # m: farther readings are not used (3.5 smeared boxes 3-5 m away into long streaks)
+max_voxels = 250000
+correct_odometry = false      # experimental, see docs/host.md: on this robot the wheels alone do better
+close_loops = true            # where it comes back to, the depth camera puts the wheels right (docs/host.md)
+
+# --- Robot model shown on the operator page (path relative to this file) -----------------
+
+[model]
+urdf = "../description/obot3_so101/obot3_so101.urdf"
