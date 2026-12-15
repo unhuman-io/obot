@@ -19,6 +19,11 @@ scene.py places its simulated camera from LENS, PITCH and YAW here, so they stay
 
     python camera_mount.py OUT_DIR      # camera_mount.stl (mm, to print) and the same in the robot frame
     python camera_mount.py --urdf       # the mesh in description/obot3_so101 (m, base_link frame)
+
+The robot model (obot3_claude tools/urdf_export.py, FRONT_CAM_* there) puts front_camera_link
+at LENS, PITCH, YAW and draws urdf/obot3_so101_description/meshes/base_link_camera_mount.stl:
+after changing the mount, write the mesh with --urdf, copy it there, export again and copy the
+URDF back here.
 """
 
 from __future__ import annotations
