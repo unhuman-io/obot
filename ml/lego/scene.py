@@ -21,15 +21,20 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import ldraw
 import mujoco
 import numpy as np
+
+import camera_mount
+import ldraw
 
 REPO = Path(__file__).resolve().parents[2]
 URDF = REPO / "description/obot3_so101/obot3_so101.urdf"
 
 ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
-SHOULDER_XY = np.array([0.094, -0.101])  # the pan axis on the floor (m, robot frame)
+SHOULDER_XY = np.array([0.094, -0.101])
+# Four open bins on the floor right of the robot, in the arm's reach: (x, y) centres, m.
+BINS = [(0.05, -0.29), (0.14, -0.29), (0.05, -0.37), (0.14, -0.37)]
+BIN_SIZE = (0.08, 0.075, 0.05)  # outside x, y, height  # the pan axis on the floor (m, robot frame)
 STALL_TORQUE = 2.94  # N m, STS3215 at 12 V
 ABS_DENSITY = 1050.0  # kg/m3
 # Contacts of a 1 g piece: MuJoCo lets a soft contact give way in proportion to the force
@@ -126,8 +131,10 @@ class Options:
     jaw_friction: float = 0.35  # printed PLA on ABS
     pad: float = 0.0  # m, rubber on the inner face of each jaw (0 = the bare printed jaws)
     pad_friction: float = 1.0  # soft rubber on ABS
-    front_pitch: float = 50.0  # deg down, the wide camera re-aimed at the pick area
-    front_yaw: float = 45.0  # deg to the right (toward the arm)
+    front_pitch: float = camera_mount.PITCH  # deg down, the wide camera re-aimed at the pick area
+    front_yaw: float = camera_mount.YAW  # deg to the right (toward the arm)
+    bins: bool = True
+    show_mount: bool = False  # draw camera_mount.py's part on the deck
     rubber_d: float = 0.995  # impedance of the rubber: 9 N on a 1 g piece sinks about 1 mm
     pad_soft: bool = True  # rubber gives: a softer, wider contact than the printed plastic
     kp: float = 100.0  # N m / rad: full torque at under 1 deg, the real servo barely gives under load
@@ -286,7 +293,7 @@ def _add_pieces(spec: mujoco.MjSpec, lib: ldraw.Library, opt: Options) -> list[P
         rgb = lib.colours[colour].rgb
         in_heap = i < opt.pile
         if in_heap:
-            xy = heap + rng.normal(0, 0.012, 2)
+            xy = heap + rng.normal(0, 0.015, 2)
             z = 0.02 + 0.014 * i
         else:
             # in the band the gripper reaches pointing straight down: 10..24 cm from the
@@ -294,7 +301,8 @@ def _add_pieces(spec: mujoco.MjSpec, lib: ldraw.Library, opt: Options) -> list[P
             while True:
                 rad, ang = rng.uniform(*opt.reach), rng.uniform(-np.pi, np.pi)
                 xy = SHOULDER_XY + rad * np.array([np.cos(ang), np.sin(ang)])
-                if xy[0] > 0.14:
+                near_bins = xy[1] < -0.24 and xy[0] < 0.21
+                if xy[0] > 0.14 and not near_bins:
                     break
             z = 0.02
         yaw = rng.uniform(-np.pi, np.pi)
@@ -310,6 +318,18 @@ def _add_pieces(spec: mujoco.MjSpec, lib: ldraw.Library, opt: Options) -> list[P
     return pieces
 
 
+def _add_bins(spec: mujoco.MjSpec) -> None:
+    sx, sy, h = BIN_SIZE
+    wall = 0.002
+    for k, (x, y) in enumerate(BINS):
+        b = spec.worldbody.add_body(name=f"bin{k}", pos=[x, y, 0])
+        grey = [0.25 + 0.1 * k, 0.3, 0.35, 1]
+        b.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx / 2, sy / 2, wall / 2], pos=[0, 0, wall / 2], rgba=grey)
+        for sgn in (-1, 1):
+            b.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[wall / 2, sy / 2, h / 2], pos=[sgn * (sx - wall) / 2, 0, h / 2], rgba=grey)
+            b.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx / 2, wall / 2, h / 2], pos=[0, sgn * (sy - wall) / 2, h / 2], rgba=grey)
+
+
 def _add_cameras(spec: mujoco.MjSpec, opt: Options) -> None:
     base = spec.body("base_link")  # z = 0 is the wheel axis, 0.125 m above the floor
     # RealSense D435 colour sensor (config/obot1_base.toml), 42.5 deg vertical at 4:3.
@@ -318,10 +338,26 @@ def _add_cameras(spec: mujoco.MjSpec, opt: Options) -> None:
     # same block. Its lens, from matching 3434 features against the D435 in December's
     # pictures: about 79 deg across and 52 high, with barrel distortion (not modelled here).
     # As mounted it looks level (5 deg up), so it sees no floor nearer than about 40 cm.
-    # Here it is re-aimed for picking: front_pitch down and front_yaw to the right.
+    # Here it is re-aimed for picking, on the mount in camera_mount.py: front_pitch down and
+    # front_yaw to the right, the lens 1 cm past the deck edge.
     pitch, yaw = np.radians(opt.front_pitch), np.radians(-opt.front_yaw)
     fwd = [np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), -np.sin(pitch)]
-    base.add_camera(name="front", pos=[0.12, 0.05, 0.143 - 0.125], quat=look_quat(fwd), fovy=52)
+    lens = camera_mount.LENS
+    base.add_camera(name="front", pos=[lens[0], lens[1], lens[2] - 0.125], quat=look_quat(fwd), fovy=52)
+    if opt.show_mount:
+        mesh = camera_mount.build().to_mesh()
+        v = np.asarray(mesh.vert_properties)[:, :3] / 1000.0 - [0, 0, 0.125]
+        spec.add_mesh(name="camera_mount", uservert=v.flatten().tolist(), userface=np.asarray(mesh.tri_verts).flatten().tolist())
+        base.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="camera_mount", contype=0, conaffinity=0, group=2, rgba=[0.9, 0.5, 0.1, 1])
+        # the camera board, 25 x 24 x 1 mm, and its lens, so the picture shows them
+        right, down, d = camera_mount.camera_axes()
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, np.column_stack([right, down, d]).flatten())
+        c = lens - d * (camera_mount.LENS_TO_BACK - 0.5) / 1000 + down * (camera_mount.BOARD_TOP + 12) / 1000
+        base.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.0125, 0.012, 0.0005], pos=(c - [0, 0, 0.125]).tolist(), quat=q,
+                      contype=0, conaffinity=0, group=2, rgba=[0.1, 0.4, 0.2, 1])
+        base.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.004, 0.003, 0], pos=(lens - d * 0.0035 - [0, 0, 0.125]).tolist(), quat=q,
+                      contype=0, conaffinity=0, group=2, rgba=[0.05, 0.05, 0.05, 1])
     # For pictures of the scene: from the robot's right front, above.
     spec.worldbody.add_camera(name="overview", pos=[0.55, -0.55, 0.45], quat=look_quat([-0.45, 0.5, -0.45]), fovy=50)
     spec.worldbody.add_camera(name="top", pos=[0.25, -0.12, 0.9], quat=look_quat([0, 0, -1], up=(1, 0, 0)), fovy=40)
@@ -350,6 +386,8 @@ def build(opt: Options | None = None, lib: ldraw.Library | None = None) -> tuple
     spec.worldbody.add_light(name="fill", type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, dir=[-0.3, -0.2, -1], diffuse=[0.3, 0.3, 0.3], castshadow=False)
     _add_robot(spec, URDF, opt)
     pieces = _add_pieces(spec, lib, opt)
+    if opt.bins:
+        _add_bins(spec)
     _add_cameras(spec, opt)
     model = spec.compile()
     if opt.pad > 0:

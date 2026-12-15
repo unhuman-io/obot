@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import mujoco
 import numpy as np
+
 import scene
 
 SITE = "so101_gripper_frame"
@@ -159,16 +160,16 @@ def plan_grasp(model, data, body: str, across_long=False) -> Grasp | None:
         return None
     closing /= np.linalg.norm(closing)
     top = centre[2] + np.abs(r[2, :]) @ half
-    width = 2 * half[i]
+    width = 2 * float(np.abs(closing @ r) @ half)  # across the jaws, tilted pieces included
     if width > 0.045:
         return None
     return Grasp(centre, closing, width, top)
 
 
-def grasp_frames(g: Grasp, pad: float = 0.0):
+def grasp_frames(g: Grasp, pad: float = 0.0, depth: float = GRASP_DEPTH):
     """Site position for a grasp, for both ways round the jaws can face."""
     down = np.array([0.0, 0, -1])
-    tip_bottom = max(TIP_CLEAR, g.top - GRASP_DEPTH)
+    tip_bottom = max(TIP_CLEAR, g.top - depth)
     z = tip_bottom + TIP_REACH
     for sign in (1.0, -1.0):
         x = sign * g.closing
@@ -222,35 +223,43 @@ def clearance(arm: Arm, q, body: str, jaw_geoms: list[int], piece_geoms: dict[st
 
 
 def choose(arm: Arm, body: str, piece_geoms: dict[str, int]):
-    """The reachable grasp with the most room round the jaws, or None."""
+    """The reachable grasp with room round the jaws, deepest first, or None.
+
+    In a pile the jaws cannot always go 12 mm down the piece's side without landing on
+    the pieces under it, so shallower grasps are tried too."""
     m, d = arm.m, arm.d
     jaw_geoms = [i for i in range(m.ngeom) if "_print_hull" in (m.geom(i).name or "") and m.geom_bodyid[i] in
                  (m.body("so101_gripper_link").id, m.body("so101_moving_jaw_link").id)]
+    pad = pad_of(m)
     best = None
     for across_long in (False, True):
         g = plan_grasp(m, d, body, across_long)
         if g is None:
             continue
-        pad = pad_of(m)
         g_open = gripper_for_gap(g.width + 0.010, pad)
-        for site, x, z in grasp_frames(g, pad):
-            q, e = solve(arm, site, x, z)
-            if e > 0.0015:
-                continue
-            qh, eh = solve(arm, site + [0, 0, 0.06], x, z)
-            if eh > 0.0015:
-                continue
-            if hits_robot(arm, q) or hits_robot(arm, qh):
-                continue
-            q[5] = g_open
-            room = clearance(arm, q, body, jaw_geoms, piece_geoms)
-            score = room - 0.01 * across_long
-            if best is None or score > best[0]:
-                best = (score, g, site, x, z, qh, g_open, room)
+        for depth in (GRASP_DEPTH, 0.008, 0.005):
+            for site, x, z in grasp_frames(g, pad, depth):
+                q, e = solve(arm, site, x, z)
+                if e > 0.0015:
+                    continue
+                qh, eh = solve(arm, site + [0, 0, 0.06], x, z)
+                if eh > 0.0015:
+                    continue
+                if hits_robot(arm, q) or hits_robot(arm, qh):
+                    continue
+                q[5] = g_open
+                room = clearance(arm, q, body, jaw_geoms, piece_geoms)
+                if room < 0.0005:
+                    continue
+                depth_got = g.top - (site[2] - TIP_REACH)
+                score = min(room, 0.006) + 0.5 * depth_got - 0.01 * across_long
+                if best is None or score > best[0]:
+                    best = (score, g, site, x, z, qh, g_open, room)
     return best
 
 
 def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -> bool:
+    """Pick one piece and drop it over bin_pos. True if it was still held over the bin."""
     d = arm.d
     c = choose(arm, body, piece_geoms)
     if c is None:
@@ -262,29 +271,83 @@ def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -
     arm.move_line(site, x, z, speed=0.06, gripper=g_open)
     arm.set_gripper(CLOSED, t=0.5)
     arm.move_line(site + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
-    lifted = d.body(body).xpos[2] > 0.04
-    q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.10], [1, 0, 0], [0, 0, -1])
+    lifted = d.body(body).xpos[2] > g.top + 0.03
+    q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.11], [1, 0, 0], [0, 0, -1])
     q_bin[5] = CLOSED
     arm.move(q_bin, speed=1.5)
-    held = d.body(body).xpos[2] > 0.04
+    held = d.body(body).xpos[2] > 0.06
     arm.set_gripper(0.4, t=0.6)
     log(f"{body}: width {g.width * 1000:.0f} mm, room {room * 1000:.0f} mm, lifted {lifted}, carried {held}")
     return held
 
 
+def bin_for(category: str) -> int:
+    """Sorting rule for now: bricks, plates, tiles, everything else."""
+    return {"Brick": 0, "Plate": 1, "Tile": 2}.get(category, 3)
+
+
+def in_bin(data, body: str, k: int) -> bool:
+    x, y = scene.BINS[k]
+    sx, sy, h = scene.BIN_SIZE
+    p = data.body(body).xpos
+    return abs(p[0] - x) < sx / 2 and abs(p[1] - y) < sy / 2 and p[2] < h
+
+
+def sort_all(arm: Arm, pieces, lib, log=print, tries=2) -> list[dict]:
+    """Clear the floor: highest piece first (the top of a pile), each into its bin.
+    Returns the inventory, one entry per piece that landed in a bin."""
+    m, d = arm.m, arm.d
+    piece_geoms = {p.body: m.body(p.body).geomadr[0] for p in pieces}
+    left = {p.body: p for p in pieces}
+    attempts = {p.body: 0 for p in pieces}
+    inventory = []
+    while True:
+        def top(b):
+            g = piece_geoms[b]
+            r = d.geom_xmat[g].reshape(3, 3)
+            return d.geom_xpos[g][2] + np.abs(r[2, :]) @ m.geom_aabb[g][3:]
+        order = sorted((b for b in left if attempts[b] < tries), key=top, reverse=True)
+        chosen = next((b for b in order if choose(arm, b, piece_geoms) is not None), None)
+        if chosen is None:
+            break
+        p = left[chosen]
+        attempts[chosen] += 1
+        title, category = lib.header(p.part)
+        k = bin_for(category)
+        pick(arm, chosen, scene.BINS[k] + (0.0,), piece_geoms, log=log)
+        arm.step(int(0.5 / m.opt.timestep))
+        if in_bin(d, chosen, k):
+            inventory.append({"part": p.part, "name": title, "category": category, "colour": lib.colours[p.colour].name, "bin": k})
+            del left[chosen]
+        # pieces knocked into a bin on the way count where they land
+        for b in list(left):
+            for kk in range(len(scene.BINS)):
+                if in_bin(d, b, kk):
+                    q = left.pop(b)
+                    t2, c2 = lib.header(q.part)
+                    inventory.append({"part": q.part, "name": t2, "category": c2, "colour": lib.colours[q.colour].name, "bin": kk, "knocked": True})
+                    break
+    log(f"binned {len(inventory)} of {len(pieces)}; left on the floor: {sorted(left)}")
+    return inventory
+
+
 if __name__ == "__main__":
+    import json
     import sys
     import time
     from pathlib import Path
 
     from PIL import Image
 
+    import ldraw
+
     out = Path(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else None
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    model, pieces = scene.build(scene.Options(pieces=10, pile=0, seed=seed))
+    pile = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    lib = ldraw.Library()
+    model, pieces = scene.build(scene.Options(pieces=12, pile=pile, seed=seed), lib)
     data = mujoco.MjData(model)
-    rest = scene.rest_pose(model)
-    for n, q in rest.items():
+    for n, q in scene.rest_pose(model).items():
         data.joint(n).qpos = q
         data.actuator(n).ctrl = q
     arm = Arm(model, data)
@@ -293,22 +356,25 @@ if __name__ == "__main__":
     if out:
         out.mkdir(parents=True, exist_ok=True)
         r = mujoco.Renderer(model, 360, 480)
+        cam = mujoco.MjvCamera()
+        cam.lookat[:] = [0.17, -0.17, 0.04]
+        cam.distance, cam.azimuth, cam.elevation = 0.75, 200, -38
         count = [0]
 
         def grab():
             count[0] += 1
-            if count[0] % 25 == 0:  # 20 fps
-                r.update_scene(data, camera="overview")
+            if count[0] % 50 == 0:  # 10 fps
+                r.update_scene(data, camera=cam)
                 frames.append(Image.fromarray(r.render()))
 
         arm.on_step = grab
-    bin_pos = [0.12, -0.32, 0.0]  # on the floor to the right of the robot, for now
     t = time.time()
-    ok = 0
-    piece_geoms = {p.body: model.body(p.body).geomadr[0] for p in pieces}
-    for p in pieces:
-        ok += pick(arm, p.body, bin_pos, piece_geoms)
-    print(f"{ok}/{len(pieces)} carried; simulated {data.time:.1f} s in {time.time() - t:.1f} s")
-    if out and frames:
-        frames[0].save(out / "picks.gif", save_all=True, append_images=frames[1::2], duration=100, loop=0)
-        frames[-1].save(out / "last.png")
+    inventory = sort_all(arm, pieces, lib)
+    print(f"simulated {data.time:.1f} s in {time.time() - t:.1f} s")
+    for k in range(len(scene.BINS)):
+        got = [f"{i['colour']} {i['name'].strip()} ({i['part']})" for i in inventory if i["bin"] == k]
+        print(f"bin {k}: {len(got)}: " + "; ".join(got))
+    if out:
+        (out / "inventory.json").write_text(json.dumps(inventory, indent=1))
+        if frames:
+            frames[0].save(out / "sort.gif", save_all=True, append_images=frames[1:], duration=100, loop=0)
