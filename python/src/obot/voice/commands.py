@@ -27,7 +27,9 @@ when meant it costs more. The name alone ("robot") is answered ("yes?"), and wha
 next is taken without it.
 
 The name is `[voice] name`: a word ("robot", "rosie"), or letters and digits as they are
-said ("r1" is heard as "r one", and as "are one", which sounds the same). A short name is
+said ("r1" is heard as "r one", and as "are one", which sounds the same). A robot can also
+answer to other names (`[voice] also_called`: "robot", unless told otherwise), so that one
+need not know which robot it is: wherever a name is taken, a list of them is too. A short name is
 often heard in part ("one turn left" for "r one turn left"), or as another word (`[voice]
 heard_as`): a part of it, or such a word, counts as the name at the start of a sentence
 that is a command, and not otherwise.
@@ -42,6 +44,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 # ("halt" was one too, until it was heard in "voltage" and in a compressor, and never said)
@@ -67,9 +70,12 @@ _SOUNDS_LIKE = {"b": "be", "c": "see", "i": "eye", "o": "oh", "p": "pea", "q": "
                 "u": "you", "y": "why"}
 
 
-def name_words(name: str) -> list[tuple[str, ...]]:
+def name_words(name: str | Sequence[str]) -> list[tuple[str, ...]]:
     """The ways the recogniser may give the robot's name: ("robot",) for "robot"; ("r", "one")
-    and ("are", "one") for "r1"."""
+    and ("are", "one") for "r1"; for several names, the ways of each."""
+    if not isinstance(name, str):
+        ways = [way for each in name for way in name_words(each)]
+        return list(dict.fromkeys(ways)) or [("robot",)]
     parts: list[tuple[str, ...]] = []
     for part in re.findall(r"[a-z]+|\d", name.lower()):
         if part.isdigit():
@@ -81,7 +87,7 @@ def name_words(name: str) -> list[tuple[str, ...]]:
     return list(itertools.product(*parts)) if parts else [("robot",)]
 
 
-def words(name: str = "robot", heard_as: tuple[str, ...] | list[str] = ()) -> list[str]:
+def words(name: str | Sequence[str] = "robot", heard_as: tuple[str, ...] | list[str] = ()) -> list[str]:
     """Every word the recogniser needs to know."""
     return sorted({*itertools.chain(*name_words(name)), *" ".join(heard_as).lower().split(), *STOP_WORDS,
                    *_NUMBER_WORDS, *LENGTHS, *_OTHER})
@@ -202,7 +208,7 @@ def _command(said: list[str]) -> Command:
     return Command("unknown")
 
 
-def parse(text: str, name: str = "robot", heard_as: tuple[str, ...] | list[str] = (),
+def parse(text: str, name: str | Sequence[str] = "robot", heard_as: tuple[str, ...] | list[str] = (),
           awake: bool = False) -> Command | None:
     """The command in what the recogniser heard, or None if it is not for the robot.
     `awake`: the name was said a moment ago, and need not be said again."""
@@ -231,7 +237,7 @@ def parse(text: str, name: str = "robot", heard_as: tuple[str, ...] | list[str] 
     return None
 
 
-def asked_plainly(text: str, name: str = "robot") -> bool:
+def asked_plainly(text: str, name: str | Sequence[str] = "robot") -> bool:
     """Whether the recogniser heard the whole name and "ask claude" right after it: four words
     or so in a row that it knows, which is not what it makes of noise or of other talk."""
     heard = text.split()

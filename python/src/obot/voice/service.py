@@ -125,8 +125,8 @@ def _stem(word: str) -> str:
     return word[:-1] if word.endswith("s") and len(word) > 3 else word   # "meters" is "meter"
 
 
-def choose(heard: str, again: str | None, score: float, name: str = "robot", heard_as=(), awake: bool = False,
-           least: float = -1.3, stoppable: bool = False, before: str = "") -> Command | None:
+def choose(heard: str, again: str | None, score: float, name: str | list[str] = "robot", heard_as=(),
+           awake: bool = False, least: float = -1.3, stoppable: bool = False, before: str = "") -> Command | None:
     """The command in a sentence that two recognisers heard: `heard` by the one that listens
     all the time and knows only the commands' words (Vosk), `again` with its `score` by the
     one that hears a whole sentence afterwards (obot.voice.whisper; "" if it made out
@@ -340,9 +340,9 @@ class Voice:
             if self.own_voice(" ".join(re.findall(r"[a-z]+", again.lower()))):
                 again = ""
         self._pieces = [(t, s) for t, s in self._pieces if time.monotonic() - t < PIECES_S]
-        command = choose(text, again, score, self.config.name, self.config.heard_as, awake,
+        command = choose(text, again, score, self.config.names, self.config.heard_as, awake,
                          stoppable=self.stoppable, before=" ".join(s for _, s in self._pieces))
-        if asked_plainly(text, self.config.name) and not stops:
+        if asked_plainly(text, self.config.names) and not stops:
             # (the second recogniser, told to expect commands, writes "as Claude", or a command)
             command = Command("ask")
         if command is None:
@@ -477,7 +477,7 @@ async def run(config, url: str, device: str | None = None, hear: str | None = No
             try:
                 from .whisper import Whisper
 
-                voice.whisper = Whisper(config.whisper, config.name, config.whisper_threads)
+                voice.whisper = Whisper(config.whisper, config.names, config.whisper_threads)
                 voice.whisper.hear(np.zeros(16000, np.int16))   # (its first sentence takes longest)
             except (ImportError, OSError, RuntimeError) as e:
                 print(f"obot voice: no second recogniser: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
@@ -485,7 +485,7 @@ async def run(config, url: str, device: str | None = None, hear: str | None = No
         try:
             # (A speakerphone hears a person while it speaks; a plain microphone hears the robot.)
             busy = (lambda: speaker.speaking) if config.mute_while_speaking else (lambda: False)
-            listener = audio.Listener(config.model, words(config.name, config.heard_as), heard, device, busy=busy,
+            listener = audio.Listener(config.model, words(config.names, config.heard_as), heard, device, busy=busy,
                                       recorder=voice.recorder, driving=driving)
             voice.understood, voice.recent, voice.fed = listener.understood, listener.recent, lambda: listener.fed
         except (ImportError, OSError) as e:

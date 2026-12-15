@@ -104,6 +104,28 @@ def test_only_stopping_needs_no_name():
     assert parse("robot turn left", name="rosie") is None
 
 
+def test_a_robot_answers_to_its_own_name_and_to_robot():
+    from obot.config import VoiceConfig
+    from obot.voice.commands import asked_plainly, name_words
+    from obot.voice.service import choose
+    from obot.voice.whisper import as_heard, expect
+
+    names = VoiceConfig(name="r2").names
+    assert names == ["r2", "robot"] and VoiceConfig().names == ["robot"]
+    assert VoiceConfig(name="r2", also_called=[]).names == ["r2"]
+    assert name_words(names) == [("r", "two"), ("are", "two"), ("robot",)]
+    assert parse("r two turn left", name=names) == Command("turn", 90.0)
+    assert parse("robot turn left", name=names) == Command("turn", 90.0)
+    assert parse("robot", name=names) == Command("name")
+    assert parse("two forward", name=names) == Command("forward", 0.5)   # (a part of the short name, as before)
+    assert parse("rosie forward", name=names) is None
+    assert {"r", "are", "two", "robot"} <= set(words(names))
+    assert asked_plainly("robot ask claude [unk]", names) and asked_plainly("r two ask claude [unk]", names)
+    assert as_heard("R2, turn left. Robot, stop.", names) == ["r two turn left", "robot stop"]
+    assert expect(names).startswith("R2 status.") and expect(names).endswith(" Robot status.")
+    assert choose("robot enable", "Robot, enable.", -0.3, names) == Command("enable")
+
+
 def test_a_name_of_letters_and_digits():
     from obot.voice.commands import name_words
 

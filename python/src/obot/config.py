@@ -144,6 +144,8 @@ class VoiceConfig:
     """Spoken commands and announcements ([voice] in the configuration; `obot voice`)."""
 
     name: str = "robot"  # what a command begins with ("robot forward one meter")
+    # Other names it answers to as well ("r2" and "robot"), so that one need not know which robot it is
+    also_called: list[str] = field(default_factory=lambda: ["robot"])
     # Words the recogniser gives for the name when it mishears it ("around" for "r one"): they
     # count as the name at the start of a sentence that is a command
     heard_as: list[str] = field(default_factory=list)
@@ -162,6 +164,11 @@ class VoiceConfig:
     rate: int = 160  # words a minute, of espeak-ng
     battery_low: float = 0.0  # V: said when the motor boards measure less (0: never)
     explore_radius: float = 4.0  # m: how far "explore" maps from where the robot stands
+
+    @property
+    def names(self) -> list[str]:
+        """Every name it answers to, its own first."""
+        return list(dict.fromkeys([self.name, *self.also_called]))
 
 
 @dataclass
@@ -240,13 +247,15 @@ def load(path: str | None = None) -> ToolsConfig:
         if key in battery:
             setattr(config.battery, key, kind(battery[key]))
     voice = doc.get("voice", {})
-    for key, kind in (("name", str), ("heard_as", list), ("mute_while_speaking", bool), ("device", str), ("model", str),
+    for key, kind in (("name", str), ("also_called", list), ("heard_as", list), ("mute_while_speaking", bool),
+                      ("device", str), ("model", str),
                       ("whisper", str), ("whisper_threads", int),
                       ("piper", str), ("voice", str), ("rate", int),
                       ("battery_low", float), ("explore_radius", float)):
         if key in voice:
             setattr(config.voice, key, kind(voice[key]))
     config.voice.name = config.voice.name.lower()
+    config.voice.also_called = [str(other).lower() for other in config.voice.also_called]
     arm = doc.get("arm")
     if arm and arm.get("type") == "planar3r":
         config.arm = ArmConfig(list(arm["joints"]), [float(v) for v in arm["lengths"]],

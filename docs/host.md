@@ -620,7 +620,9 @@ what happens to it:
 
 Everything but stopping begins with the robot's name (`[voice] name`: "robot" unless it
 is given another; letters and digits are said as such, so "r1" is "r one status"), so that
-talk in the room is not taken for commands. Spoken to and not understood, it says "sorry?".
+talk in the room is not taken for commands. A robot with a name of its own answers to
+"robot" as well (`[voice] also_called`, `[]` for its own name only), so that one need not
+know which it is; with two robots in earshot, "robot" speaks to both. Spoken to and not understood, it says "sorry?".
 The name alone it answers with "yes?", and what is said in the next seven seconds needs no
 name. Numbers can have a point ("forward point five meters", "one point two five"). A
 number that is none ("one seven meters": misheard) it asks about, and an amount it

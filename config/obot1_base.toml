@@ -153,6 +153,7 @@ cameras = { "garage stairs" = "rtsp://${LOREX_USER}:${LOREX_PASS}@192.168.0.207:
 # The microphone and loudspeaker are the first USB sound card unless `device` names one.
 [voice]
 name = "robot"                # what a command begins with
+also_called = ["robot"]       # other names it answers to (with a name of its own)
 battery_low = 34.0            # V: "battery low" is said below this. A guess for a 10-cell
                               # pack (42 V full): set it to what this robot's battery needs
 

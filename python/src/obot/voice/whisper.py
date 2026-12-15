@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -62,27 +63,38 @@ def log_mel(sound: np.ndarray, seconds: float = WINDOW_S) -> np.ndarray:
     return np.pad(spec, ((0, 0), (0, wanted - spec.shape[1]))).astype(np.float32)
 
 
-def expect(name: str) -> str:
-    """What the network is told to expect: commands, in the robot's name."""
-    said = name.upper() if any(c.isdigit() for c in name) else name.capitalize()
+def _written(name: str) -> str:
+    return name.upper() if any(c.isdigit() for c in name) else name.capitalize()
+
+
+def _names(name: str | Sequence[str]) -> list[str]:
+    return [name] if isinstance(name, str) else list(dict.fromkeys(name)) or ["robot"]
+
+
+def expect(name: str | Sequence[str]) -> str:
+    """What the network is told to expect: commands, in the robot's name (the first of
+    several, and a sentence in each of the others)."""
+    said, *others = map(_written, _names(name))
     return (f"{said} status. {said} forward ten centimeters. {said} turn left five degrees. Stop. {said} enable. "
             f"{said} what do you see? {said} move back ten centimeters. {said} clear map. "
-            f"{said} forward point five meters.")
+            f"{said} forward point five meters." + "".join(f" {other} status." for other in others))
 
 
-def as_heard(text: str, name: str) -> list[str]:
+def as_heard(text: str, name: str | Sequence[str]) -> list[str]:
     """What Whisper wrote, as the sentences of words obot.voice.commands takes: "R1, turn
     left 45 degrees. Stop!" is ["r one turn left forty five degrees", "stop"]."""
     from .commands import _DIGITS, name_words, number_words
 
-    spoken = " ".join(name_words(name)[0])
+    spoken = {each.lower(): " ".join(name_words(each)[0]) for each in _names(name)}
     out = []
     # ("0.5" is "zero point five", and not the end of a sentence)
     text = re.sub(r"(\d*)\.(\d+)",
                   lambda m: f"{m.group(1) or ''} point " + " ".join(_DIGITS[int(d)] for d in m.group(2))
                   + " ", text.lower())
     for sentence in re.split(r"[.?!]+", text):
-        sentence = re.sub(rf"\b{re.escape(name.lower())}\b", f" {spoken} ", sentence).replace("metre", "meter")
+        for written, said in spoken.items():
+            sentence = re.sub(rf"\b{re.escape(written)}\b", f" {said} ", sentence)
+        sentence = sentence.replace("metre", "meter")
         sentence = re.sub(r"\d+", lambda m: " " + " ".join(number_words(int(m.group()))) + " "
                           if int(m.group()) < 1000 else " ", sentence)
         words = re.findall(r"[a-z]+", sentence)
@@ -91,15 +103,15 @@ def as_heard(text: str, name: str) -> list[str]:
     return out
 
 
-def expect_asked(name: str) -> str:
+def expect_asked(name: str | Sequence[str]) -> str:
     """What the network is told to expect of a sentence that began "<name> ask": plain speech."""
-    said = name.upper() if any(c.isdigit() for c in name) else name.capitalize()
+    said = _written(_names(name)[0])
     return (f"{said}, ask Claude what time it is. {said}, ask Claude to look around the room and tell me "
             f"what is on the table.")
 
 
 class Whisper:
-    def __init__(self, folder: str, name: str = "robot", threads: int = 3):
+    def __init__(self, folder: str, name: str | Sequence[str] = "robot", threads: int = 3):
         """`folder`: the model as CTranslate2 has it (model.bin, tokenizer.json, ...)."""
         import ctranslate2
         import tokenizers
