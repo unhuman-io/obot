@@ -1,14 +1,17 @@
 """A printed mount that re-aims r1's wide CSI camera at the arm's pick area.
 
-The camera (an IMX219-class board, 25 x 24 mm, M2 holes 21 x 12.5 mm apart) stands on the
-deck left of the D435 and today looks level. This holds it looking PITCH deg down and YAW
+The camera (an IMX219-class board, 25 x 24 mm, M2 holes 21 x 12.5 mm apart, the lens in line
+with the lower row) stands on the deck left of the D435 on a printed block and today looks
+level. Board and bracket as modelled in the 2021 freebot assembly robot2c (obot3_claude
+docs/r1_wide_camera, from the obot3 cad session); not yet checked against r1 itself. This holds it looking PITCH deg down and YAW
 deg to the right (toward the arm), with its lens about 1 cm past the deck's front edge:
-turned right, it would otherwise look at the D435 and the deck. Everything of the mount is
-behind the board, out of the camera's view.
+turned right, it would otherwise look at the D435 and the deck. Nothing of the mount is
+in front of the board or in the camera's view.
 
-The foot sits on the deck top behind and left of the camera: double-sided foam tape (VHB)
-under it, and two M3 holes if the deck is drilled or has holes there; screw channels go
-straight down through the body for a long driver. The board screws to four bosses with M2
+The foot sits on the deck top behind the camera and screws into the old bracket's two
+M3-tapped deck holes (12 mm apart, 25.5 mm behind the front edge); screw channels go
+straight down through the body for a long driver. VHB tape under the foot as well, or
+instead if the holes aren't there. The board screws to four bosses with M2
 self-tapping screws (1.8 mm pilot holes); a pocket behind it clears the parts on its back,
 and a channel takes the ribbon cable out at the bottom of the picture (toward the robot).
 
@@ -29,18 +32,20 @@ import numpy as np
 # Robot frame (x forward, y left, z up from the floor), metres.
 PITCH = 50.0  # deg below horizontal
 YAW = 45.0  # deg to the right
-LENS = np.array([0.130, 0.068, 0.143])  # where the lens is (its front, roughly)
-# From the obot3 CAD model (build v49): 9 mm 6061 deck, front edge at x 0.1195, top 0.12095 m
-# off the floor. It has no holes left of the D435, so the foot is taped (VHB) or the deck is
-# drilled and tapped M3 through the foot's two holes. The real robot's deck may differ.
+LENS = np.array([0.130, 0.075, 0.145])  # where the lens is (its front, roughly)
+# 9 mm deck, front edge at x 0.1195, top 0.12095 m off the floor (obot3 CAD; robot2c agrees).
 DECK_TOP = 0.12095  # deck top surface
 DECK_FRONT = 0.1195  # deck front edge (straight there; the corners are rounded further out)
-D435_LEFT = 0.047  # the D435 and its block end here (+y side), keep clear
+# The D435 sits centred 9 mm right of the middle with a T265 under it: keep the mount left of
+# y 0.047 (the T265's left end, about; the D435's is at 0.036).
+D435_LEFT = 0.047
+# The old bracket's M3-tapped deck holes (robot2c al_base X 69 / 81, Z 224.5), robot frame mm.
+DECK_HOLES = [(DECK_FRONT * 1000 - 25.5, 69.0), (DECK_FRONT * 1000 - 25.5, 81.0)]
 
 # Board, in the camera frame centred on the lens (x right in the picture, y down, mm).
 BOARD = (25.0, 24.0)
-BOARD_TOP = -9.5  # board edge above the lens (picture up); the bottom is at +14.5
-HOLES = [(-10.5, -7.5), (10.5, -7.5), (-10.5, 5.0), (10.5, 5.0)]
+BOARD_TOP = -14.55  # board edge above the lens (picture up); the bottom is at +9.45
+HOLES = [(-10.5, -12.5), (10.5, -12.5), (-10.5, 0.0), (10.5, 0.0)]  # the lower row is level with the lens
 LENS_TO_BACK = 7.0  # lens front to the back of the board (lens about 6 mm, board 1 mm)
 POCKET_DEPTH = 3.5  # clearance behind the board for its parts and connector
 WALL = 3.0
@@ -80,8 +85,9 @@ def build() -> m3.Manifold:
     face = _box((-bw / 2 - 2, top - 2, -POCKET_DEPTH - WALL), (bw / 2 + 2, bottom + 2, -POCKET_DEPTH))
     face_r = face.transform(t)
     # The foot, on the deck behind and left of the camera.
-    foot_lo = np.array([72.0, 74.0, DECK_TOP * 1000])
-    foot_hi = np.array([104.0, 112.0, DECK_TOP * 1000 + 4])
+    (hx, _), = {h[0]: h for h in DECK_HOLES}.values()
+    foot_lo = np.array([hx - 8.0, 60.0, DECK_TOP * 1000])
+    foot_hi = np.array([DECK_FRONT * 1000, 100.0, DECK_TOP * 1000 + 4])
     foot = _box(foot_lo, foot_hi)
     body = m3.Manifold.batch_hull([face_r, foot])
     # Bosses the board sits on, and the pocket between them.
@@ -92,15 +98,19 @@ def build() -> m3.Manifold:
     body = body - cut.transform(t) + bosses.transform(t)
     holes = m3.Manifold.batch_boolean([_cyl(x, y, -12, 1, 0.9) for x, y in HOLES], m3.OpType.Add)
     body = body - holes.transform(t)
-    # Nothing in front of the board's back plane (out of the camera's view and the board's way).
-    _, _, d = camera_axes()
-    o = t[:, 3]
-    body = body.trim_by_plane(tuple(-d), float(-d @ o))
+    # Nothing in the camera's view (its 79 x 52 deg plus 6 deg all round) or in front of the board.
+    sx, sy, far = np.tan(np.radians(79 / 2 + 6)), np.tan(np.radians(52 / 2 + 6)), 300.0
+    lens_z = LENS_TO_BACK
+    near = [(x, y, lens_z) for x in (-4, 4) for y in (-4, 4)]
+    wide = [(x * sx * far, y * sy * far, lens_z + far) for x in (-1, 1) for y in (-1, 1)]
+    view = m3.Manifold.hull_points(near + wide)
+    front = _box((-bw / 2 - 2.5, top - 2.5, 0.0), (bw / 2 + 2.5, bottom + 2.5, 80.0))
+    body = body - m3.Manifold.batch_boolean([view, front], m3.OpType.Add).transform(t)
     # Off the deck (below its top, behind its edge) and clear of the D435.
     body = body - _box((-50, -50, 0), (DECK_FRONT * 1000 + 0.2, 300, DECK_TOP * 1000))
     body = body - _box((-50, -300, 0), (DECK_FRONT * 1000 + 20, D435_LEFT * 1000 + 1.0, 300))
     # Two M3 holes in the foot with screw-driver channels above them.
-    for x, y in ((80.0, 104.0), (96.0, 104.0)):
+    for x, y in DECK_HOLES:
         body = body - _cyl(x, y, DECK_TOP * 1000 - 1, DECK_TOP * 1000 + 6, 1.7)
         body = body - _cyl(x, y, DECK_TOP * 1000 + 4, 300, 3.5)
     return body
