@@ -23,7 +23,8 @@ the limits 0..4095.
 Other commands: ``scan`` (find servos at every baud rate), ``show`` (what the servos
 hold), ``watch`` (positions, live), ``reset`` (offsets 0 and limits 0..4095).
 
-Nothing here turns a motor's torque on.
+Only ``dance`` turns torque on: it rises from the pose the arm is in, sways for a
+while at reduced torque, goes back to that pose and turns torque off again.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import sys
 import time
 
@@ -64,6 +66,12 @@ LOCK = (55, 1)  # 0 lets EEPROM be written
 POSITION = (56, 2)
 VOLTAGE = (62, 1)
 TEMPERATURE = (63, 1)
+ACCELERATION = (41, 1)
+GOAL = (42, 2)
+GOAL_SPEED = (46, 2)
+TORQUE_LIMIT = (48, 2)  # RAM, 1000 = full
+LOAD = (60, 2)  # sign in bit 10
+SYNC_WRITE = 0x83
 
 HALF = 2047
 MAX_OFFSET = 2047
@@ -153,6 +161,14 @@ class Bus:
                     raise OSError(f"servo {sid}: error {r[1]:#04x} writing address {addr}")
                 return
         raise OSError(f"servo {sid}: no answer writing address {addr}")
+
+    def sync_write(self, reg: tuple[int, int], values: dict[int, int]) -> None:
+        """One packet, no answer: the same register on several servos."""
+        addr, size = reg
+        params = bytes([addr, size])
+        for sid, v in values.items():
+            params += bytes([sid]) + (v & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
+        self.send(BROADCAST, SYNC_WRITE, params)
 
     def write_eeprom(self, sid: int, values: list[tuple[tuple[int, int], int]]) -> None:
         """Torque off, unlock, write, lock again."""
@@ -303,6 +319,77 @@ def cmd_watch(bus: Bus, args) -> None:
         time.sleep(0.2)
 
 
+def ease(t: float) -> float:
+    return 0.5 - 0.5 * math.cos(math.pi * max(0.0, min(1.0, t)))
+
+
+def cmd_dance(bus: Bus, args) -> None:
+    ids = present(bus)
+    if len(ids) < len(JOINTS):
+        sys.exit("dance needs all six joints")
+    lim = {n: (bus.read(i, MIN_LIMIT) + 60, bus.read(i, MAX_LIMIT) - 60) for n, i in ids.items()}
+    rest = {n: bus.read(i, POSITION) for n, i in ids.items()}
+    mid = {n: (lo + hi) // 2 for n, (lo, hi) in lim.items()}
+    span = {n: (hi - lo) // 2 for n, (lo, hi) in lim.items()}
+
+    def clamp(pose: dict[str, float]) -> dict[int, int]:
+        return {ids[n]: int(max(lim[n][0], min(lim[n][1], v))) for n, v in pose.items()}
+
+    def move(a: dict[str, float], b: dict[str, float], seconds: float) -> None:
+        t0 = time.monotonic()
+        while (t := (time.monotonic() - t0) / seconds) < 1:
+            k = ease(t)
+            bus.sync_write(GOAL, clamp({n: a[n] + (b[n] - a[n]) * k for n in a}))
+            time.sleep(0.02)
+        bus.sync_write(GOAL, clamp(b))
+
+    def groove(t: float) -> dict[str, float]:
+        beat = 2 * math.pi * t / 1.6  # one sway every 1.6 s
+        return {
+            "shoulder_pan": rest["shoulder_pan"] + args.pan * math.sin(beat / 2),
+            "shoulder_lift": mid["shoulder_lift"] + 0.10 * span["shoulder_lift"] * math.sin(beat),
+            "elbow_flex": mid["elbow_flex"] - 0.12 * span["elbow_flex"] * math.sin(beat),
+            "wrist_flex": mid["wrist_flex"] + 0.30 * span["wrist_flex"] * math.sin(beat + 1.0),
+            "wrist_roll": mid["wrist_roll"] + 500 * math.sin(beat / 2 + 1.5),
+            "gripper": mid["gripper"] + 0.6 * span["gripper"] * (1 if math.sin(2 * beat) > 0 else -1) * 0.8,
+        }
+
+    print("start pose: " + ", ".join(f"{n} {p}" for n, p in rest.items()))
+    for n, i in ids.items():
+        bus.write(i, GOAL, rest[n])
+        bus.write(i, GOAL_SPEED, 0)
+        bus.write(i, ACCELERATION, 0)
+        bus.write(i, TORQUE_LIMIT, args.torque)
+    for i in ids.values():
+        bus.write(i, TORQUE, 1)
+    here = {n: float(p) for n, p in rest.items()}
+    try:
+        print("rising")
+        start = groove(0.0)
+        move(here, start, 4.0)
+        here = start
+        print(f"dancing {args.seconds:.0f} s")
+        t0 = time.monotonic()
+        last_check = 0.0
+        while (t := time.monotonic() - t0) < args.seconds:
+            here = groove(t)
+            bus.sync_write(GOAL, clamp(here))
+            if t - last_check > 1.0:
+                last_check = t
+                hot = {n: bus.read(i, TEMPERATURE) for n, i in ids.items()}
+                if max(hot.values()) > 55:
+                    print(f"too warm, stopping: {hot}")
+                    break
+            time.sleep(0.02)
+    finally:
+        print("back to the start pose")
+        move(here, {n: float(p) for n, p in rest.items()}, 4.0)
+        time.sleep(0.8)
+        for i in ids.values():
+            bus.write(i, TORQUE, 0)
+        print("torque off: " + ", ".join(f"{n} {bus.read(i, POSITION)}" for n, i in ids.items()))
+
+
 def cmd_reset(bus: Bus, args) -> None:
     for name, sid in present(bus).items():
         bus.write_eeprom(sid, [(OFFSET, 0), (MIN_LIMIT, 0), (MAX_LIMIT, 4095)])
@@ -372,6 +459,10 @@ def main() -> None:
     s = sub.add_parser("watch", help="print positions")
     s.add_argument("seconds", type=float, nargs="?", default=10)
     sub.add_parser("reset", help="offsets 0, limits 0..4095")
+    s = sub.add_parser("dance", help="torque on: rise, sway, sit back down, torque off")
+    s.add_argument("seconds", type=float, nargs="?", default=20)
+    s.add_argument("--torque", type=int, default=500, help="torque limit, 1000 = full (default 500)")
+    s.add_argument("--pan", type=int, default=100, help="pan sway around where it is, steps (default 100, ~9 deg)")
     s = sub.add_parser("range", help="record each joint's travel, set offset and limits, save JSON")
     s.add_argument("seconds", type=float, nargs="?", default=60)
     s.add_argument("--out", default="so101_calibration.json")
