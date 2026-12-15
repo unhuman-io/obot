@@ -3,21 +3,22 @@
 
 Runs on its own (``python3 so101.py ...``); it needs only pyserial, not LeRobot.
 
-Indexing: new servos all answer as ID 1. Connect ONE servo to the adapter at a time
-and give it its joint's ID:
+Indexing: new servos all answer as ID 1. Add them to the bus one at a time, starting
+at the gripper, and give each new one its joint's ID; servos already given theirs
+can stay connected:
 
     so101.py setid gripper        # then wrist_roll, wrist_flex, elbow_flex, ...
 
-Calibrating, with the whole arm connected (torque stays off, move the arm by hand):
+Calibrating, with the arm connected (torque stays off, move the arm by hand):
 
-    so101.py middle               # every joint in the middle of its travel first
-    so101.py range 60             # then move each joint through its whole travel
+    so101.py range 60             # move each joint through its whole travel
 
-``middle`` sets each servo's homing offset so that the pose it is in now reads 2047.
-``range`` records the lowest and highest position of every joint, writes them into
-the servos as their position limits and saves them, with the offsets, in a JSON file
-in LeRobot's calibration layout. The wrist roll turns all the way round; it keeps
-0..4095.
+``range`` follows every joint (also across the encoder's wrap from 4095 to 0), sets
+its homing offset so the middle of the travel reads 2047, writes the two ends into
+the servo as its position limits and saves offsets and limits in a JSON file in
+LeRobot's calibration layout. Joints that were not moved keep what they had, so it
+can be run again for a few joints. The wrist roll turns all the way round; it keeps
+the limits 0..4095.
 
 Other commands: ``scan`` (find servos at every baud rate), ``show`` (what the servos
 hold), ``watch`` (positions, live), ``reset`` (offsets 0 and limits 0..4095).
@@ -122,6 +123,16 @@ class Bus:
                 found.append(r[0])  # twice if two servos share an id
         return found
 
+    def alone(self, sid: int) -> bool:
+        """False if two servos seem to answer as sid: replies collide or come twice."""
+        for _ in range(5):
+            self.send(sid, READ, bytes(POSITION))
+            r = self.reply()
+            time.sleep(0.005)
+            if r is None or r[0] != sid or self.ser.in_waiting:
+                return False
+        return True
+
     def read(self, sid: int, reg: tuple[int, int]) -> int:
         addr, size = reg
         for _ in range(3):
@@ -185,39 +196,58 @@ def name_of(sid: int) -> str:
 
 
 def present(bus: Bus) -> dict[str, int]:
-    missing = [n for n, i in JOINTS.items() if not bus.ping(i)]
+    there = {n: i for n, i in JOINTS.items() if bus.ping(i)}
+    if not there:
+        sys.exit("no joint answers; check cables and power, or run scan")
+    missing = [n for n in JOINTS if n not in there]
     if missing:
-        sys.exit(f"no answer from {', '.join(missing)}; check cables and power, or run scan")
-    return {n: i for n, i in JOINTS.items()}
+        print(f"not answering: {', '.join(missing)}")
+    return there
+
+
+def find_all(bus: Bus) -> list[tuple[int, int, int]]:
+    """(id, baud code, baud) of every servo with an id up to 20, at every baud rate."""
+    seen = []
+    for code, baud in BAUDS.items():
+        bus.baud(baud)
+        ids = {s for s in bus.broadcast_ping() if s > 20}
+        ids |= {s for s in range(21) if bus.ping(s)}
+        seen += [(s, code, baud) for s in sorted(ids)]
+    bus.baud(BAUDS[0])
+    return seen
 
 
 def cmd_scan(bus: Bus, args) -> None:
-    any_found = False
+    seen = find_all(bus)
     for baud in BAUDS.values():
-        bus.baud(baud)
-        found = set(bus.broadcast_ping())
-        for sid in range(0, 13):
-            if sid not in found and bus.ping(sid):
-                found.add(sid)
-        if found:
-            any_found = True
-            print(f"{baud:>9} baud: " + ", ".join(f"{s} ({name_of(s)})" for s in sorted(found)))
-    if not any_found:
+        here = [s for s, _, b in seen if b == baud]
+        if here:
+            print(f"{baud:>9} baud: " + ", ".join(f"{s} ({name_of(s)})" for s in here))
+    if not seen:
         print("no servo answered (power on? adapter's jumpers on B for the servo bus?)")
 
 
 def cmd_setid(bus: Bus, args) -> None:
     new = joint_id(args.joint)
-    seen = []
-    for code, baud in BAUDS.items():
-        bus.baud(baud)
-        for sid in bus.broadcast_ping():
-            seen.append((sid, code, baud))
-    if len(seen) != 1:
-        where = ", ".join(f"id {s} at {b}" for s, _, b in seen) or "none"
-        sys.exit(f"connect exactly one servo; answering: {where}")
-    sid, code, baud = seen[0]
+    seen = find_all(bus)
+    others = set(JOINTS.values()) - {new, 1}  # 1 is also every new servo's id
+    fresh = [(s, c, b) for s, c, b in seen if not (s in others and c == 0)]
+    if not fresh:
+        sys.exit(
+            "no new servo answers; "
+            + (f"{name_of(new)} already answers as {new}" if (new, 0, BAUDS[0]) in seen else "check its cable")
+        )
+    if len(fresh) > 1:
+        sys.exit("more than one servo could be the new one: " + ", ".join(f"id {s} at {b}" for s, _, b in fresh))
+    sid, code, baud = fresh[0]
+    if sid == new and code == 0:
+        print(f"servo {new} ({name_of(new)}) already has that id at 1000000 baud")
+        return
+    if sid != new and any(s == new for s, c, _ in seen if c == 0):
+        sys.exit(f"id {new} is already taken on the bus")
     bus.baud(baud)
+    if not bus.alone(sid):
+        sys.exit(f"two or more servos seem to answer as id {sid}; connect only one new servo")
     model = bus.read(sid, MODEL)
     bus.write(sid, TORQUE, 0)
     bus.write(sid, LOCK, 0)
@@ -234,6 +264,7 @@ def cmd_setid(bus: Bus, args) -> None:
     else:
         sys.exit(f"servo was id {sid} at {baud} baud; it does not answer as {new} at 1000000")
     print(f"servo (model {model}) was id {sid} at {baud} baud, now id {new} ({name_of(new)}) at 1000000 baud")
+    print("on the bus now: " + ", ".join(f"{s} ({name_of(s)})" for s in JOINTS.values() if bus.ping(s)))
 
 
 def cmd_show(bus: Bus, args) -> None:
@@ -278,52 +309,53 @@ def cmd_reset(bus: Bus, args) -> None:
         print(f"{name}: offset 0, limits 0..4095")
 
 
-def cmd_middle(bus: Bus, args) -> None:
-    for sid in present(bus).values():
-        bus.write(sid, TORQUE, 0)
-    for name, sid in JOINTS.items():
-        pos = bus.read(sid, POSITION)
-        old = from_offset(bus.read(sid, OFFSET))
-        raw = (pos + old) % 4096
-        off = max(-MAX_OFFSET, min(MAX_OFFSET, raw - HALF))
-        bus.write_eeprom(sid, [(OFFSET, to_offset(off)), (MIN_LIMIT, 0), (MAX_LIMIT, 4095)])
-        now = bus.read(sid, POSITION)
-        print(f"{name:<14} raw {raw:>5}  offset {off:>6}  reads {now:>5}")
-
-
 def cmd_range(bus: Bus, args) -> None:
     ids = present(bus)
     for sid in ids.values():
         bus.write(sid, TORQUE, 0)
-    lo = {n: bus.read(i, POSITION) for n, i in ids.items()}
-    hi = dict(lo)
+    # follow the angle the encoder sees, offset taken out, unwrapped across 4095 -> 0
+    off = {n: from_offset(bus.read(i, OFFSET)) for n, i in ids.items()}
+    last = {n: (bus.read(i, POSITION) + off[n]) % 4096 for n, i in ids.items()}
+    now = dict(last)
+    lo, hi = dict(now), dict(now)
     print("move every joint through its whole travel, gently, to both ends")
-    print("  ".join(f"{n:>17}" for n in ids))
+    print("  ".join(f"{n:>13}" for n in ids))
     end, shown = time.monotonic() + args.seconds, 0.0
     while time.monotonic() < end:
         for n, i in ids.items():
-            p = bus.read(i, POSITION)
-            lo[n], hi[n] = min(lo[n], p), max(hi[n], p)
+            raw = (bus.read(i, POSITION) + off[n]) % 4096
+            step = (raw - last[n] + 2048) % 4096 - 2048
+            last[n] = raw
+            now[n] += step
+            lo[n], hi[n] = min(lo[n], now[n]), max(hi[n], now[n])
         if time.monotonic() - shown > 0.5:
             shown = time.monotonic()
-            row = "  ".join(f"{lo[n]:>8}..{hi[n]:<7}" for n in ids)
-            print(f"{row}  {int(end - shown):>3} s left", flush=True)
-    for n in FULL_TURN:
-        lo[n], hi[n] = 0, 4095
-    small = [n for n in ids if hi[n] - lo[n] < 200]
-    if small:
-        sys.exit(f"not saved: {', '.join(small)} hardly moved; run range again")
+            row = "  ".join(f"{hi[n] - lo[n]:>13}" for n in ids)
+            print(f"{row}   travel so far, {int(end - shown):>3} s left", flush=True)
     calib = {}
+    try:
+        with open(args.out) as f:
+            calib = json.load(f)
+    except FileNotFoundError:
+        pass
     for n, i in ids.items():
-        bus.write_eeprom(i, [(MIN_LIMIT, lo[n]), (MAX_LIMIT, hi[n])])
-        calib[n] = {
-            "id": i,
-            "drive_mode": 0,
-            "homing_offset": from_offset(bus.read(i, OFFSET)),
-            "range_min": lo[n],
-            "range_max": hi[n],
-        }
-        print(f"{n:<14} {lo[n]:>5} .. {hi[n]:<5} offset {calib[n]['homing_offset']}")
+        travel = hi[n] - lo[n]
+        if travel < 200:
+            print(f"{n:<14} hardly moved ({travel}); kept as it was")
+            continue
+        if travel > 4000 and n not in FULL_TURN:
+            print(f"{n:<14} went more than a full turn ({travel}); kept as it was")
+            continue
+        middle = (lo[n] + hi[n]) // 2
+        base = middle - HALF  # the middle shall read 2047
+        offset = max(-MAX_OFFSET, min(MAX_OFFSET, (base + 2048) % 4096 - 2048))
+        low = max(0, min(4095, lo[n] - base))
+        high = max(0, min(4095, hi[n] - base))
+        if n in FULL_TURN:
+            low, high = 0, 4095
+        bus.write_eeprom(i, [(OFFSET, to_offset(offset)), (MIN_LIMIT, low), (MAX_LIMIT, high)])
+        calib[n] = {"id": i, "drive_mode": 0, "homing_offset": offset, "range_min": low, "range_max": high}
+        print(f"{n:<14} {low:>5} .. {high:<5} offset {offset:>6}  reads {bus.read(i, POSITION)} now")
     with open(args.out, "w") as f:
         json.dump(calib, f, indent=4)
     print(f"saved {args.out}")
@@ -334,14 +366,13 @@ def main() -> None:
     p.add_argument("--port", help="serial port (default: the only one there is)")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan", help="find servos at every baud rate")
-    s = sub.add_parser("setid", help="give the one connected servo a joint's id")
+    s = sub.add_parser("setid", help="give the one new servo a joint's id")
     s.add_argument("joint", help=f"{', '.join(JOINTS)} or a number")
     sub.add_parser("show", help="what the six servos hold")
     s = sub.add_parser("watch", help="print positions")
     s.add_argument("seconds", type=float, nargs="?", default=10)
     sub.add_parser("reset", help="offsets 0, limits 0..4095")
-    sub.add_parser("middle", help="the pose now reads 2047 on every joint")
-    s = sub.add_parser("range", help="record each joint's travel, write limits, save JSON")
+    s = sub.add_parser("range", help="record each joint's travel, set offset and limits, save JSON")
     s.add_argument("seconds", type=float, nargs="?", default=60)
     s.add_argument("--out", default="so101_calibration.json")
     args = p.parse_args()
