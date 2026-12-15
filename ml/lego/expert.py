@@ -50,8 +50,11 @@ class Grasp:
 
 
 class Arm:
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData):
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, offset=None):
+        """offset: the servos' calibration error per arm joint (rad), unknown to the planner:
+        a servo commanded or read as q is really at q + offset."""
         self.m, self.d = model, data
+        self.offset = np.zeros(6) if offset is None else np.append(np.asarray(offset, float), 0.0)
         self.site = model.site(SITE).id
         self.jnt = [model.joint(n).id for n in scene.ARM_JOINTS]
         self.qadr = np.array([model.jnt_qposadr[j] for j in self.jnt])
@@ -81,7 +84,7 @@ class Arm:
         x_axis = np.asarray(x_axis, float) / np.linalg.norm(x_axis)
         z_axis = np.asarray(z_axis, float) / np.linalg.norm(z_axis)
         target = np.column_stack([x_axis, np.cross(z_axis, x_axis), z_axis])
-        q = (self.d.qpos[self.qadr] if q0 is None else np.asarray(q0, float)).copy()
+        q = (self.measured() if q0 is None else np.asarray(q0, float)).copy()
         s = self._scratch
         jacp = np.zeros((3, self.m.nv))
         jacr = np.zeros((3, self.m.nv))
@@ -111,7 +114,21 @@ class Arm:
                 self.on_step()
 
     def target(self) -> np.ndarray:
-        return self.d.ctrl[self.act].copy()
+        """The servo targets, as the planner sees them."""
+        return self.d.ctrl[self.act] - self.offset
+
+    def measured(self) -> np.ndarray:
+        """The servo positions as read back (in the planner's frame, calibration error and all)."""
+        return self.d.qpos[self.qadr] - self.offset
+
+    def load(self) -> np.ndarray:
+        """The servos' load (N m), as a Feetech reports it (present load ~ motor current)."""
+        return self.d.actuator_force[self.act].copy()
+
+    def seen_site(self, noise: float = 0.001, rng=None) -> np.ndarray:
+        """Where a camera sees the point between the jaw tips: the true position, give or take."""
+        rng = rng or np.random.default_rng()
+        return self.d.site_xpos[self.site] + rng.normal(0, noise, 3)
 
     def move(self, q, speed=1.5, settle=0.15):
         """Ramp the servo targets to q at `speed` rad/s on the fastest joint, then wait."""
@@ -120,13 +137,13 @@ class Arm:
         dt = self.m.opt.timestep
         n = max(1, int(np.abs(q - q0).max() / speed / dt))
         for k in range(1, n + 1):
-            self.d.ctrl[self.act] = q0 + (q - q0) * k / n
+            self.d.ctrl[self.act] = q0 + (q - q0) * k / n + self.offset
             self.step()
         self.step(int(settle / dt))
 
     def move_line(self, pos, x_axis, z_axis, speed=0.08, gripper=None):
         """Straight line of the site to pos, solving IK along the way."""
-        p0, _ = self.site_pose(self.d.qpos[self.qadr])
+        p0, _ = self.site_pose(self.measured())
         n = max(1, int(np.linalg.norm(np.asarray(pos) - p0) / 0.005))
         q = self.target()
         for k in range(1, n + 1):
@@ -264,9 +281,71 @@ def in_hand(arm: Arm, body: str) -> bool:
     return float(np.linalg.norm(arm.d.body(body).xpos - arm.d.site_xpos[arm.site])) < 0.05
 
 
-def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -> bool:
-    """Pick one piece and drop it over bin_pos. True if it was still held over the bin."""
+TOUCH_STEP = 0.0005  # m per step when feeling for the floor
+TOUCH_LOAD = 0.04  # N m: a jump in the elbow or wrist load this big in one step is contact
+PRE_TOUCH = 0.015  # m above the planned grasp: where the camera centres the jaws again
+
+
+def centre(arm: Arm, want, x, z, corr, gripper: float, rng, iters: int = 2):
+    """Move the jaws to `want`, then let the camera say where they really are and shift by
+    the difference, `iters` times. Returns the correction (x, y only: one camera can't give
+    height; the floor touch does that)."""
+    corr = np.array(corr, float)
+    for _ in range(iters):
+        q, _ = solve(arm, want + corr, x, z)
+        q[5] = gripper
+        arm.move(q, speed=1.0, settle=0.15)
+        err = arm.seen_site(rng=rng) - want
+        corr -= [err[0], err[1], 0.0]
+    return corr
+
+
+def lowest_jaw_z(arm: Arm, q) -> float:
+    """The model's lowest point of the jaws (floor height 0) with the arm at q."""
+    m = arm.m
+    arm.site_pose(q)
+    s = arm._scratch
+    low = np.inf
+    for b in ("so101_gripper_link", "so101_moving_jaw_link"):
+        bid = m.body(b).id
+        for g in range(m.body_geomadr[bid], m.body_geomadr[bid] + m.body_geomnum[bid]):
+            if m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH or "_print_hull" not in (m.geom(g).name or ""):
+                continue
+            mid = m.geom_dataid[g]
+            v = m.mesh_vert[m.mesh_vertadr[mid] : m.mesh_vertadr[mid] + m.mesh_vertnum[mid]]
+            low = min(low, float((s.geom_xpos[g] + v @ s.geom_xmat[g].reshape(3, 3).T)[:, 2].min()))
+    return low
+
+
+def touch_down(arm: Arm, start, x, z, gripper: float, depth: float = 0.025):
+    """Lower the jaws from `start` until the servo loads jump (the tips meet the floor or a
+    piece), at most `depth`. Returns the commanded height at contact, or None."""
+    q = arm.target()
+    arm.step(int(0.25 / arm.m.opt.timestep))  # let the loads settle from the last move
+    prev = None
+    for k in range(int(depth / TOUCH_STEP)):
+        p = np.asarray(start) - [0, 0, TOUCH_STEP * k]
+        qk, _ = arm.ik(p, x, z, q0=q)
+        qk[5] = gripper
+        arm.move(qk, speed=0.08, settle=0.0)
+        arm.step(10)
+        q = qk
+        load = arm.load()[1:4]  # shoulder lift, elbow, wrist
+        # from the third step on: starting to move adds the servos' damping to the load
+        if k >= 2 and np.abs(load - prev).max() > TOUCH_LOAD:
+            return p[2]
+        prev = load
+    return None
+
+
+def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print, feel: bool = False, rng=None) -> bool:
+    """Pick one piece and drop it over bin_pos. True if it was still held over the bin.
+
+    feel: don't trust the arm's model to millimetres. The camera centres the jaws over the
+    piece (from 6 cm and again from 1.5 cm above), and the jaws are lowered until the servo
+    loads say they touch, then lifted TIP_CLEAR before closing."""
     d = arm.d
+    rng = rng or np.random.default_rng(0)
     c = choose(arm, body, piece_geoms)
     if c is None:
         log(f"{body}: no reachable grasp")
@@ -274,9 +353,25 @@ def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print) -
     _, g, site, x, z, qh, g_open, room = c
     qh[5] = g_open
     arm.move(qh, speed=1.5)
-    arm.move_line(site, x, z, speed=0.06, gripper=g_open)
+    if feel:
+        corr = centre(arm, site + [0, 0, 0.06], x, z, np.zeros(3), g_open, rng)
+        arm.move_line(site + corr + [0, 0, PRE_TOUCH], x, z, speed=0.06, gripper=g_open)
+        corr = centre(arm, site + [0, 0, PRE_TOUCH], x, z, corr, g_open, rng, iters=1)
+        start = site + corr + [0, 0, PRE_TOUCH]
+        # where the open jaws should meet the floor if the arm's model were right
+        q_g, _ = solve(arm, site, x, z)
+        q_g[5] = g_open
+        expect = site[2] - lowest_jaw_z(arm, q_g)
+        touched = touch_down(arm, start, x, z, g_open, depth=PRE_TOUCH + 0.012)
+        grasp = start.copy()
+        # the model is off by (touched - expect) in height: shift the planned grasp by that
+        grasp[2] = site[2] + ((touched - expect) if touched is not None else -0.012)
+        arm.move_line(grasp, x, z, speed=0.02, gripper=g_open)
+    else:
+        grasp = site
+        arm.move_line(site, x, z, speed=0.06, gripper=g_open)
     arm.set_gripper(CLOSED, t=0.5)
-    arm.move_line(site + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
+    arm.move_line(grasp + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
     lifted = d.body(body).xpos[2] > g.top + 0.03 and in_hand(arm, body)
     q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.11], [1, 0, 0], [0, 0, -1])
     q_bin[5] = CLOSED
@@ -299,7 +394,7 @@ def in_bin(data, body: str, k: int) -> bool:
     return abs(p[0] - x) < sx / 2 and abs(p[1] - y) < sy / 2 and p[2] < h
 
 
-def sort_all(arm: Arm, pieces, lib, log=print, tries=2) -> list[dict]:
+def sort_all(arm: Arm, pieces, lib, log=print, tries=2, feel: bool = False) -> list[dict]:
     """Clear the floor: highest piece first (the top of a pile), each into its bin.
     Returns the inventory, one entry per piece that landed in a bin."""
     m, d = arm.m, arm.d
@@ -320,7 +415,7 @@ def sort_all(arm: Arm, pieces, lib, log=print, tries=2) -> list[dict]:
         attempts[chosen] += 1
         title, category = lib.header(p.part)
         k = bin_for(category)
-        pick(arm, chosen, scene.BINS[k] + (0.0,), piece_geoms, log=log)
+        pick(arm, chosen, scene.BINS[k] + (0.0,), piece_geoms, log=log, feel=feel, rng=np.random.default_rng(len(inventory) * 7 + attempts[chosen]))
         arm.step(int(0.5 / m.opt.timestep))
         if in_bin(d, chosen, k):
             inventory.append({"part": p.part, "name": title, "category": category, "colour": lib.colours[p.colour].name, "bin": k})

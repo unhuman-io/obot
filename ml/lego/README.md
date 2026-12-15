@@ -84,6 +84,14 @@ the simulated camera where this mount holds it.
   87 % binned scattered, 88 % with half in a heap, 87 % all in one heap; 1-2 pieces in
   the wrong bin (knocked in by a neighbour); about 9 s a piece. Most of the rest are out
   of reach from where the robot stands.
+- **Kinematic errors**: with hidden calibration offsets on the arm's joints (random, typical
+  size 1, 2, 3 deg; the planner doesn't know them) the blind teacher binned 64 %, 18 % of
+  pieces (90 % without). With `feel` (`pick(..., feel=True)`): the camera centres the jaws
+  over the piece from 6 and 1.5 cm up (here the simulator's true jaw position with 1 mm of
+  noise, standing in for finding the jaws in the picture), and the jaws are lowered until
+  the elbow or wrist load jumps (0.04 N m in a 0.5 mm step; the floor gives 0.12-0.14),
+  then the planned grasp is shifted by the height error that measured: 83 %, 86 %, 81 %,
+  70 % at 0, 1, 2, 3 deg, about 13-17 s a piece instead of 9. 10 scenes of 12 each.
 - **Part classifier** (21 parts, 20 colours, 0.9 M parameters, 64 x 64 crops plus the
   crop's width in metres): trained only on lone pieces drawn from all sides it scored 85 %
   on more of the same but 12 % on crops cut from whole scenes through the re-aimed wide
