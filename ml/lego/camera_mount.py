@@ -17,7 +17,8 @@ and a channel takes the ribbon cable out at the bottom of the picture (toward th
 
 scene.py places its simulated camera from LENS, PITCH and YAW here, so they stay the same.
 
-    python camera_mount.py OUT_DIR      # writes camera_mount.stl (mm) and a picture
+    python camera_mount.py OUT_DIR      # camera_mount.stl (mm, to print) and the same in the robot frame
+    python camera_mount.py --urdf       # the mesh in description/obot3_so101 (m, base_link frame)
 """
 
 from __future__ import annotations
@@ -116,7 +117,11 @@ def build() -> m3.Manifold:
     return body
 
 
-def write_stl(man: m3.Manifold, path: Path) -> None:
+URDF_MESH = Path(__file__).resolve().parents[2] / "description/obot3_so101/meshes/base_link_camera_mount.stl"
+WHEEL_AXIS = 0.125  # base_link's height above the floor
+
+
+def write_stl(man: m3.Manifold, path: Path, header: str = "obot r1 wide camera mount, mm, robot frame") -> None:
     mesh = man.to_mesh()
     v = np.asarray(mesh.vert_properties)[:, :3]
     f = np.asarray(mesh.tri_verts)
@@ -124,7 +129,7 @@ def write_stl(man: m3.Manifold, path: Path) -> None:
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     with open(path, "wb") as fh:
-        fh.write(b"obot r1 wide camera mount, mm, robot frame".ljust(80, b" "))
+        fh.write(header.encode().ljust(80, b" ")[:80])
         fh.write(struct.pack("<I", len(f)))
         rec = np.zeros(len(f), dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))
         rec["n"], rec["v"] = n, tri
@@ -132,6 +137,11 @@ def write_stl(man: m3.Manifold, path: Path) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--urdf"]:
+        mount = build().scale((0.001, 0.001, 0.001)).translate((0, 0, -WHEEL_AXIS))
+        write_stl(mount, URDF_MESH, "obot r1 wide camera mount, m, base_link frame (ml/lego/camera_mount.py)")
+        print(f"-> {URDF_MESH}")
+        sys.exit()
     out = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
     out.mkdir(parents=True, exist_ok=True)
     part = build()

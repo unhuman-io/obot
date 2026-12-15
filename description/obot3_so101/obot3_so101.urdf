@@ -6,7 +6,8 @@
      SO-101 masses are estimates (servo 55 g, printed parts by volume), see tools/urdf_so101.py.
      left_wheel is the robot's own left (+y); the CAD model calls that side R.
      Masses marked ASSUMED in tools/urdf_export.py are not weighed (battery, hub motors, tyres, caster wheels,
-     gripper allowance).  Cables are not included.  Collision = boxes and cylinders round the big bodies. -->
+     gripper allowance).  Cables are not included.  Collision = boxes and cylinders round the big bodies.
+     Added by hand: front_camera_link and the wide camera's printed mount (ml/lego/camera_mount.py). -->
 <robot name="obot3_so101">
   <material name="alu"><color rgba="0.784 0.816 0.855 1"/></material>
   <material name="arm"><color rgba="0.275 0.471 0.784 1"/></material>
@@ -17,6 +18,7 @@
   <material name="mot"><color rgba="0.235 0.243 0.267 1"/></material>
   <material name="red"><color rgba="0.784 0.157 0.157 1"/></material>
   <material name="rubber"><color rgba="0.345 0.345 0.361 1"/></material>
+  <material name="camera_mount"><color rgba="0.9 0.5 0.1 1"/></material>
 
   <link name="base_footprint"/>
   <joint name="base_footprint_joint" type="fixed">
@@ -59,6 +61,11 @@
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry><mesh filename="meshes/base_link_stl.stl"/></geometry>
       <material name="stl"/>
+    </visual>
+    <visual>   <!-- the wide camera's printed mount, from ml/lego/camera_mount.py (not in the CAD model) -->
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_camera_mount.stl"/></geometry>
+      <material name="camera_mount"/>
     </visual>
     <collision>   <!-- battery:1 -->
       <origin xyz="-0.124019 -0.09625 -0.0313661" rpy="0 0 0"/>
@@ -259,6 +266,16 @@
   <joint name="base_camera_link_joint" type="fixed">
     <parent link="base_link"/><child link="base_camera_link"/>
     <origin xyz="0.12 4.5e-05 0.01845" rpy="0 0 0"/>
+  </joint>
+
+  <!-- The wide CSI camera ("front" in config/obot1_so101.toml) on its printed mount
+       (ml/lego/camera_mount.py): lens 75 mm left of the middle, 1 cm past the deck's front edge,
+       looking 50 deg down and 45 deg to the right at the arm's pick area. x = viewing direction.
+       Added by hand to this exported file: tools/urdf_so101.py in obot3_claude should add it too. -->
+  <link name="front_camera_link"/>
+  <joint name="front_camera_link_joint" type="fixed">
+    <parent link="base_link"/><child link="front_camera_link"/>
+    <origin xyz="0.13 0.075 0.02" rpy="0 0.872665 -0.785398"/>
   </joint>
 
   <material name="so101_print"><color rgba="0.925 0.925 0.902 1"/></material>
