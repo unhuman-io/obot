@@ -32,6 +32,12 @@ ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wris
 SHOULDER_XY = np.array([0.094, -0.101])  # the pan axis on the floor (m, robot frame)
 STALL_TORQUE = 2.94  # N m, STS3215 at 12 V
 ABS_DENSITY = 1050.0  # kg/m3
+# Contacts of a 1 g piece: MuJoCo lets a soft contact give way in proportion to the force
+# over the mass, so a piece squeezed by the gripper (about 9 N) sank 3 mm into the jaws with
+# the usual impedance (0.9-0.95). Near-1 impedance makes the contact almost rigid whatever
+# the masses (sinks ~0.02 mm); the time constant stays at twice the step, which keeps it
+# stable. A plain spring (negative solref) stiff enough was not stable at a 2 ms step.
+PLASTIC = {"solref": [0.004, 1.0], "solimp": [0.999, 0.9999, 0.001, 0.5, 2]}
 FILL = 0.4  # a brick's mass over its hull's: a 2 x 4 brick is 2.3 g, its hull would be 6 g
 
 # Common parts in a loose pile, for a start.  part number -> how often it turns up.
@@ -116,7 +122,14 @@ class Piece:
 class Options:
     torque_limit: float = 0.5  # of stall, as in config/obot1_so101.toml
     gripper_torque: float = 0.25  # of stall, for the gripper: squeezes fewer pieces out than 0.5
-    piece_friction: float = 0.5
+    piece_friction: float = 0.5  # pieces on the floor (a rubber gym mat) and on each other
+    jaw_friction: float = 0.35  # printed PLA on ABS
+    pad: float = 0.0  # m, rubber on the inner face of each jaw (0 = the bare printed jaws)
+    pad_friction: float = 1.0  # soft rubber on ABS
+    front_pitch: float = 50.0  # deg down, the wide camera re-aimed at the pick area
+    front_yaw: float = 45.0  # deg to the right (toward the arm)
+    rubber_d: float = 0.995  # impedance of the rubber: 9 N on a 1 g piece sinks about 1 mm
+    pad_soft: bool = True  # rubber gives: a softer, wider contact than the printed plastic
     kp: float = 100.0  # N m / rad: full torque at under 1 deg, the real servo barely gives under load
     kv: float = 3.0  # N m s / rad, about critical with the armature and the arm's inertia
     armature: float = 0.02  # kg m2, the gearbox as the joint sees it
@@ -175,7 +188,7 @@ def _add_robot(spec: mujoco.MjSpec, urdf: Path, opt: Options) -> None:
             body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh(m.get("filename")), pos=pos, quat=quat,
                           contype=0, conaffinity=0, group=2, density=0, rgba=colours.get(mat.get("name") if mat is not None else "", [0.7, 0.7, 0.7, 1]))
         if lname in ("so101_gripper_link", "so101_moving_jaw_link"):
-            _add_jaw_hulls(spec, body, link, meshdir)
+            _add_jaw_hulls(spec, body, link, meshdir, opt.jaw_friction)
             return
         for col in link.findall("collision"):
             pos, quat = origin(col)
@@ -230,7 +243,7 @@ def _add_robot(spec: mujoco.MjSpec, urdf: Path, opt: Options) -> None:
         a.ctrllimited = True
 
 
-def _add_jaw_hulls(spec, body, link, meshdir: Path) -> None:
+def _add_jaw_hulls(spec, body, link, meshdir: Path, jaw_friction: float) -> None:
     """Convex hulls of 6 mm slices of the printed jaw parts (and a box round the servo)."""
     vis = [v for v in link.findall("visual") if "print" in v.find("geometry/mesh").get("filename")]
     for v in vis:
@@ -244,7 +257,7 @@ def _add_jaw_hulls(spec, body, link, meshdir: Path) -> None:
             name = f"{Path(fname).stem}_hull{k}"
             spec.add_mesh(name=name, uservert=pts.flatten().tolist())
             body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, group=3, density=0, rgba=[1, 0.4, 0, 0.4],
-                          friction=[1.0, 0.01, 0.001], solref=[0.004, 1.0], priority=1)
+                          friction=[jaw_friction, 0.01, 0.001], priority=2, **PLASTIC)
     servo = [v for v in link.findall("visual") if "servo" in v.find("geometry/mesh").get("filename")]
     for v in servo:
         tris = read_stl(meshdir / v.find("geometry/mesh").get("filename"))
@@ -292,18 +305,23 @@ def _add_pieces(spec: mujoco.MjSpec, lib: ldraw.Library, opt: Options) -> list[P
         b = spec.worldbody.add_body(name=name, pos=[xy[0], xy[1], z], quat=q)
         b.add_freejoint(name=name)
         b.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"part_{number}", rgba=[*rgb, 1],
-                   density=ABS_DENSITY * FILL, friction=[opt.piece_friction, 0.005, 0.0001], solref=[0.004, 1.0])
+                   density=ABS_DENSITY * FILL, friction=[opt.piece_friction, 0.005, 0.0001], priority=1, **PLASTIC)
         pieces.append(Piece(number, colour, name))
     return pieces
 
 
-def _add_cameras(spec: mujoco.MjSpec) -> None:
+def _add_cameras(spec: mujoco.MjSpec, opt: Options) -> None:
     base = spec.body("base_link")  # z = 0 is the wheel axis, 0.125 m above the floor
     # RealSense D435 colour sensor (config/obot1_base.toml), 42.5 deg vertical at 4:3.
     base.add_camera(name="d435", pos=[0.116, 0.0325, 0.143 - 0.125], quat=look_quat([1, 0, 0]), fovy=42.5)
-    # The wide CSI camera on the Jetson: where it sits and its lens are not known yet.
-    # A guess: front of the deck, centre, looking 35 deg down, 100 deg vertical.
-    base.add_camera(name="front", pos=[0.12, 0.0, 0.15 - 0.125], quat=look_quat([np.cos(0.61), 0, -np.sin(0.61)]), fovy=100)
+    # The wide CSI camera on the Jetson (an IMX sensor, 1280 x 720), left of the D435 on the
+    # same block. Its lens, from matching 3434 features against the D435 in December's
+    # pictures: about 79 deg across and 52 high, with barrel distortion (not modelled here).
+    # As mounted it looks level (5 deg up), so it sees no floor nearer than about 40 cm.
+    # Here it is re-aimed for picking: front_pitch down and front_yaw to the right.
+    pitch, yaw = np.radians(opt.front_pitch), np.radians(-opt.front_yaw)
+    fwd = [np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), -np.sin(pitch)]
+    base.add_camera(name="front", pos=[0.12, 0.05, 0.143 - 0.125], quat=look_quat(fwd), fovy=52)
     # For pictures of the scene: from the robot's right front, above.
     spec.worldbody.add_camera(name="overview", pos=[0.55, -0.55, 0.45], quat=look_quat([-0.45, 0.5, -0.45]), fovy=50)
     spec.worldbody.add_camera(name="top", pos=[0.25, -0.12, 0.9], quat=look_quat([0, 0, -1], up=(1, 0, 0)), fovy=40)
@@ -332,9 +350,56 @@ def build(opt: Options | None = None, lib: ldraw.Library | None = None) -> tuple
     spec.worldbody.add_light(name="fill", type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, dir=[-0.3, -0.2, -1], diffuse=[0.3, 0.3, 0.3], castshadow=False)
     _add_robot(spec, URDF, opt)
     pieces = _add_pieces(spec, lib, opt)
-    _add_cameras(spec)
+    _add_cameras(spec, opt)
     model = spec.compile()
+    if opt.pad > 0:
+        _add_pads(spec, model, opt)
+        model = spec.compile()
     return model, pieces
+
+
+def _add_pads(spec: mujoco.MjSpec, model: mujoco.MjModel, opt: Options) -> None:
+    """Rubber over the last 3 cm of each jaw: those jaw hulls get a contact margin of the
+    rubber's thickness (MuJoCo keeps surfaces that far apart, so the jaw is that much fatter
+    all round the tip), rubber's friction and a softer contact."""
+    d = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, d)
+    site = model.site("so101_gripper_frame").id
+    sp, sr = d.site_xpos[site], d.site_xmat[site].reshape(3, 3)
+    for i in range(model.ngeom):
+        name = model.geom(i).name or ""
+        if "_print_hull" not in name:
+            continue
+        if (sr.T @ (d.geom_xpos[i] - sp))[2] < -0.03:
+            continue
+        g = spec.geom(name)
+        g.margin = opt.pad
+        g.friction = [opt.pad_friction, 0.02, 0.001]
+        g.priority = 3
+        g.rgba = [0.15, 0.15, 0.15, 1]
+        if opt.pad_soft:
+            g.solimp = [opt.rubber_d, opt.rubber_d, 0.001, 0.5, 2]
+    # The rubber is on the jaws' faces, not under the tips: against the floor the jaws touch
+    # with no margin. Their floor contacts become explicit pairs, the automatic ones excluded.
+    for body_name in ("so101_gripper_link", "so101_moving_jaw_link"):
+        spec.add_exclude(bodyname1="world", bodyname2=body_name)
+        b = model.body(body_name).id
+        for i in range(model.body_geomadr[b], model.body_geomadr[b] + model.body_geomnum[b]):
+            if model.geom_contype[i] == 0:
+                continue
+            spec.add_pair(geomname1=model.geom(i).name or _name_geom(spec, model, i), geomname2="floor", margin=0.0, condim=3,
+                          friction=[1.0, 1.0, 0.005, 0.0001, 0.0001], **PLASTIC)
+    spec.add_numeric(name="pad", data=[opt.pad])
+
+
+def _name_geom(spec: mujoco.MjSpec, model: mujoco.MjModel, i: int) -> str:
+    """Give an unnamed geom a name so a pair can refer to it."""
+    name = f"geom{i}"
+    for g in spec.geoms:
+        if g.name == "" and np.allclose(g.size[:3], model.geom_size[i]) and spec.body(model.body(model.geom_bodyid[i]).name) == g.parent:
+            g.name = name
+            return name
+    raise KeyError(f"geom {i} not found in the spec")
 
 
 def rest_pose(model: mujoco.MjModel) -> dict[str, float]:

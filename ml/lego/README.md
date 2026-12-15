@@ -47,19 +47,32 @@ PC MuJoCo draws on the CPU (llvmpipe, about 10 ms a 640 x 480 picture); the WSL 
 - **Reach**: pointing straight down, the gripper reaches the floor 10-24 cm from the
   shoulder axis, from the deck edge to about 34 cm ahead. Pieces under the deck front are
   out of reach: the robot has to back up.
-- **Cameras**: the D435, 14 cm up and level, sees nothing nearer than about 50 cm, so none
-  of the pick area. The wide CSI camera's place and lens are guesses in `scene.py`.
-- **Teacher**: 72 % of reachable pieces picked over 8 scenes with the jaw tips 0.5 mm off
-  the floor and the gripper at a quarter of stall torque (deeper and gentler both helped).
-  By part over 36 scenes: 2 x 4 and 2 x 2 bricks 43/43, long bricks and plates 80-90 %,
-  1 x 1 plates, tiles, 2 x 3 plates and the round 1 x 1 brick 20-30 %: the stock jaws are
-  rounded at the tips, so a flat piece touches only their last 3 mm and squeezes out.
+- **Cameras**: the D435, 14 cm up and level, sees nothing nearer than about 50 cm. The
+  wide CSI camera (an IMX sensor left of the D435, 1280 x 720) measured from 3434 features
+  matched against the D435 in December's pictures: about 79 x 52 deg with barrel
+  distortion, aimed level (5 deg up), so it too sees no floor nearer than about 40 cm.
+  Re-aimed 45-50 deg down and 45 deg to the right it sees about 90 % of the pick area (an
+  8 mm piece is 25-40 px across); on a post 15 cm higher, 60 deg down, all of it.
+  `scene.py` has it re-aimed (`front_pitch`, `front_yaw`); distortion is not modelled.
+- **Contacts**: a 1 g piece squeezed by the gripper sank 3 mm into the jaws with MuJoCo's
+  usual soft contacts, which made grasps succeed by wedging. Pieces and jaws now use
+  near-rigid impedance (0.999-0.9999). Every number before that change was wrong.
+- **Teacher**: 94 % of reachable pieces picked over 36 scenes (bricks 96 %, flat and
+  small pieces 90 %) with the bare jaws (PLA on ABS, friction 0.35), the tips 0.5 mm off
+  the floor and the gripper at a quarter of stall torque.
+- **Rubber on the jaws** (modelled as a contact layer over the last 3 cm of the jaw faces,
+  not under the tips): 1.5 mm firm 88 %, 1.5 mm soft 81 %, 3 mm 84 %. It does not help
+  here, and thick or soft rubber hurts flat pieces: it holds the jaws off the piece's
+  lower edge. The simulation models rubber crudely (no real deformation), and slips while
+  carrying fast are where rubber should pay off on the real arm. If used: thin, firm, on
+  the inner faces only, leaving the tips bare so they still get within 0.5 mm of the floor.
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
 ## Next
 
-- The wide camera's place and lens, then its pictures in the scene.
-- Grasps for flat pieces: tilted approaches, sliding a jaw under, or Lego fingertips.
+- The wide camera re-aimed on r1, then calibrated where it points (the arm can carry a
+  marker round its view), and its distortion in the simulated pictures.
+- Rubber on the real jaws, and a carrying test (shaking) in the simulation.
 - Piles: pieces on top of each other, picked from the top.
 - Bins on the deck, the inventory, the part classifier.

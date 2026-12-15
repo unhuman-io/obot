@@ -29,8 +29,15 @@ CLOSED = -0.17
 IK_JOINTS = scene.ARM_JOINTS[:5]
 
 
-def gripper_for_gap(gap: float) -> float:
-    return float(np.clip((gap * 1000 - 15.6) / 73.0, CLOSED, 0.7))
+def gripper_for_gap(gap: float, pad: float = 0.0) -> float:
+    return float(np.clip(((gap + 2 * pad) * 1000 - 15.6) / 73.0, CLOSED, 0.7))
+
+
+def pad_of(model) -> float:
+    try:
+        return float(model.numeric("pad").data[0])
+    except KeyError:
+        return 0.0
 
 
 @dataclass
@@ -158,7 +165,7 @@ def plan_grasp(model, data, body: str, across_long=False) -> Grasp | None:
     return Grasp(centre, closing, width, top)
 
 
-def grasp_frames(g: Grasp):
+def grasp_frames(g: Grasp, pad: float = 0.0):
     """Site position for a grasp, for both ways round the jaws can face."""
     down = np.array([0.0, 0, -1])
     tip_bottom = max(TIP_CLEAR, g.top - GRASP_DEPTH)
@@ -166,7 +173,7 @@ def grasp_frames(g: Grasp):
     for sign in (1.0, -1.0):
         x = sign * g.closing
         y = np.cross(down, x)
-        site = g.site_pos - x * (FIXED_FACE - g.width / 2 - 0.0015) - y * FINGER_Y
+        site = g.site_pos - x * (FIXED_FACE - pad - g.width / 2 - 0.0015) - y * FINGER_Y
         site = np.array([site[0], site[1], z])
         yield site, x, down
 
@@ -224,8 +231,9 @@ def choose(arm: Arm, body: str, piece_geoms: dict[str, int]):
         g = plan_grasp(m, d, body, across_long)
         if g is None:
             continue
-        g_open = gripper_for_gap(g.width + 0.010)
-        for site, x, z in grasp_frames(g):
+        pad = pad_of(m)
+        g_open = gripper_for_gap(g.width + 0.010, pad)
+        for site, x, z in grasp_frames(g, pad):
             q, e = solve(arm, site, x, z)
             if e > 0.0015:
                 continue
