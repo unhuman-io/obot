@@ -23,8 +23,8 @@ the limits 0..4095.
 Other commands: ``scan`` (find servos at every baud rate), ``show`` (what the servos
 hold), ``watch`` (positions, live), ``reset`` (offsets 0 and limits 0..4095).
 
-Only ``dance`` turns torque on: it rises from the pose the arm is in, sways for a
-while at reduced torque, goes back to that pose and turns torque off again.
+Only ``dance`` and ``throw`` turn torque on: they rise from the pose the arm is in,
+move at reduced torque, go back to that pose and turn torque off again.
 """
 
 from __future__ import annotations
@@ -323,71 +323,158 @@ def ease(t: float) -> float:
     return 0.5 - 0.5 * math.cos(math.pi * max(0.0, min(1.0, t)))
 
 
-def cmd_dance(bus: Bus, args) -> None:
-    ids = present(bus)
-    if len(ids) < len(JOINTS):
-        sys.exit("dance needs all six joints")
-    lim = {n: (bus.read(i, MIN_LIMIT) + 60, bus.read(i, MAX_LIMIT) - 60) for n, i in ids.items()}
-    rest = {n: bus.read(i, POSITION) for n, i in ids.items()}
-    mid = {n: (lo + hi) // 2 for n, (lo, hi) in lim.items()}
-    span = {n: (hi - lo) // 2 for n, (lo, hi) in lim.items()}
+STEPS_PER_DEG = 4096 / 360
 
-    def clamp(pose: dict[str, float]) -> dict[int, int]:
-        return {ids[n]: int(max(lim[n][0], min(lim[n][1], v))) for n, v in pose.items()}
 
-    def move(a: dict[str, float], b: dict[str, float], seconds: float) -> None:
-        t0 = time.monotonic()
+class Show:
+    """Torque on at the pose the arm is in, moves kept 60 steps inside the limits, and
+    on the way out back to that pose and torque off."""
+
+    def __init__(self, bus: Bus, torque: int):
+        self.bus, self.torque = bus, torque
+        self.ids = present(bus)
+        if len(self.ids) < len(JOINTS):
+            sys.exit("needs all six joints")
+        self.lim = {n: (bus.read(i, MIN_LIMIT) + 60, bus.read(i, MAX_LIMIT) - 60) for n, i in self.ids.items()}
+        self.rest = {n: float(bus.read(i, POSITION)) for n, i in self.ids.items()}
+        self.mid = {n: (lo + hi) / 2 for n, (lo, hi) in self.lim.items()}
+        self.span = {n: (hi - lo) / 2 for n, (lo, hi) in self.lim.items()}
+        self.here = dict(self.rest)
+
+    def clamp(self, pose: dict[str, float]) -> dict[int, int]:
+        return {self.ids[n]: int(max(self.lim[n][0], min(self.lim[n][1], v))) for n, v in pose.items()}
+
+    def go(self, pose: dict[str, float]) -> None:
+        self.here = dict(pose)
+        self.bus.sync_write(GOAL, self.clamp(pose))
+
+    def move(self, b: dict[str, float], seconds: float) -> None:
+        a, t0 = dict(self.here), time.monotonic()
+        b = {**a, **b}
         while (t := (time.monotonic() - t0) / seconds) < 1:
             k = ease(t)
-            bus.sync_write(GOAL, clamp({n: a[n] + (b[n] - a[n]) * k for n in a}))
+            self.go({n: a[n] + (b[n] - a[n]) * k for n in a})
             time.sleep(0.02)
-        bus.sync_write(GOAL, clamp(b))
+        self.go(b)
 
-    def groove(t: float) -> dict[str, float]:
-        beat = 2 * math.pi * t / 1.6  # one sway every 1.6 s
-        return {
-            "shoulder_pan": rest["shoulder_pan"] + args.pan * math.sin(beat / 2),
-            "shoulder_lift": mid["shoulder_lift"] + 0.10 * span["shoulder_lift"] * math.sin(beat),
-            "elbow_flex": mid["elbow_flex"] - 0.12 * span["elbow_flex"] * math.sin(beat),
-            "wrist_flex": mid["wrist_flex"] + 0.30 * span["wrist_flex"] * math.sin(beat + 1.0),
-            "wrist_roll": mid["wrist_roll"] + 500 * math.sin(beat / 2 + 1.5),
-            "gripper": mid["gripper"] + 0.6 * span["gripper"] * (1 if math.sin(2 * beat) > 0 else -1) * 0.8,
-        }
+    def too_warm(self) -> bool:
+        hot = {n: self.bus.read(i, TEMPERATURE) for n, i in self.ids.items()}
+        if max(hot.values()) > 55:
+            print(f"too warm, stopping: {hot}")
+            return True
+        return False
 
-    print("start pose: " + ", ".join(f"{n} {p}" for n, p in rest.items()))
-    for n, i in ids.items():
-        bus.write(i, GOAL, rest[n])
-        bus.write(i, GOAL_SPEED, 0)
-        bus.write(i, ACCELERATION, 0)
-        bus.write(i, TORQUE_LIMIT, args.torque)
-    for i in ids.values():
-        bus.write(i, TORQUE, 1)
-    here = {n: float(p) for n, p in rest.items()}
-    try:
+    def __enter__(self) -> Show:
+        print("start pose: " + ", ".join(f"{n} {p:.0f}" for n, p in self.rest.items()))
+        for n, i in self.ids.items():
+            self.bus.write(i, GOAL, int(self.rest[n]))
+            self.bus.write(i, GOAL_SPEED, 0)
+            self.bus.write(i, ACCELERATION, 0)
+            self.bus.write(i, TORQUE_LIMIT, self.torque)
+        for i in self.ids.values():
+            self.bus.write(i, TORQUE, 1)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        print("back to the start pose")
+        self.move(self.rest, 4.0)
+        time.sleep(0.8)
+        for i in self.ids.values():
+            self.bus.write(i, TORQUE, 0)
+        print("torque off: " + ", ".join(f"{n} {self.bus.read(i, POSITION)}" for n, i in self.ids.items()))
+
+
+def cmd_dance(bus: Bus, args) -> None:
+    with Show(bus, args.torque) as show:
+        mid, span, rest = show.mid, show.span, show.rest
+
+        def groove(t: float) -> dict[str, float]:
+            beat = 2 * math.pi * t / 1.6  # one sway every 1.6 s
+            return {
+                "shoulder_pan": rest["shoulder_pan"] + args.pan * math.sin(beat / 2),
+                "shoulder_lift": mid["shoulder_lift"] + 0.10 * span["shoulder_lift"] * math.sin(beat),
+                "elbow_flex": mid["elbow_flex"] - 0.12 * span["elbow_flex"] * math.sin(beat),
+                "wrist_flex": mid["wrist_flex"] + 0.30 * span["wrist_flex"] * math.sin(beat + 1.0),
+                "wrist_roll": mid["wrist_roll"] + 500 * math.sin(beat / 2 + 1.5),
+                "gripper": mid["gripper"] + 0.48 * span["gripper"] * (1 if math.sin(2 * beat) > 0 else -1),
+            }
+
         print("rising")
-        start = groove(0.0)
-        move(here, start, 4.0)
-        here = start
+        show.move(groove(0.0), 4.0)
         print(f"dancing {args.seconds:.0f} s")
-        t0 = time.monotonic()
-        last_check = 0.0
+        t0, checked = time.monotonic(), 0.0
         while (t := time.monotonic() - t0) < args.seconds:
-            here = groove(t)
-            bus.sync_write(GOAL, clamp(here))
-            if t - last_check > 1.0:
-                last_check = t
-                hot = {n: bus.read(i, TEMPERATURE) for n, i in ids.items()}
-                if max(hot.values()) > 55:
-                    print(f"too warm, stopping: {hot}")
+            show.go(groove(t))
+            if t - checked > 1.0:
+                checked = t
+                if show.too_warm():
                     break
             time.sleep(0.02)
-    finally:
-        print("back to the start pose")
-        move(here, {n: float(p) for n, p in rest.items()}, 4.0)
-        time.sleep(0.8)
-        for i in ids.values():
-            bus.write(i, TORQUE, 0)
-        print("torque off: " + ", ".join(f"{n} {bus.read(i, POSITION)}" for n, i in ids.items()))
+
+
+def cmd_throw(bus: Bus, args) -> None:
+    """Pretend to pick up ping pong balls in front and throw them.
+
+    Directions as the SO-101 is calibrated here: the shoulder lift rests at its low end
+    (folded back), so up its range is forward; the elbow rests at its high end
+    (folded), so up its range bends the forearm down; the middle of every range is
+    the arm standing up with the forearm pointing forward. The gripper rests closed,
+    at its low end.
+    """
+    with Show(bus, args.torque) as show:
+        mid, rest, lim = show.mid, show.rest, show.lim
+        d = STEPS_PER_DEG
+        pan = rest["shoulder_pan"]
+        shut, wide = lim["gripper"][0] + 60, lim["gripper"][0] + 0.8 * (lim["gripper"][1] - lim["gripper"][0])
+        holding = lim["gripper"][0] + 0.25 * (lim["gripper"][1] - lim["gripper"][0])  # a ball in it
+        ready = {**mid, "shoulder_pan": pan, "wrist_roll": mid["wrist_roll"], "gripper": shut}
+        print("standing up")
+        show.move(ready, 4.0)
+        for ball in range(args.balls):
+            side = 1 if ball % 2 else -1
+            print(f"ball {ball + 1}")
+            # look down at a ball in front, a little to one side, and open the hand
+            show.move({"shoulder_pan": pan + side * args.pan, "wrist_flex": mid["wrist_flex"], "gripper": wide}, 0.8)
+            show.move(
+                {
+                    "shoulder_lift": mid["shoulder_lift"] + args.reach * d,
+                    "elbow_flex": mid["elbow_flex"] + 1.5 * args.reach * d,
+                },
+                1.2,
+            )
+            time.sleep(0.3)
+            show.move({"gripper": holding}, 0.4)  # grab it
+            time.sleep(0.2)
+            # lift it and wind up: upper arm back a little, forearm up over the shoulder
+            show.move(
+                {
+                    "shoulder_pan": pan - side * args.pan,
+                    "shoulder_lift": mid["shoulder_lift"] - 10 * d,
+                    "elbow_flex": mid["elbow_flex"] - 70 * d,
+                    "wrist_flex": mid["wrist_flex"] - 35 * d,
+                    "wrist_roll": mid["wrist_roll"] + side * 30 * d,
+                },
+                1.2,
+            )
+            time.sleep(0.25)
+            # throw: everything forward fast, let go half way
+            fling = {
+                "shoulder_lift": mid["shoulder_lift"] + 15 * d,
+                "elbow_flex": mid["elbow_flex"] + 10 * d,
+                "wrist_flex": mid["wrist_flex"] + 40 * d,
+            }
+            a, t0 = dict(show.here), time.monotonic()
+            while (t := (time.monotonic() - t0) / args.flick) < 1:
+                k = ease(t)
+                pose = {n: a[n] + (fling[n] - a[n]) * k for n in fling}
+                pose["gripper"] = wide if t > 0.45 else holding
+                show.go({**show.here, **pose})
+                time.sleep(0.01)
+            show.go({**show.here, **fling, "gripper": wide})
+            time.sleep(0.5)  # watch it fly
+            show.move({**ready, "gripper": shut}, 1.0)
+            if show.too_warm():
+                break
 
 
 def cmd_reset(bus: Bus, args) -> None:
@@ -463,6 +550,12 @@ def main() -> None:
     s.add_argument("seconds", type=float, nargs="?", default=20)
     s.add_argument("--torque", type=int, default=500, help="torque limit, 1000 = full (default 500)")
     s.add_argument("--pan", type=int, default=100, help="pan sway around where it is, steps (default 100, ~9 deg)")
+    s = sub.add_parser("throw", help="torque on: pretend to pick up balls and throw them")
+    s.add_argument("balls", type=int, nargs="?", default=3)
+    s.add_argument("--torque", type=int, default=600, help="torque limit, 1000 = full (default 600)")
+    s.add_argument("--pan", type=int, default=80, help="pan to either side of where it is, steps (default 80, ~7 deg)")
+    s.add_argument("--reach", type=float, default=20, help="lean forward to pick up, degrees (default 20)")
+    s.add_argument("--flick", type=float, default=0.35, help="seconds the throw takes (default 0.35)")
     s = sub.add_parser("range", help="record each joint's travel, set offset and limits, save JSON")
     s.add_argument("seconds", type=float, nargs="?", default=60)
     s.add_argument("--out", default="so101_calibration.json")
