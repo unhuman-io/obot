@@ -17,6 +17,7 @@ obot_test(test_drivers)
 obot_test(test_setpoint_filter)
 obot_test(test_config)
 obot_test(test_runtime)
+obot_test(test_feetech)
 
 # The shipped robot configuration must load and fit its buses.
 add_test(NAME config_obot3_check
@@ -27,6 +28,8 @@ add_test(NAME config_obot1_check
 
 add_test(NAME config_obot1_base_check
          COMMAND obot-rtd --check --config ${PROJECT_SOURCE_DIR}/../config/obot1_base.toml)
+add_test(NAME config_obot1_so101_check
+         COMMAND obot-rtd --check --config ${PROJECT_SOURCE_DIR}/../config/obot1_so101.toml)
 add_test(NAME config_tv_check
          COMMAND obot-rtd --check --config ${PROJECT_SOURCE_DIR}/../config/tv.toml)
 add_test(NAME config_bench_wheel_check
@@ -39,6 +42,10 @@ add_test(NAME daemon_sim_smoke
 add_test(NAME daemon_sim_smoke_obot1
          COMMAND obot-rtd --sim --no-rt --duration 2 --shm-name obot_ctest_smoke1
                  --config ${PROJECT_SOURCE_DIR}/../config/obot1.toml)
+
+add_test(NAME daemon_sim_smoke_obot1_so101
+         COMMAND obot-rtd --sim --no-rt --duration 2 --shm-name obot_ctest_smoke_so101
+                 --config ${PROJECT_SOURCE_DIR}/../config/obot1_so101.toml)
 
 add_executable(test_nav test_nav.cpp)
 target_link_libraries(test_nav PRIVATE obot_nav obot_test_main obot_warnings)

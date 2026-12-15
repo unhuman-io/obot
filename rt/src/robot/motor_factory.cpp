@@ -1,10 +1,13 @@
 #include "obot/robot/motor_factory.h"
 
 #include <algorithm>
+#include <map>
 #include <stdexcept>
 
 #include <motor_can.h>
 #include <motor_manager.h>
+
+#include "obot/actuator/feetech.h"
 
 namespace obot::robot {
 
@@ -66,12 +69,31 @@ std::shared_ptr<sim::SimMotor> make_sim_motor(const JointConfig& joint, const Ro
 
 OpenedMotors open_motors(const RobotConfig& config) {
     OpenedMotors out;
+    // One FeetechBus per serial line, with all of its joints' servos.
+    std::map<int, std::shared_ptr<actuator::feetech::FeetechBus>> feetech;
+    for (size_t b = 0; b < config.buses.size(); ++b) {
+        const BusConfig& bus = config.buses[b];
+        if (!bus.feetech || bus.interface == "sim") continue;
+        std::vector<actuator::feetech::ServoConfig> servos;
+        for (const JointConfig& joint : config.joints) {
+            if (joint.bus_index == static_cast<int>(b)) servos.push_back({joint.id, joint.torque_limit});
+        }
+        try {
+            feetech[static_cast<int>(b)] =
+                actuator::feetech::open_bus(bus.serial, static_cast<int>(bus.bitrate), std::move(servos));
+        } catch (const std::exception& e) {
+            throw std::runtime_error("bus " + bus.name + ": " + e.what());
+        }
+    }
     for (const JointConfig& joint : config.joints) {
         const BusConfig& bus = config.buses[static_cast<size_t>(joint.bus_index)];
         if (bus.interface == "sim") {
             auto motor = make_sim_motor(joint, config);
             out.simulated.push_back(motor.get());
             out.motors.push_back(std::move(motor));
+        } else if (bus.feetech) {
+            out.motors.push_back(
+                std::make_shared<actuator::feetech::FeetechMotor>(joint.name, feetech.at(joint.bus_index), joint.id));
         } else if (bus.interface == "usbrt") {
             out.motors.push_back(open_usb_motor(joint.usb_name));
         } else {

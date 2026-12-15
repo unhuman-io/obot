@@ -122,6 +122,12 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         get(ctx, *t, where, "bitrate", b.bitrate);
         get(ctx, *t, where, "data_bitrate", b.data_bitrate);
         b.usb = b.interface == "usbrt";
+        if (b.interface.rfind("feetech:", 0) == 0) {
+            b.feetech = true;
+            b.serial = b.interface.substr(8);
+            if (b.serial.empty()) ctx.fail(where, "'interface' \"feetech:\" needs the serial port after the colon");
+            if (!t->contains("bitrate")) b.bitrate = 1'000'000;
+        }
         if (b.name.empty()) ctx.fail("[[bus]]", "'name' is required");
         if (b.interface.empty()) ctx.fail(where, "'interface' is required");
         if (b.bitrate <= 0 || b.data_bitrate <= 0) ctx.fail(where, "bit rates must be positive");
@@ -176,13 +182,17 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
                     "kd_max",
                     "temperature_max",
                     "sim",
-                    "usb_name"});
+                    "usb_name",
+                    "torque_limit"});
         get(ctx, *t, where, "bus", j.bus);
         std::string driver = "obot";
         get(ctx, *t, where, "driver", driver);
-        // Every actuator runs the obot-controller firmware; the key is accepted so that
-        // existing files keep loading.
-        if (driver != "obot") ctx.fail(where, "unknown driver '" + driver + "' (only \"obot\" exists)");
+        // "obot": the obot-controller firmware; "feetech": Feetech STS serial bus servos.
+        if (driver != "obot" && driver != "feetech") {
+            ctx.fail(where, "unknown driver '" + driver + "' (\"obot\" or \"feetech\")");
+        }
+        j.feetech = driver == "feetech";
+        get(ctx, *t, where, "torque_limit", j.torque_limit);
         get(ctx, *t, where, "id", j.id);
         j.usb_name = j.name;
         get(ctx, *t, where, "usb_name", j.usb_name);
@@ -236,8 +246,21 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         }
         if (j.bus_index < 0) ctx.fail(where, "bus '" + j.bus + "' is not defined");
         const BusConfig& bus = c.buses[static_cast<size_t>(j.bus_index)];
-        if (j.id < 1 || j.id > 126) ctx.fail(where, "id must be 1..126");  // 127 is the enumeration broadcast
-        if (!bus.fd && !bus.usb) ctx.fail(where, "the actuators need a CAN FD bus (fd = true)");
+        if (j.feetech != bus.feetech) {
+            ctx.fail(where, j.feetech ? "driver \"feetech\" needs a bus with interface \"feetech:<port>\""
+                                      : "a \"feetech:\" bus takes only joints with driver = \"feetech\"");
+        }
+        if (j.feetech) {
+            if (j.id < 0 || j.id > 253) ctx.fail(where, "id must be 0..253");
+            if (!j.drive_position) {
+                ctx.fail(where, "a feetech servo runs its own position loop: position_controller = \"drive\"");
+            }
+            if (!(j.torque_limit > 0 && j.torque_limit <= 1)) ctx.fail(where, "torque_limit must be in (0, 1]");
+            if (j.continuous) ctx.fail(where, "a feetech servo in position mode is not continuous");
+        } else {
+            if (j.id < 1 || j.id > 126) ctx.fail(where, "id must be 1..126");  // 127 is the enumeration broadcast
+            if (!bus.fd && !bus.usb) ctx.fail(where, "the actuators need a CAN FD bus (fd = true)");
+        }
         if (j.output_encoder && !j.continuous) {
             // Position commands go to the drive in the motor encoder's frame, which is not
             // related to the output encoder's until the two are aligned.
@@ -366,8 +389,9 @@ std::vector<BusLoad> bus_loads(const RobotConfig& config) {
         l.frames += 2;
     }
     for (size_t i = 0; i < loads.size(); ++i) {
-        // USB is not limited by bit time the way CAN is; only CAN buses carry a budget.
-        if (config.buses[i].usb) loads[i].busy_s = 0;
+        // USB is not limited by bit time the way CAN is, and a Feetech line runs at its own
+        // pace in its own thread; only CAN buses carry a budget.
+        if (config.buses[i].usb || config.buses[i].feetech) loads[i].busy_s = 0;
         loads[i].load = loads[i].busy_s / (config.period_us * 1e-6);
     }
     return loads;

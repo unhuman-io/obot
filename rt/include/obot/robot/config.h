@@ -17,6 +17,10 @@ struct BusConfig {
     // motor-realtime.
     std::string interface;
     bool usb = false;  // configured as "usbrt" (kept when the interface is overridden for simulation)
+    // "feetech:<serial port>": Feetech STS serial bus servos (the SO-101 arm) through
+    // obot's own driver (obot/actuator/feetech.h); bitrate is the line's baud rate.
+    bool feetech = false;  // kept when the interface is overridden for simulation
+    std::string serial;    // the port
     bool fd = true;
     double bitrate = 1'000'000;
     double data_bitrate = 5'000'000;
@@ -26,8 +30,10 @@ struct JointConfig {
     std::string name;
     std::string bus;
     int id = 1;
-    int bus_index = 0;     // filled in by the loader
-    std::string usb_name;  // on a "usbrt" bus: the board's name, defaults to the joint name
+    int bus_index = 0;          // filled in by the loader
+    std::string usb_name;       // on a "usbrt" bus: the board's name, defaults to the joint name
+    bool feetech = false;       // driver = "feetech"
+    float torque_limit = 0.5f;  // feetech: of the servo's stall torque, set in the servo
 
     actuator::Transmission transmission;
     bool idle_damped = true;

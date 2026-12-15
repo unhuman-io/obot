@@ -98,10 +98,10 @@ any mode and is never displaced by another request.
 
 ### Actuators
 
-Every actuator runs the obot-controller firmware and is reached through the
-[motor-realtime](https://github.com/unhuman-io/motor-realtime) library, which is built
-into `obot-rtd` from the submodule `rt/third_party/motor-realtime`. The daemon contains
-no protocol code of its own: it fills in the firmware's `MotorCommand`, hands it to the
+Every actuator but the SO-101 arm's servos runs the obot-controller firmware and is reached
+through the [motor-realtime](https://github.com/unhuman-io/motor-realtime) library, which is
+built into `obot-rtd` from the submodule `rt/third_party/motor-realtime`. For those the
+daemon contains no protocol code of its own: it fills in the firmware's `MotorCommand`, hands it to the
 library's `Motor` for that actuator, and takes the `MotorStatus` the library read. A
 change of transport or wire format is made in motor-realtime, followed by moving the
 submodule to that commit.
@@ -111,6 +111,23 @@ submodule to that commit.
 | a CAN FD interface, e.g. `can0` | `MotorCAN` | the joint's `id` on that interface |
 | `usbrt` | `Motor` on the `usb_rt` kernel driver | the board's name (`usb_name`, default: the joint's name) |
 | `sim` | a simulated `Motor` inside the daemon | - |
+| `feetech:<serial port>` | `FeetechMotor` inside the daemon (`obot/actuator/feetech.h`) | the servo's `id` on that line |
+
+**Feetech servos (the SO-101 arm).** The STS3215 servos share one half-duplex serial line at
+1 Mbit/s (`bitrate`), too slow for an exchange every cycle, so the daemon owns the line in a
+thread of its own: about every 5 ms it sends all goal positions in one SYNC WRITE and reads
+all positions back with SYNC READ (or one READ per servo if they do not answer it). Each
+joint's `FeetechMotor` only swaps numbers with that thread, so the realtime loop never waits
+on the line; it hands out a status as fresh every cycle while the newest is younger than 50
+ms, and none after that (the communication watchdog then faults). Such joints take
+`driver = "feetech"` and `position_controller = "drive"`: the servo runs its own position
+loop, and `kp`, `kd` and velocity and torque modes are not available (asking for them
+faults the joint). Idle turns the torque off; the arm goes limp. `torque_limit` (of the
+stall torque) is written into each servo at start, and the thread turns a servo's torque
+off and latches a fault when the daemon's commands stop for 200 ms or the servo reports an
+overload, overheating or overcurrent. Positions are radians from step 2048, the middle of
+the travel set with `python/src/obot/so101.py range`. `config/obot1_so101.toml` is r1 with
+the arm; the servos are set up (ids, offsets, limits) with `so101.py`, not by the daemon.
 
 What the daemon adds is the joint's view: position and impedance use the firmware's STATE
 controller with gains converted to motor units, velocity uses VELOCITY, torque uses

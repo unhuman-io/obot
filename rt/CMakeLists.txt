@@ -86,6 +86,7 @@ if(OBOT_RT_SANITIZE)
 endif()
 
 add_library(obot_rt STATIC
+  src/actuator/feetech.cpp
   src/actuator/obot_driver.cpp
   src/ipc/layout_json.cpp
   src/ipc/shm_region.cpp

@@ -17,7 +17,8 @@ struct OpenedMotors {
     std::vector<sim::SimMotor*> simulated;       // those of them that are simulated
 };
 
-// Joints on a "sim" bus get simulated motors, on a "usbrt" bus the board with their name
+// Joints on a "sim" bus get simulated motors, on a "feetech:" bus the servo with their id
+// (one FeetechBus per line, shared), on a "usbrt" bus the board with their name
 // (locked for this process: motor_util honours the same lock), otherwise the node with
 // their id on that CAN interface. Throws std::runtime_error when a motor is not there,
 // naming it and, for USB, the boards that are.
