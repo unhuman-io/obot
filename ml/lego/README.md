@@ -40,6 +40,12 @@ MUJOCO_GL=egl ~/venvs/obot-sim/bin/python crops.py ~/obot-data/lego/crops_train.
 MUJOCO_GL=egl ~/venvs/obot-sim/bin/python see.py ~/obot-data/lego/scenes_val.npz 40           # whole-scene crops
 ~/venvs/obot-ml/bin/python parts_net.py eval ~/obot-data/lego/parts1/parts_net.pt ~/obot-data/lego/scenes_val.npz
 ~/venvs/obot-sim/bin/python camera_mount.py OUT_DIR   # the wide camera's mount, STL (needs manifold3d)
+# the detector, and sorting from the picture alone (obot-ml also needs mujoco and manifold3d)
+WORKERS=8 MUJOCO_GL=egl ~/venvs/obot-sim/bin/python detect_data.py ~/obot-data/lego/detect_train 6000 200000
+~/venvs/obot-ml/bin/python detect_net.py train ~/obot-data/lego/detect_train ~/obot-data/lego/detect_val ~/obot-data/lego/detect1 25
+MUJOCO_GL=egl ~/venvs/obot-ml/bin/python detect_net.py eval ~/obot-data/lego/detect1/detect_net.pt ~/obot-data/lego/detect_val
+MUJOCO_GL=egl ~/venvs/obot-ml/bin/python calibrate.py DETECT_NET.pt 10 0,1,2      # camera + joint offsets from the arm
+MUJOCO_GL=egl ~/venvs/obot-ml/bin/python seeing.py DETECT_NET.pt PARTS_NET.pt 10 0,1,2 --modes=armcal,truth > OUT.jsonl
 ```
 
 ## The wide camera's mount (`camera_mount.py`)
@@ -103,15 +109,51 @@ the simulated camera where this mount holds it.
   to the D435 (18 cm away, 2-3 x the pixels; reachable, tested in simulation) or put down
   turned and grasped again. The worst mix-ups are the near twins: tile and plate (studs
   or not), slope and brick seen from behind.
+- **Detector** (`detect_net.py`, 3 M parameters, one pass over the wide camera's picture
+  shrunk to 640 x 360): finds each piece's top middle, its top's height, which way to grip
+  it and how wide it is, and the point between the jaw tips. Trained on 24 k pictures of
+  6000 randomized scenes (four each: the arm folded, and hovering just over the pieces as
+  when picking; `detect_data.py`); it learned the training scenes by heart after 11
+  epochs, so more scenes are next. On 1192 pictures of 300 unseen scenes: 84 % of the
+  pieces showing 40 px or more found, 1.5 false finds a picture; on the floor 1.1 mm off
+  (90 % within 3.9 mm) with the camera's true pose, 11 mm with the pose the mount should
+  give (it is off by a few mm and degrees); top height 0.6 mm, grip direction 3 deg, width
+  0.3 mm; the jaws 2 px (0.7 mm) off, missed in 11 % of pictures, and in 1 % mistaken for
+  something else.
+- **The camera's view and the jaws**: aimed 50 deg down, the top of the picture is 1.5 cm
+  over the floor at the far edge of the pick area, so the jaws are seen low down: they are
+  centred at 1.5 cm over the piece (twice). Seen on its ray at the height the arm thinks it
+  is at, the jaws' position is moved along the ray once the floor touch says how far off
+  that height was. The jaws are looked for only near where the arm thinks they are
+  (25 px once calibrated): searched over the whole picture, the detector's wrong finds
+  sent 23 % of the grasps more than 6 mm astray.
+- **Calibration with the arm** (`calibrate.py`, no marker): the jaws go to up to 30 spots
+  in view pointing down, the detector finds them each time, and at 6 of them the jaws touch
+  the floor; one least-squares fit (with the mount's tolerance and the servos' as priors)
+  gives the camera's pose and the offsets of shoulder lift, elbow and wrist flex. The pan
+  offset can't be told from turning the camera and is left to the camera. About 100 s of
+  arm time. Over 30 scenes (mount 8 mm and 2 deg off, joint offsets 0-2 deg): jaws sent to
+  a point seen on the floor land 11-15 mm from it before, 1.1 mm after (worst 3.8 mm).
+- **Sorting from the picture alone** (`seeing.py`: look, grip the highest piece seen that
+  can be gripped, bin it by what the classifier calls it, look again; the simulator only
+  scores), 12 pieces a scene, 10 scenes each, in the right bin: with the arm calibrated
+  first 68 %, 62 %, 67 % at joint offsets 0, 1, 2 deg; with the camera's pose known to
+  0.3 deg but the arm not calibrated 59 %, 57 %, 42 %; the teacher reading the simulator
+  86 %, 88 %, 80 %. Calibrated, a grasp lifts its piece about as often as the teacher's
+  (65 % against 71 %); what is lost is pieces the camera never sees (20 of 33 left over
+  were outside the picture, where the teacher still reaches them) and the classifier: 84 %
+  of pieces named right, so 10 % land in the wrong bin.
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
 ## Next
 
-- The wide camera re-aimed on r1, then calibrated where it points (the arm can carry a
-  marker round its view), and its distortion in the simulated pictures.
+- The wide camera re-aimed on r1 and calibrated with the arm (`calibrate.py`), and its
+  distortion in the simulated pictures.
 - Rubber on the real jaws, and a carrying test (shaking) in the simulation.
 - Where the bins go on the real robot (on the deck, to carry them, or on the floor).
-- More parts in the classifier (hundreds of common ones), and a detector in place of the
-  simulator's perfect one.
+- More parts in the classifier (hundreds of common ones).
+- The detector trained on more scenes; the IMX219's 4:3 mode (taller view) if it sees more.
+- Doubtful pieces held up to the D435, or turned and grasped again.
+- Turning the base to see and reach the rest of the floor.
 - The camera policy, learned from the teacher.

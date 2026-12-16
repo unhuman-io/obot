@@ -55,6 +55,7 @@ class Arm:
         a servo commanded or read as q is really at q + offset."""
         self.m, self.d = model, data
         self.offset = np.zeros(6) if offset is None else np.append(np.asarray(offset, float), 0.0)
+        self.calib = np.zeros(6)  # the planner's estimate of offset (calibrate.py), taken off what it sends
         self.site = model.site(SITE).id
         self.jnt = [model.joint(n).id for n in scene.ARM_JOINTS]
         self.qadr = np.array([model.jnt_qposadr[j] for j in self.jnt])
@@ -68,6 +69,9 @@ class Arm:
         self.base_bodies = {i for i, n in enumerate(names) if n in ("base_link", "left_wheel", "right_wheel", "caster_fork", "caster_wheel")
                             or n.startswith(("left_wheel", "right_wheel", "caster"))}
         self.on_step = None  # called after every physics step (recording, rendering)
+        self.eyes = None  # a seeing.Eyes: the jaws are found in the wide camera's picture
+        self.last_ray = None  # the camera ray the jaws were last seen along
+        self.last_grasp = None  # (planned, true) site where the last grasp closed
 
     # -- kinematics on a scratch copy, so planning never disturbs the simulation --
     def site_pose(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -115,18 +119,29 @@ class Arm:
 
     def target(self) -> np.ndarray:
         """The servo targets, as the planner sees them."""
-        return self.d.ctrl[self.act] - self.offset
+        return self.d.ctrl[self.act] - (self.offset - self.calib)
 
     def measured(self) -> np.ndarray:
         """The servo positions as read back (in the planner's frame, calibration error and all)."""
-        return self.d.qpos[self.qadr] - self.offset
+        return self.d.qpos[self.qadr] - (self.offset - self.calib)
 
     def load(self) -> np.ndarray:
         """The servos' load (N m), as a Feetech reports it (present load ~ motor current)."""
         return self.d.actuator_force[self.act].copy()
 
-    def seen_site(self, noise: float = 0.001, rng=None) -> np.ndarray:
-        """Where a camera sees the point between the jaw tips: the true position, give or take."""
+    def seen_site(self, noise: float = 0.001, rng=None) -> np.ndarray | None:
+        """Where a camera sees the point between the jaw tips, or None if it can't.
+
+        With eyes: the detector's jaw pixel, put on the camera ray at the height the arm
+        thinks the jaws are at (one camera can't tell how far along the ray they are).
+        Without: the true position, give or take `noise`."""
+        if self.eyes is not None:
+            believed = self.site_pose(self.measured())[0]
+            got = self.eyes.jaws(believed[2], believed)
+            if got is None:
+                return None
+            p, self.last_ray = got
+            return p
         rng = rng or np.random.default_rng()
         return self.d.site_xpos[self.site] + rng.normal(0, noise, 3)
 
@@ -137,7 +152,7 @@ class Arm:
         dt = self.m.opt.timestep
         n = max(1, int(np.abs(q - q0).max() / speed / dt))
         for k in range(1, n + 1):
-            self.d.ctrl[self.act] = q0 + (q - q0) * k / n + self.offset
+            self.d.ctrl[self.act] = q0 + (q - q0) * k / n + (self.offset - self.calib)
             self.step()
         self.step(int(settle / dt))
 
@@ -295,7 +310,10 @@ def centre(arm: Arm, want, x, z, corr, gripper: float, rng, iters: int = 2):
         q, _ = solve(arm, want + corr, x, z)
         q[5] = gripper
         arm.move(q, speed=1.0, settle=0.15)
-        err = arm.seen_site(rng=rng) - want
+        seen = arm.seen_site(rng=rng)
+        if seen is None:  # out of the picture or hidden
+            continue
+        err = seen - want
         corr -= [err[0], err[1], 0.0]
     return corr
 
@@ -338,15 +356,18 @@ def touch_down(arm: Arm, start, x, z, gripper: float, depth: float = 0.025):
     return None
 
 
-def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print, feel: bool = False, rng=None) -> bool:
+def pick(arm: Arm, body: str | None, bin_pos, piece_geoms: dict[str, int], log=print, feel: bool = False, rng=None, chosen=None) -> bool:
     """Pick one piece and drop it over bin_pos. True if it was still held over the bin.
 
     feel: don't trust the arm's model to millimetres. The camera centres the jaws over the
     piece (from 6 cm and again from 1.5 cm above), and the jaws are lowered until the servo
-    loads say they touch, then lifted TIP_CLEAR before closing."""
+    loads say they touch, then lifted TIP_CLEAR before closing.
+
+    chosen: a grasp from choose() or seeing.choose_seen(); body is then only for the log
+    and the score (None if the piece seen matches none)."""
     d = arm.d
     rng = rng or np.random.default_rng(0)
-    c = choose(arm, body, piece_geoms)
+    c = chosen if chosen is not None else choose(arm, body, piece_geoms)
     if c is None:
         log(f"{body}: no reachable grasp")
         return False
@@ -354,9 +375,11 @@ def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print, f
     qh[5] = g_open
     arm.move(qh, speed=1.5)
     if feel:
+        arm.last_ray = None
         corr = centre(arm, site + [0, 0, 0.06], x, z, np.zeros(3), g_open, rng)
         arm.move_line(site + corr + [0, 0, PRE_TOUCH], x, z, speed=0.06, gripper=g_open)
-        corr = centre(arm, site + [0, 0, PRE_TOUCH], x, z, corr, g_open, rng, iters=1)
+        # a camera aimed at the floor sees the jaws best low down
+        corr = centre(arm, site + [0, 0, PRE_TOUCH], x, z, corr, g_open, rng, iters=1 if arm.eyes is None else 2)
         start = site + corr + [0, 0, PRE_TOUCH]
         # where the open jaws should meet the floor if the arm's model were right
         q_g, _ = solve(arm, site, x, z)
@@ -365,18 +388,25 @@ def pick(arm: Arm, body: str, bin_pos, piece_geoms: dict[str, int], log=print, f
         touched = touch_down(arm, start, x, z, g_open, depth=PRE_TOUCH + 0.012)
         grasp = start.copy()
         # the model is off by (touched - expect) in height: shift the planned grasp by that
-        grasp[2] = site[2] + ((touched - expect) if touched is not None else -0.012)
+        dz = (touched - expect) if touched is not None else -0.012
+        grasp[2] = site[2] + dz
+        if arm.last_ray is not None and touched is not None:
+            # the jaws were seen on their ray at the height the arm thought they were at;
+            # they were really dz lower, further along the ray
+            r = arm.last_ray
+            grasp[:2] += r[:2] / r[2] * dz
         arm.move_line(grasp, x, z, speed=0.02, gripper=g_open)
     else:
         grasp = site
         arm.move_line(site, x, z, speed=0.06, gripper=g_open)
+    arm.last_grasp = (np.array(site), d.site_xpos[arm.site].copy())  # planned and true, for diagnosis
     arm.set_gripper(CLOSED, t=0.5)
     arm.move_line(grasp + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
-    lifted = d.body(body).xpos[2] > g.top + 0.03 and in_hand(arm, body)
+    lifted = body is not None and d.body(body).xpos[2] > g.top + 0.03 and in_hand(arm, body)
     q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.11], [1, 0, 0], [0, 0, -1])
     q_bin[5] = CLOSED
     arm.move(q_bin, speed=1.5)
-    held = d.body(body).xpos[2] > 0.06 and in_hand(arm, body)
+    held = body is not None and d.body(body).xpos[2] > 0.06 and in_hand(arm, body)
     arm.set_gripper(0.4, t=0.6)
     log(f"{body}: width {g.width * 1000:.0f} mm, room {room * 1000:.0f} mm, lifted {lifted}, carried {held}")
     return held
