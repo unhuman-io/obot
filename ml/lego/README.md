@@ -46,6 +46,8 @@ WORKERS=8 MUJOCO_GL=egl ~/venvs/obot-sim/bin/python detect_data.py ~/obot-data/l
 MUJOCO_GL=egl ~/venvs/obot-ml/bin/python detect_net.py eval ~/obot-data/lego/detect1/detect_net.pt ~/obot-data/lego/detect_val
 MUJOCO_GL=egl ~/venvs/obot-ml/bin/python calibrate.py DETECT_NET.pt 10 0,1,2      # camera + joint offsets from the arm
 MUJOCO_GL=egl ~/venvs/obot-ml/bin/python seeing.py DETECT_NET.pt PARTS_NET.pt 10 0,1,2 --modes=armcal,truth > OUT.jsonl
+WORKERS=4 MUJOCO_GL=egl ~/venvs/obot-sim/bin/python held.py ~/obot-data/lego/held_train.npz 20000 1 ~/obot-data/lego/detect_train/img  # pieces held to the D435
+# train folders and sets are comma-separated, e.g. parts_net.py train A.npz,B.npz,C.npz VAL.npz OUT_DIR 40
 ```
 
 ## The wide camera's mount (`camera_mount.py`)
@@ -119,7 +121,11 @@ the simulated camera where this mount holds it.
   (90 % within 3.9 mm) with the camera's true pose, 11 mm with the pose the mount should
   give (it is off by a few mm and degrees); top height 0.6 mm, grip direction 3 deg, width
   0.3 mm; the jaws 2 px (0.7 mm) off, missed in 11 % of pictures, and in 1 % mistaken for
-  something else.
+  something else. Retrained on 72 k pictures (18000 scenes, best after 11 of 15
+  epochs): 87 % found (93 % of pieces showing 1000 px or more, 80 % at 300-1000, 24 % at
+  100-300), 1.7 false finds a picture, 0.7 mm off on the floor (90 % within 3.3 mm), top
+  0.35 mm, grip direction 2.6 deg, width 0.2 mm; the jaws 1.5 px off, missed in 6.5 % of
+  pictures, 99 % within 37 px (124 before).
 - **The camera's view and the jaws**: aimed 50 deg down, the top of the picture is 1.5 cm
   over the floor at the far edge of the pick area, so the jaws are seen low down: they are
   centred at 1.5 cm over the piece (twice). Seen on its ray at the height the arm thinks it
@@ -143,6 +149,22 @@ the simulated camera where this mount holds it.
   (65 % against 71 %); what is lost is pieces the camera never sees (20 of 33 left over
   were outside the picture, where the teacher still reaches them) and the classifier: 84 %
   of pieces named right, so 10 % land in the wrong bin.
+- **Doubtful pieces held up to the D435** (`seeing.py` mode `+d435`): a piece the
+  classifier calls with less than 0.9 is lifted, held 16-22 cm in front of the D435 and
+  looked at from both sides (wrist turned half a turn), and the views' and the floor's
+  log-probabilities are added. The classifier trained on floor crops only read these
+  close views 19 % right; with 20 k rendered views of pieces held in the jaws
+  (`held.py`, over random backgrounds) added to its training, 77 % right from one view
+  (colour 81 %), with no loss on the floor crops (84 %, colour 94 %). The worst left is
+  1 x 2 brick against 1 x 2 Technic brick, whose hole only shows from the long side.
+  Sorting with the retrained detector, calibrated, at joint offsets 0 and 1 deg (10 scenes
+  each): 55 %, 60 % in the right bin and 16, 15 in a wrong one without the look; 61 %,
+  62 % and 13, 9 with it, at about the same time a piece (18-22 s). The same scene run
+  twice differs by up to 3 of 12 pieces (the contacts are chaotic), so ten scenes resolve
+  about 5 %. Two thirds of the pieces left over are outside the picture (pushed out, never
+  seen, or thrown metres by contact blow-ups, 13-15 per 120 pieces, which a real floor
+  would not do); 63 % of grasps lift their piece, wherever the jaws close (66 % when
+  within 2 mm of the plan).
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
@@ -153,7 +175,9 @@ the simulated camera where this mount holds it.
 - Rubber on the real jaws, and a carrying test (shaking) in the simulation.
 - Where the bins go on the real robot (on the deck, to carry them, or on the floor).
 - More parts in the classifier (hundreds of common ones).
-- The detector trained on more scenes; the IMX219's 4:3 mode (taller view) if it sees more.
-- Doubtful pieces held up to the D435, or turned and grasped again.
+- The IMX219's 4:3 mode (taller view) if it sees more.
+- Why a third of grasps don't lift (they fail as often when the jaws land on the plan), and
+  the contact blow-ups that throw pieces metres away.
+- Doubtful pieces turned and grasped again (the 1 x 2 brick's hole).
 - Turning the base to see and reach the rest of the floor.
 - The camera policy, learned from the teacher.

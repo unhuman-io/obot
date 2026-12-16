@@ -403,6 +403,8 @@ def pick(arm: Arm, body: str | None, bin_pos, piece_geoms: dict[str, int], log=p
     arm.set_gripper(CLOSED, t=0.5)
     arm.move_line(grasp + [0, 0, 0.08], x, z, speed=0.08, gripper=CLOSED)
     lifted = body is not None and d.body(body).xpos[2] > g.top + 0.03 and in_hand(arm, body)
+    if callable(bin_pos):  # the bin may be chosen only once the piece is in the jaws
+        bin_pos = bin_pos(bool(arm.measured()[5] > CLOSED + 0.03))  # the jaws stopped short of closing: holding something
     q_bin, _ = solve(arm, np.asarray(bin_pos) + [0, 0, 0.11], [1, 0, 0], [0, 0, -1])
     q_bin[5] = CLOSED
     arm.move(q_bin, speed=1.5)

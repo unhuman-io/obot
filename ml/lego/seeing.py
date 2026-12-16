@@ -48,6 +48,7 @@ class Seen:
     part: str = ""
     colour: int = -1
     sure: float = 0.0
+    probs: np.ndarray | None = None  # over the classifier's parts
 
 
 class Eyes:
@@ -61,6 +62,9 @@ class Eyes:
         # how far (px) from where the arm thinks its jaws are to look for them: the arm's own
         # error, 1-2 cm uncalibrated, a few mm calibrated (calibrate.py sets it smaller)
         self.jaw_radius = 60.0
+        self.r_d435 = None
+        self.inspect_below = 0.0  # hold pieces the classifier is less sure of than this up to the D435
+        self.keep_views: list | None = None  # D435 crops, for looking at
 
     def look(self) -> np.ndarray:
         self.r.update_scene(self.d, camera="front")
@@ -98,7 +102,7 @@ class Eyes:
         return out
 
     def _name(self, rgb, seen: list[Seen]) -> None:
-        net, parts, colours = self.cls
+        _, parts, colours = self.cls
         img = Image.fromarray(rgb)
         batch, sizes = [], []
         for s in seen:
@@ -107,12 +111,59 @@ class Eyes:
             box = (int(s.px[0] - side / 2), int(s.px[1] - side / 2), int(s.px[0] + side / 2), int(s.px[1] + side / 2))
             batch.append(np.asarray(img.crop(box).resize((crops.SIZE, crops.SIZE), Image.BILINEAR)))
             sizes.append(side * dist / self.cam.f)
+        pa, cols = self.classify(batch, sizes)
+        for s, pr, c in zip(seen, pa, cols):
+            s.part, s.sure, s.colour, s.probs = parts[int(pr.argmax())], float(pr.max()), int(colours[c]), pr
+
+    def classify(self, batch, sizes):
+        """Part probabilities and colour indices for 64 x 64 crops and their widths (m)."""
+        net = self.cls[0]
         x = torch.from_numpy(np.stack(batch)).permute(0, 3, 1, 2)
         with torch.no_grad():
             a, b = net(parts_net.prep(x, False), torch.tensor(sizes, dtype=torch.float32))
-        pa = torch.softmax(a, 1)
-        for s, pr, c in zip(seen, pa, b.argmax(1).tolist()):
-            s.part, s.sure, s.colour = parts[int(pr.argmax())], float(pr.max()), int(colours[c])
+        return torch.softmax(a, 1).numpy(), b.argmax(1).tolist()
+
+    def inspect(self, arm: expert.Arm, s: Seen, log=print) -> np.ndarray | None:
+        """Hold the gripped piece up to the D435, from two sides (wrist turned half round),
+        and return the part probabilities from those views (None if it can't be shown)."""
+        m, d = self.m, self.d
+        cam = m.camera("d435").id
+        if self.r_d435 is None:
+            self.r_d435 = mujoco.Renderer(m, 480, 640)
+        f = 240 / np.tan(np.radians(m.cam_fovy[cam]) / 2)
+        q = None
+        for dist in (0.18, 0.16, 0.2, 0.22):
+            want = d.cam_xpos[cam] + [dist, 0, 0.008]  # the piece hangs below the point between the tips
+            q, e = expert.solve(arm, want, [0, 1, 0], [0, 0, -1])
+            if e < 0.0015 and not expert.hits_robot(arm, q):
+                break
+            q = None
+        if q is None:
+            return None
+        q[5] = expert.CLOSED
+        out = []
+        # the jaws close across the view, so the piece shows between them; turned a quarter a
+        # jaw would hide it, half round its other face shows
+        back = next((q[4] + t for t in (np.pi, -np.pi) if arm.lo[4] < q[4] + t < arm.hi[4]), None)
+        for roll in [q[4]] + ([back] if back is not None else []):
+            qr = q.copy()
+            qr[4] = roll
+            arm.move(qr, speed=1.5, settle=0.3)
+            self.r_d435.update_scene(d, camera="d435")
+            rgb = self.r_d435.render()
+            # where the piece should be, from the arm's own idea of where its jaws are
+            p = arm.site_pose(arm.measured())[0] - [0, 0, 0.009]
+            pc = (p - d.cam_xpos[cam]) @ d.cam_xmat[cam].reshape(3, 3)
+            dist = -pc[2]
+            u, v = 320 + f * pc[0] / dist, 240 - f * pc[1] / dist
+            side = max(s.long, 0.012) * f / dist * 1.6 + 4
+            box = (int(u - side / 2), int(v - side / 2), int(u + side / 2), int(v + side / 2))
+            crop = np.asarray(Image.fromarray(rgb).crop(box).resize((crops.SIZE, crops.SIZE), Image.BILINEAR))
+            if self.keep_views is not None:
+                self.keep_views.append(crop)
+            pr, _ = self.classify([crop], [side * dist / f])
+            out.append(pr[0])
+        return np.array(out)
 
 
 def load_classifier(path):
@@ -226,21 +277,35 @@ def sort_seen(arm: expert.Arm, eyes: Eyes, pieces, lib: ldraw.Library, log=print
         s, c = chosen
         picks += 1
         body = which_body(m, d, pieces, s.xy, s.top)
-        category = lib.header(s.part)[1] if s.part else "?"
-        k = expert.bin_for(category)
+        decided = {"k": expert.bin_for(lib.header(s.part)[1] if s.part else "?"), "part": s.part, "looked": False}
+
+        def bin_once_lifted(holding: bool, s=s, decided=decided):
+            # a doubtful piece, once in the jaws, is held up to the D435 before choosing its bin
+            if holding and s.probs is not None and s.sure < eyes.inspect_below:
+                views = eyes.inspect(arm, s, log)
+                if views is not None:
+                    # the views and the floor's guess as independent evidence
+                    logp = np.log(np.clip(views, 1e-4, 1)).sum(0) + np.log(np.clip(s.probs, 1e-4, 1))
+                    part = eyes.cls[1][int(logp.argmax())]
+                    log(f"  D435: floor said {s.part} ({s.sure:.2f}), views {[eyes.cls[1][int(v.argmax())] for v in views]} -> {part}")
+                    decided.update(part=part, k=expert.bin_for(lib.header(part)[1]), looked=True)
+            return scene.BINS[decided["k"]] + (0.0,)
+
         if body is not None:  # how far off what was seen is, for diagnosis
             g_true = expert.plan_grasp(m, d, body)
             if g_true is not None:
                 da = abs(np.arctan2(g_true.closing[1], g_true.closing[0]) - s.angle) % np.pi
                 log(f"seen {body}: off {np.linalg.norm(g_true.site_pos[:2] - s.xy) * 1000:.1f} mm, top {(s.top - g_true.top) * 1000:+.1f} mm, "
                     f"angle {np.degrees(min(da, np.pi - da)):.0f} deg, width {(s.narrow - g_true.width) * 1000:+.1f} mm")
-        expert.pick(arm, body, scene.BINS[k] + (0.0,), piece_geoms, log=log, feel=True, chosen=c, rng=np.random.default_rng(picks))
+        expert.pick(arm, body, bin_once_lifted, piece_geoms, log=log, feel=True, chosen=c, rng=np.random.default_rng(picks))
+        k = decided["k"]
         if arm.last_grasp is not None:
             plan, real = arm.last_grasp
             log(f"  jaws closed {np.linalg.norm(real[:2] - plan[:2]) * 1000:.1f} mm from the plan across, {(real[2] - plan[2]) * 1000:+.1f} mm up")
         arm.step(int(0.5 / m.opt.timestep))
         if body is not None and expert.in_bin(d, body, k):
-            inventory.append({"body": body, "seen_part": s.part, "sure": s.sure, "seen_colour": s.colour, "bin": k})
+            inventory.append({"body": body, "seen_part": decided["part"], "floor_part": s.part, "sure": s.sure, "looked": decided["looked"],
+                              "seen_colour": s.colour, "bin": k})
         else:
             failed.append(s.xy)
     return inventory
@@ -294,7 +359,7 @@ def run(job):
         res["named"] = res["inventory"] = None
     else:
         true_cam = Camera.of(model, data)
-        if mode == "armcal":
+        if mode.startswith("armcal"):
             import calibrate
 
             eyes = Eyes(model, data, Detector(det_path, "cpu"), load_classifier(parts_path), nominal, np.random.default_rng(seed))
@@ -309,7 +374,9 @@ def run(job):
             est = Camera(true_cam.pos + rng.normal(0, 0.001, 3), _turn(true_cam.rot, rng, 0.3), true_cam.f)
             eyes = Eyes(model, data, Detector(det_path, "cpu"), load_classifier(parts_path), est, np.random.default_rng(seed))
             res_cal = {}
-        arm.eyes = None if mode.endswith("+truejaw") else eyes  # jaws found by the camera, or the simulator's (+1 mm)
+        if "+d435" in mode:
+            eyes.inspect_below = 0.9
+        arm.eyes = None if "+truejaw" in mode else eyes  # jaws found by the camera, or the simulator's (+1 mm)
         inv = sort_seen(arm, eyes, pieces, lib, log=lines.append)
         res = score(model, data, pieces, lib, inv)
         res["pictures"] = eyes.pictures
