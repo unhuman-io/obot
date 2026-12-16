@@ -81,11 +81,14 @@ the simulated camera where this mount holds it.
   small pieces 90 %) with the bare jaws (PLA on ABS, friction 0.35), the tips 0.5 mm off
   the floor and the gripper at a quarter of stall torque.
 - **Rubber on the jaws** (modelled as a contact layer over the last 3 cm of the jaw faces,
-  not under the tips): 1.5 mm firm 88 %, 1.5 mm soft 81 %, 3 mm 84 %. It does not help
-  here, and thick or soft rubber hurts flat pieces: it holds the jaws off the piece's
-  lower edge. The simulation models rubber crudely (no real deformation), and slips while
-  carrying fast are where rubber should pay off on the real arm. If used: thin, firm, on
-  the inner faces only, leaving the tips bare so they still get within 0.5 mm of the floor.
+  not under the tips). Measured again after the fixes below (1 ms step, touch-down) and
+  with the bare tips' own friction on the mat (the model had given them rubber's 1.0,
+  which held the moving jaw on the mat half shut): on scenes of thin pieces only (plates,
+  tiles; true positions, 6 scenes) 0.5 mm firm rubber put 64 of 72 in the right bin, bare
+  jaws 56: pieces slipping out on the lift went from 10 to 1. 1 mm: 63. On the mixed
+  scenes it is even (108 and 107 of 120) and squeezed-out and slipped pieces go from 7 to
+  0. So: thin firm rubber on the inner faces only, the tips bare. (Before these fixes
+  rubber looked worse; those numbers were wrong.)
 - **Sorting**: the teacher clears the floor highest piece first (the top of a pile first)
   into four bins on the floor right of the robot (bricks, plates, tiles, the rest) and
   writes the inventory (part number, name, colour, bin). Over 24 scenes of 12 pieces each:
@@ -194,7 +197,7 @@ the simulated camera where this mount holds it.
 
 - The wide camera re-aimed on r1 and calibrated with the arm (`calibrate.py`), and its
   distortion in the simulated pictures.
-- Rubber on the real jaws, and a carrying test (shaking) in the simulation.
+- 0.5 mm firm rubber on the real jaws' inner faces, and a carrying test (shaking) in the simulation.
 - Where the bins go on the real robot (on the deck, to carry them, or on the floor).
 - More parts in the classifier (hundreds of common ones).
 - r1 in the 4:3 mode, if its stills show the taller view; the detector retrained on 4:3.

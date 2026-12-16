@@ -421,7 +421,8 @@ def _add_pads(spec: mujoco.MjSpec, model: mujoco.MjModel, opt: Options) -> None:
         if opt.pad_soft:
             g.solimp = [opt.rubber_d, opt.rubber_d, 0.001, 0.5, 2]
     # The rubber is on the jaws' faces, not under the tips: against the floor the jaws touch
-    # with no margin. Their floor contacts become explicit pairs, the automatic ones excluded.
+    # with no margin and the printed plastic's friction (1.0 here held the moving jaw on the
+    # mat half shut). Their floor contacts become explicit pairs, the automatic ones excluded.
     for body_name in ("so101_gripper_link", "so101_moving_jaw_link"):
         spec.add_exclude(bodyname1="world", bodyname2=body_name)
         b = model.body(body_name).id
@@ -429,7 +430,7 @@ def _add_pads(spec: mujoco.MjSpec, model: mujoco.MjModel, opt: Options) -> None:
             if model.geom_contype[i] == 0:
                 continue
             spec.add_pair(geomname1=model.geom(i).name or _name_geom(spec, model, i), geomname2="floor", margin=0.0, condim=3,
-                          friction=[1.0, 1.0, 0.005, 0.0001, 0.0001], **PLASTIC)
+                          friction=[opt.jaw_friction, opt.jaw_friction, 0.005, 0.0001, 0.0001], **PLASTIC)
     spec.add_numeric(name="pad", data=[opt.pad])
 
 
