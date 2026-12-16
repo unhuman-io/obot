@@ -158,13 +158,28 @@ the simulated camera where this mount holds it.
   (colour 81 %), with no loss on the floor crops (84 %, colour 94 %). The worst left is
   1 x 2 brick against 1 x 2 Technic brick, whose hole only shows from the long side.
   Sorting with the retrained detector, calibrated, at joint offsets 0 and 1 deg (10 scenes
-  each): 55 %, 60 % in the right bin and 16, 15 in a wrong one without the look; 61 %,
-  62 % and 13, 9 with it, at about the same time a piece (18-22 s). The same scene run
-  twice differs by up to 3 of 12 pieces (the contacts are chaotic), so ten scenes resolve
-  about 5 %. Two thirds of the pieces left over are outside the picture (pushed out, never
-  seen, or thrown metres by contact blow-ups, 13-15 per 120 pieces, which a real floor
-  would not do); 63 % of grasps lift their piece, wherever the jaws close (66 % when
-  within 2 mm of the plan).
+  each): 55 %, 60 % in the right bin without the look, 61 %, 62 % with it, at a 2 ms step
+  (before the fixes below). The same scene run twice differs by up to 3 of 12 pieces (the
+  contacts are chaotic), so ten scenes resolve about 5 %.
+- **Why grasps failed** (`expert.py`, `scene.py`): replaying each pick and sorting the
+  failures found five causes. (1) At a 2 ms step a piece squeezed at an angle was thrown up
+  to metres and grips that should hold came apart; at 1 ms none of 45 replayed squeeze-outs
+  went faster than 1 m/s and twice as many held. (2) Touch-down waited a fixed number of
+  steps, so its timing changed with the step; it now waits 20 ms per 0.5 mm. (3) A load
+  still swinging from the last move looked like a touch, and the jaws closed 11 mm over the
+  piece; it now waits for the loads to settle. (4) A joint setting off flips its friction
+  (0.03 N m each way), which alone passed the touch threshold; the first 2 mm are not
+  checked. (5) The load jumps a step after the jaw meets the floor, so the contact is taken
+  a step higher: a step too low, the moving jaw (whose tip swings 2 mm below the fixed one)
+  dragged on the mat and stalled half shut. And (6) the detector's grip direction for
+  square pieces was a median 14 deg off, because modulo 180 deg their two sides average to
+  nothing; it now also learns the direction modulo 90 deg (`detect_net.py`, `P_ANG4`;
+  fine-tuned from the last one as detect3): 3.7 deg. With true positions 109 of 120 pieces
+  now go in the right bin (103 before), 92 % of grasps lift. From the camera, at offsets 0
+  and 1 deg: 66 %, 70 % without the look, 68 %, 72 % with it, 14-17 s a piece; 87 % of
+  grasps lift (62 % before). Of 240 pieces, 34 were never tried (outside the picture), 10-13
+  tried and left, and 33 went in a wrong bin (26 with the look): what is left is seeing
+  more of the floor and naming pieces.
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
@@ -176,8 +191,7 @@ the simulated camera where this mount holds it.
 - Where the bins go on the real robot (on the deck, to carry them, or on the floor).
 - More parts in the classifier (hundreds of common ones).
 - The IMX219's 4:3 mode (taller view) if it sees more.
-- Why a third of grasps don't lift (they fail as often when the jaws land on the plan), and
-  the contact blow-ups that throw pieces metres away.
+- The elbow at its torque limit in far poses (a few grasps there still fail).
 - Doubtful pieces turned and grasped again (the 1 x 2 brick's hole).
 - Turning the base to see and reach the rest of the floor.
 - The camera policy, learned from the teacher.
