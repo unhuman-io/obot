@@ -339,18 +339,29 @@ def touch_down(arm: Arm, start, x, z, gripper: float, depth: float = 0.025):
     """Lower the jaws from `start` until the servo loads jump (the tips meet the floor or a
     piece), at most `depth`. Returns the commanded height at contact, or None."""
     q = arm.target()
+    chunk = max(1, round(0.02 / arm.m.opt.timestep))
     arm.step(int(0.25 / arm.m.opt.timestep))  # let the loads settle from the last move
+    # and wait until they have: a load still swinging from the move looked like a touch at
+    # the first steps down, and the jaws closed 11 mm over the piece
+    last = arm.load()[1:4]
+    for _ in range(50):
+        arm.step(chunk)
+        now = arm.load()[1:4]
+        if np.abs(now - last).max() < 0.005:
+            break
+        last = now
     prev = None
     for k in range(int(depth / TOUCH_STEP)):
         p = np.asarray(start) - [0, 0, TOUCH_STEP * k]
         qk, _ = arm.ik(p, x, z, q0=q)
         qk[5] = gripper
         arm.move(qk, speed=0.08, settle=0.0)
-        arm.step(10)
+        arm.step(chunk)  # 20 ms, whatever the step
         q = qk
         load = arm.load()[1:4]  # shoulder lift, elbow, wrist
-        # from the third step on: starting to move adds the servos' damping to the load
-        if k >= 2 and np.abs(load - prev).max() > TOUCH_LOAD:
+        # from 2 mm down: starting to move adds the servos' damping to the load, and a joint
+        # setting off flips its friction (0.03 N m each way), which alone jumped past TOUCH_LOAD
+        if k >= 4 and np.abs(load - prev).max() > TOUCH_LOAD:
             return p[2]
         prev = load
     return None
@@ -387,8 +398,11 @@ def pick(arm: Arm, body: str | None, bin_pos, piece_geoms: dict[str, int], log=p
         expect = site[2] - lowest_jaw_z(arm, q_g)
         touched = touch_down(arm, start, x, z, g_open, depth=PRE_TOUCH + 0.012)
         grasp = start.copy()
-        # the model is off by (touched - expect) in height: shift the planned grasp by that
-        dz = (touched - expect) if touched is not None else -0.012
+        # the model is off by (touched - expect) in height: shift the planned grasp by that.
+        # The load jumps a step after the jaw meets the floor, so the step before is where
+        # it met it: taken a step too low, the moving jaw (whose tip swings 2 mm below the
+        # fixed one) dragged on the mat while closing and stalled half shut
+        dz = (touched + TOUCH_STEP - expect) if touched is not None else -0.012
         grasp[2] = site[2] + dz
         if arm.last_ray is not None and touched is not None:
             # the jaws were seen on their ray at the height the arm thought they were at;

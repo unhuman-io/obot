@@ -40,8 +40,10 @@ ABS_DENSITY = 1050.0  # kg/m3
 # Contacts of a 1 g piece: MuJoCo lets a soft contact give way in proportion to the force
 # over the mass, so a piece squeezed by the gripper (about 9 N) sank 3 mm into the jaws with
 # the usual impedance (0.9-0.95). Near-1 impedance makes the contact almost rigid whatever
-# the masses (sinks ~0.02 mm); the time constant stays at twice the step, which keeps it
-# stable. A plain spring (negative solref) stiff enough was not stable at a 2 ms step.
+# the masses (sinks ~0.02 mm). A plain spring (negative solref) stiff enough was not stable
+# at a 2 ms step. At 2 ms (the time constant twice the step) a piece squeezed at an angle
+# was thrown up to metres and grips that hold came apart; at 1 ms none of 45 replayed
+# squeeze-outs went faster than 1 m/s and twice as many held (0.5 ms: no better at sorting).
 PLASTIC = {"solref": [0.004, 1.0], "solimp": [0.999, 0.9999, 0.001, 0.5, 2]}
 FILL = 0.4  # a brick's mass over its hull's: a 2 x 4 brick is 2.3 g, its hull would be 6 g
 
@@ -141,7 +143,7 @@ class Options:
     kv: float = 3.0  # N m s / rad, about critical with the armature and the arm's inertia
     armature: float = 0.02  # kg m2, the gearbox as the joint sees it
     frictionloss: float = 0.03  # N m
-    timestep: float = 0.002
+    timestep: float = 0.001  # 2 ms threw squeezed pieces about (see PLASTIC)
     pieces: int = 12
     pile: int = 0  # how many of the pieces start in one heap
     reach: tuple = (0.10, 0.24)  # m from the shoulder axis: where scattered pieces land
