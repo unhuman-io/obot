@@ -24,8 +24,7 @@ from PIL import Image
 import crops
 import ldraw
 import scene
-
-W, H = 1280, 720
+from camera import H, W
 
 
 def _floor(model, rng) -> None:

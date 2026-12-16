@@ -180,6 +180,13 @@ the simulated camera where this mount holds it.
   grasps lift (62 % before). Of 240 pieces, 34 were never tried (outside the picture), 10-13
   tried and left, and 33 went in a wrong bin (26 with the look): what is left is seeing
   more of the floor and naming pieces.
+- **The IMX219's 4:3 mode** (`LEGO_CAMERA_H=960`, taken as the same lens and width with 240
+  more rows, 66 deg high instead of 52: r1's stills in each mode will say if that is so):
+  at the mount's aim the picture covers 97 % of where pieces land instead of 90 %. The
+  detector trained on 16:9 finds 88.8 % in 4:3 pictures as long as they are padded below as
+  in training (without, it saw pieces all along the bottom edge). Sorting, same 10 scenes:
+  72 %, 77 % without the look, 78 %, 81 % with it (16:9: 66-72 %); pieces never tried
+  because they were outside the picture 12 of 480 (40 in 16:9).
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
@@ -190,7 +197,7 @@ the simulated camera where this mount holds it.
 - Rubber on the real jaws, and a carrying test (shaking) in the simulation.
 - Where the bins go on the real robot (on the deck, to carry them, or on the floor).
 - More parts in the classifier (hundreds of common ones).
-- The IMX219's 4:3 mode (taller view) if it sees more.
+- r1 in the 4:3 mode, if its stills show the taller view; the detector retrained on 4:3.
 - The elbow at its torque limit in far poses (a few grasps there still fail).
 - Doubtful pieces turned and grasped again (the 1 x 2 brick's hole).
 - Turning the base to see and reach the rest of the floor.

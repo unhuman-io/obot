@@ -28,7 +28,12 @@ from PIL import Image
 from torch import nn
 from torch.nn import functional as F
 
-IN_W, IN_H, PAD_H = 640, 360, 384  # the picture, padded at the bottom to a multiple of 32
+from camera import H, W
+
+IN_W, IN_H = W // 2, H // 2  # the picture shrunk by 2 (640 x 360, or 640 x 480 in 4:3)
+# padded at the bottom to a multiple of 32, at least 24 rows: the network learned at 360 + 24,
+# and with the picture's own rows against the edge it saw pieces all along the bottom
+PAD_H = -(-(IN_H + 24) // 32) * 32
 STRIDE = 2
 GW, GH = IN_W // STRIDE, IN_H // STRIDE
 MIN_PX = 40  # full-resolution pixels a piece must show to count; 12-40 are neither (ignored)
@@ -68,7 +73,7 @@ class DetectNet(nn.Module):
 
 
 def prep(img: torch.Tensor) -> torch.Tensor:
-    """uint8 (n, 360, 640, 3) -> normalised (n, 3, 384, 640)."""
+    """uint8 (n, IN_H, IN_W, 3) -> normalised (n, 3, PAD_H, IN_W)."""
     x = img.permute(0, 3, 1, 2).float() / 255.0
     return F.pad((x - 0.45) / 0.25, (0, 0, 0, PAD_H - IN_H))
 
@@ -204,7 +209,7 @@ class Detector:
 
     @torch.no_grad()
     def __call__(self, rgb_full: np.ndarray, thresh: float = 0.3, jaw_near=None):
-        """rgb_full: (720, 1280, 3) uint8. Pixel positions come back in full resolution."""
+        """rgb_full: (H, W, 3) uint8. Pixel positions come back in full resolution."""
         img = np.asarray(Image.fromarray(rgb_full).resize((IN_W, IN_H), Image.BOX))
         out = self.net(prep(torch.from_numpy(img.copy())[None].to(self.device)))[0].float().cpu()
         return decode(out, thresh, jaw_near=jaw_near)

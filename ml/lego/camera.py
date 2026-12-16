@@ -1,17 +1,27 @@
 """Pinhole geometry of a MuJoCo camera: world points to pixels and pixels back to rays.
 
-Pixels are those of the full 1280 x 720 picture, x right and y down, (0, 0) the top-left
-corner of the top-left pixel. A MuJoCo camera looks along its -z with +y up in the image.
+Pixels are those of the full picture (1280 x 720, or 1280 x 960 with LEGO_CAMERA_H=960),
+x right and y down, (0, 0) the top-left corner of the top-left pixel. A MuJoCo camera looks along its -z with +y up in the image.
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import mujoco
 import numpy as np
 
-W, H = 1280, 720
+# The wide camera's picture: 1280 x 720 as r1 runs it now, or the sensor's 4:3 shape,
+# taken as the same lens and width with more rows (r1's stills in each mode will say).
+# LEGO_CAMERA_H=960 picks 4:3 for every script and the subprocesses they start.
+W, H = 1280, int(os.environ.get("LEGO_CAMERA_H", "720"))
+F_FRONT = 360 / np.tan(np.radians(26))  # px: the lens, 52 deg high over 720 rows
+
+
+def front_fovy() -> float:
+    """The simulated wide camera's vertical field of view (deg) for H rows."""
+    return float(np.degrees(2 * np.arctan(H / 2 / F_FRONT)))
 
 
 @dataclass

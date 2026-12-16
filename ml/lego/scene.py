@@ -24,6 +24,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+import camera
 import camera_mount
 import ldraw
 
@@ -345,7 +346,7 @@ def _add_cameras(spec: mujoco.MjSpec, opt: Options) -> None:
     pitch, yaw = np.radians(opt.front_pitch), np.radians(-opt.front_yaw)
     fwd = [np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), -np.sin(pitch)]
     lens = camera_mount.LENS
-    base.add_camera(name="front", pos=[lens[0], lens[1], lens[2] - 0.125], quat=look_quat(fwd), fovy=52)
+    base.add_camera(name="front", pos=[lens[0], lens[1], lens[2] - 0.125], quat=look_quat(fwd), fovy=camera.front_fovy())
     if opt.show_mount:
         mesh = camera_mount.build().to_mesh()
         v = np.asarray(mesh.vert_properties)[:, :3] / 1000.0 - [0, 0, 0.125]
