@@ -33,7 +33,11 @@ STRIDE = 2
 GW, GH = IN_W // STRIDE, IN_H // STRIDE
 MIN_PX = 40  # full-resolution pixels a piece must show to count; 12-40 are neither (ignored)
 P_HEAT, P_OFF, P_ANG, P_WID, P_TOP, J_HEAT, J_OFF = 0, slice(1, 3), slice(3, 5), slice(5, 7), 7, 8, slice(9, 11)
-OUT = 11
+# the grip direction modulo 90 deg as (cos 4a, sin 4a): a square piece's two sides are
+# alike, so modulo 180 its direction averages to nothing (median 14 deg off)
+P_ANG4 = slice(11, 13)
+OUT = 13
+SQUARE = 0.003  # m: pieces whose long and narrow sides differ by less are gripped by P_ANG4
 
 
 def conv(cin, cout, stride=1):
@@ -125,6 +129,8 @@ def targets(pieces: np.ndarray, jaw: np.ndarray):
         reg[P_ANG, iy, ix] = [np.cos(2 * ang), np.sin(2 * ang)]
         reg[P_WID, iy, ix] = [narrow * 100, long_ * 100]  # cm
         reg[P_TOP, iy, ix] = top * 100
+        reg[P_ANG4, iy, ix] = [np.cos(4 * ang), np.sin(4 * ang)]
+        w[P_ANG4, iy, ix] = 1
         w[P_OFF, iy, ix] = 1
         w[P_ANG, iy, ix] = np.clip((long_ - narrow) / max(long_, 1e-3) * 4, 0, 1)  # a square piece has no narrow way
         w[P_WID, iy, ix] = 1
@@ -172,6 +178,8 @@ def decode(out: torch.Tensor, thresh: float = 0.3, max_pieces: int = 40, jaw_nea
         o = out[:, iy, ix].tolist()
         x, y = (ix + o[1]) * STRIDE * 2, (iy + o[2]) * STRIDE * 2
         ang = (np.arctan2(o[4], o[3]) / 2) % np.pi
+        if len(o) > 11 and o[6] - o[5] < SQUARE * 100 and np.hypot(o[11], o[12]) > 0.2:  # zero from older networks
+            ang = (np.arctan2(o[12], o[11]) / 4) % (np.pi / 2)
         pieces.append((x, y, sc, ang, o[5] / 100, o[6] / 100, o[7] / 100))
     jh = heat[1]
     if jaw_near is not None:
@@ -192,7 +200,7 @@ class Detector:
     def __init__(self, path, device=None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.net = DetectNet().to(self.device).eval()
-        self.net.load_state_dict(torch.load(path, map_location=self.device)["model"])
+        load_into(self.net, torch.load(path, map_location=self.device)["model"])
 
     @torch.no_grad()
     def __call__(self, rgb_full: np.ndarray, thresh: float = 0.3, jaw_near=None):
@@ -217,7 +225,23 @@ def evaluate(net, loader, device):
     return tot / n
 
 
-def train(train_dirs: str, val_dir: str, out_dir: Path, epochs: int = 30):
+def load_into(net, state):
+    """Load weights, also from a network with fewer output channels (before P_ANG4): those
+    channels then stay at their start values and decode ignores them."""
+    k = "head.1.weight"
+    if k in state and state[k].shape[0] < OUT:
+        n = state[k].shape[0]
+        own = net.state_dict()
+        for name in ("head.1.weight", "head.1.bias"):
+            t = own[name].clone()
+            t[:n] = state[name]
+            if n <= P_ANG4.start:
+                t[P_ANG4] = 0.0
+            state = {**state, name: t}
+    net.load_state_dict(state)
+
+
+def train(train_dirs: str, val_dir: str, out_dir: Path, epochs: int = 30, init: str | None = None, lr: float = 2e-3):
     device = "cuda"
     out_dir.mkdir(parents=True, exist_ok=True)
     tr, va = Frames(train_dirs), Frames(val_dir)
@@ -225,9 +249,11 @@ def train(train_dirs: str, val_dir: str, out_dir: Path, epochs: int = 30):
     lt = torch.utils.data.DataLoader(tr, 16, shuffle=True, num_workers=6, drop_last=True, persistent_workers=True)
     lv = torch.utils.data.DataLoader(va, 16, num_workers=4)
     net = DetectNet().to(device)
+    if init:  # go on from a trained network
+        load_into(net, torch.load(init, map_location=device)["model"])
     print(f"{sum(p.numel() for p in net.parameters()) / 1e6:.2f} M parameters")
-    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=epochs * len(lt), pct_start=0.1)
+    opt = torch.optim.AdamW(net.parameters(), lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=epochs * len(lt), pct_start=0.1)
     scaler = torch.amp.GradScaler()
     best = 1e9
     for ep in range(epochs):
@@ -266,7 +292,7 @@ def report(model_path: str, val_dir: str, thresh: float = 0.3):
     pieces, jaws = z["pieces"], z["jaws"]
     nominal = _nominal_camera()
     found = missed = false = 0
-    errs = {k: [] for k in ("px", "xy_true_cam", "xy_nominal_cam", "top", "angle", "narrow", "long")}
+    errs = {k: [] for k in ("px", "xy_true_cam", "xy_nominal_cam", "top", "angle", "angle_square", "narrow", "long")}
     jaw_px, jaw_miss, jaw_false = [], 0, 0
     by_px: list[tuple[float, bool]] = []  # (pixels showing, found) per piece
     for j in jaws:
@@ -300,6 +326,9 @@ def report(model_path: str, val_dir: str, thresh: float = 0.3):
             if r[7] - r[6] > 0.004:
                 da = abs(g[3] - r[5]) % np.pi
                 errs["angle"].append(np.degrees(min(da, np.pi - da)))
+            elif r[7] - r[6] < SQUARE:  # a square piece: either side will do
+                da = abs(g[3] - r[5]) % (np.pi / 2)
+                errs["angle_square"].append(np.degrees(min(da, np.pi / 2 - da)))
             errs["narrow"].append(abs(g[4] - r[6]))
             errs["long"].append(abs(g[5] - r[7]))
         # finds next to a piece too small to count are not false
@@ -325,7 +354,7 @@ def report(model_path: str, val_dir: str, thresh: float = 0.3):
         if not v:
             continue
         v = np.array(v) * (1000 if k in ("xy_true_cam", "xy_nominal_cam", "top", "narrow", "long") else 1)
-        unit = "px" if k == "px" else "deg" if k == "angle" else "mm"
+        unit = "px" if k == "px" else "deg" if k.startswith("angle") else "mm"
         print(f"  {k:15s} median {np.median(v):6.2f} {unit}, 90% {np.percentile(v, 90):6.2f}, 99% {np.percentile(v, 99):6.2f}")
     jp = np.array(jaw_px) if jaw_px else np.zeros(1)
     print(f"jaws: in {len(jp) + jaw_miss} pictures, missed {jaw_miss}, seen when out {jaw_false}; "
@@ -347,6 +376,7 @@ def _nominal_camera():
 
 if __name__ == "__main__":
     if sys.argv[1] == "train":
-        train(sys.argv[2], sys.argv[3], Path(sys.argv[4]), int(sys.argv[5]) if len(sys.argv) > 5 else 30)
+        train(sys.argv[2], sys.argv[3], Path(sys.argv[4]), int(sys.argv[5]) if len(sys.argv) > 5 else 30,
+              sys.argv[6] if len(sys.argv) > 6 else None, float(sys.argv[7]) if len(sys.argv) > 7 else 2e-3)
     else:
         report(sys.argv[2], sys.argv[3])
