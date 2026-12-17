@@ -22,15 +22,14 @@ import numpy as np
 import torch
 from torch import nn
 
-import arm as armlib
 import sim
 
 
 # --- environments in worker processes -------------------------------------------------------
 
 
-def _worker(conn, n, space, seed):
-    env = sim.VecEnv(n, space, seed)
+def _worker(conn, n, space, seed, task):
+    env = sim.VecEnv(n, space, seed, task=task)
     while True:
         cmd, arg = conn.recv()
         if cmd == "reset":
@@ -42,12 +41,12 @@ def _worker(conn, n, space, seed):
 
 
 class ProcVecEnv:
-    def __init__(self, workers: int, per: int, space: str, seed: int):
+    def __init__(self, workers: int, per: int, space: str, seed: int, task: str = "touch"):
         ctx = mp.get_context("spawn")
         self.conns, self.procs, self.per = [], [], per
         for w in range(workers):
             a, b = ctx.Pipe()
-            p = ctx.Process(target=_worker, args=(b, per, space, seed + 1000 * w), daemon=True)
+            p = ctx.Process(target=_worker, args=(b, per, space, seed + 1000 * w, task), daemon=True)
             p.start()
             self.conns.append(a)
             self.procs.append(p)
@@ -125,7 +124,7 @@ class Deployed(nn.Module):
 
 def export_onnx(agent: Agent, path: Path):
     m = Deployed(agent).cpu().eval()
-    torch.onnx.export(m, torch.zeros(1, sim.OBS_DIM), str(path), input_names=["obs"], output_names=["action"],
+    torch.onnx.export(m, torch.zeros(1, agent.norm.mean.shape[0]), str(path), input_names=["obs"], output_names=["action"],
                       dynamic_axes={"obs": {0: "n"}, "action": {0: "n"}}, opset_version=17, dynamo=False)
 
 
@@ -135,6 +134,7 @@ def export_onnx(agent: Agent, path: Path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--space", choices=["joint", "task"], default="joint")
+    ap.add_argument("--task", choices=list(sim.TASKS), default="touch")
     ap.add_argument("--steps", type=float, default=5e6)
     ap.add_argument("--workers", type=int, default=max(1, mp.cpu_count() - 1))
     ap.add_argument("--envs-per-worker", type=int, default=8)
@@ -154,17 +154,17 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
 
-    env = ProcVecEnv(args.workers, args.envs_per_worker, args.space, args.seed)
+    env = ProcVecEnv(args.workers, args.envs_per_worker, args.space, args.seed, args.task)
+    obs_dim, act_dim = sim.TASKS[args.task].obs_dim, sim.TASKS[args.task].act_dim
     N, T, dev = env.n, args.horizon, args.device
-    agent = Agent(sim.OBS_DIM, armlib.ACTION_DIM).to(dev)
+    agent = Agent(obs_dim, act_dim).to(dev)
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
     obs = torch.tensor(env.reset(), device=dev)
     buf = {k: torch.zeros((T, N) + s, device=dev) for k, s in
-           [("obs", (sim.OBS_DIM,)), ("act", (armlib.ACTION_DIM,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ())]}
+           [("obs", (obs_dim,)), ("act", (act_dim,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ())]}
     log = open(args.out / "log.csv", "w", newline="")
     w = csv.writer(log)
-    w.writerow(["step", "return", "dist_reach", "dist_press", "force_err", "fps"])
-    ep_ret, ret_hist, reach_d, press_d, force_e = np.zeros(N), [], [], [], []
+    ep_ret, ret_hist, hist = np.zeros(N), [], {}
     step, t0, it = 0, time.time(), 0
     best = -1e9
     while step < args.steps:
@@ -179,10 +179,8 @@ def main():
                 for i in np.flatnonzero(dn):
                     ret_hist.append(ep_ret[i])
                     ep_ret[i] = 0
-                    inf = infos[i]
-                    (press_d if inf["press"] else reach_d).append(inf["dist"])
-                    if inf["press"]:
-                        force_e.append(abs(inf["force"] - envs_force_goal(inf)))
+                    for k, x in infos[i].get("log", {}).items():
+                        hist.setdefault(k, []).append(x)
                 buf["rew"][t] = torch.tensor(r, device=dev)
                 buf["done"][t] = torch.tensor(dn, device=dev, dtype=torch.float32)
                 obs = torch.tensor(o, device=dev)
@@ -220,11 +218,12 @@ def main():
         it += 1
         if it % 5 == 0 and ret_hist:
             R = float(np.mean(ret_hist[-200:]))
-            row = [step, R, np.mean(reach_d[-200:]) if reach_d else np.nan, np.mean(press_d[-200:]) if press_d else np.nan,
-                   np.mean(force_e[-200:]) if force_e else np.nan, step / (time.time() - t0)]
-            w.writerow([f"{x:.4g}" if isinstance(x, float) else x for x in row])
+            row = {"step": step, "return": R, **{k: float(np.mean(v[-200:])) for k, v in sorted(hist.items())}, "fps": step / (time.time() - t0)}
+            if log.tell() == 0:
+                w.writerow(row)
+            w.writerow([f"{x:.4g}" for x in row.values()])
             log.flush()
-            print(" ".join(f"{h}={x:.4g}" for h, x in zip(["step", "ret", "reach_m", "press_m", "force_N", "fps"], row, strict=True)), flush=True)
+            print(" ".join(f"{h}={x:.4g}" for h, x in row.items()), flush=True)
             if R > best:
                 best = R
                 torch.save(agent.state_dict(), args.out / "policy.pt")
@@ -232,12 +231,9 @@ def main():
     agent.load_state_dict(torch.load(args.out / "policy.pt"))
     export_onnx(agent, args.out / "policy.onnx")
     (args.out / "space.txt").write_text(args.space + "\n")
+    (args.out / "task.txt").write_text(args.task + "\n")
     env.close()
     print("wrote", args.out / "policy.onnx")
-
-
-def envs_force_goal(info):
-    return info.get("force_goal", 0.0)
 
 
 if __name__ == "__main__":

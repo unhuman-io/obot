@@ -735,3 +735,29 @@ TEST_CASE("a command that cannot be sent is flagged, and the other drives still 
     CHECK((r.state.joint_fault[kShoulder] & ipc::joint_fault::kCommTimeout) != 0);
     CHECK(r.device(kWrist).mode() == DAMPED);
 }
+
+TEST_CASE("impedance on a position servo: the target moves at qd_max, without braking for it") {
+    std::string toml = kRobot;
+    const std::string gains = "kp = 30.0\nkd = 1.0\n";
+    REQUIRE(toml.find(gains) != std::string::npos);
+    toml.replace(toml.find(gains), gains.size(),
+                 "position_controller = \"drive\"\nservo_stiffness = 100.0\nkp_max = 12.0\nkd_max = 1.0\n");
+    for (const JointMode mode : {JointMode::Impedance, JointMode::Position}) {
+        Rig r(toml.c_str());
+        r.enable();
+        r.command.joint_mode[kWrist] = static_cast<uint8_t>(mode);
+        r.command.q[kWrist] = 1.0f;
+        r.command.kp[kWrist] = 5.0f;
+        r.command.kd[kWrist] = 0.1f;
+        r.run(100);
+        CHECK(mode_of(r) == kActive);
+        if (mode == JointMode::Impedance) {
+            CHECK(r.state.q_cmd[kWrist] == doctest::Approx(0.3f).epsilon(0.02));  // 3 rad/s from the start
+            CHECK(r.state.kp_cmd[kWrist] == 5.0f);
+            r.run(300);
+            CHECK(r.state.q_cmd[kWrist] == 1.0f);
+        } else {
+            CHECK(r.state.q_cmd[kWrist] == doctest::Approx(0.1f).epsilon(0.05));  // 20 rad/s^2
+        }
+    }
+}

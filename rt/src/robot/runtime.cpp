@@ -203,8 +203,18 @@ void Runtime::command_joint(Joint& j, size_t index, bool fresh, float dt) {
             if (!is_position_mode(previous)) j.position_filter.reset(st.q, measured_velocity(j));
             const float target = c.continuous ? q_target : std::clamp(q_target, c.q_min, c.q_max);
             dc.mode = wanted;
-            dc.q = j.position_filter.update(target, dt);
-            dc.qd = j.position_filter.velocity();
+            if (wanted == JointMode::Impedance && c.servo_stiffness > 0) {
+                // A policy's target, many times a second: the filter brakes for every one of
+                // them and so trails far behind (0.19 rad at 1.5 rad/s with 6 rad/s^2). Here the
+                // target only may not move faster than qd_max; kp and tau_max bound the push.
+                const float from = j.position_filter.position();
+                j.position_filter.reset(from + std::clamp(target - from, -c.qd_max * dt, c.qd_max * dt));
+                dc.q = j.position_filter.position();
+                dc.qd = std::clamp(qd_target, -c.qd_max, c.qd_max);
+            } else {
+                dc.q = j.position_filter.update(target, dt);
+                dc.qd = j.position_filter.velocity();
+            }
             dc.kp = kp;
             dc.kd = kd;
             dc.tau = std::clamp(tau, -c.tau_max, c.tau_max);

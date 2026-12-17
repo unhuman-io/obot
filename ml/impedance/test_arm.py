@@ -64,3 +64,32 @@ def test_task_space_stiffness_is_jt_k_j():
     tau_full = J.T @ (s.kx * (s.x_target - a.fk(q))) + 0.05 * (s.q_target - q)
     assert np.allclose(c.kp * (c.q - q) + c.tau, tau_full)
     assert np.allclose(c.kp, np.diag(J.T @ np.diag(s.kx) @ J) + 0.05)
+
+
+def test_jaw_tips_are_where_the_jaws_touch():
+    """With the gripper at any opening there is a lean of the hand that puts both jaws' lowest
+    points on one level, and they are where jaw_tips says."""
+    a = arm.Arm.from_config()
+    e = sim.SweepEnv("joint", 0)
+    m, d = e.model, e.data
+
+    def lowest(body):
+        v = []
+        for i in range(m.ngeom):
+            if m.geom_bodyid[i] == body and m.geom_contype[i]:
+                k = m.geom_dataid[i]
+                mv = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]]
+                v.append(mv @ d.geom_xmat[i].reshape(3, 3).T + d.geom_xpos[i])
+        v = np.concatenate(v) - e.origin
+        return v[v[:, 2].argmin()]
+
+    for qg, pitch in ((0.0, -1.54), (0.3, -1.60), (0.6, -1.72), (0.9, -1.86)):
+        q = a.ik_exact(np.array([0.17, 0.0, -0.2, pitch]), np.array([0, 0.8, 0.4, 0.4]))
+        d.qpos[:] = 0
+        d.qpos[e.qadr] = np.r_[q, 0.0, qg]
+        mujoco.mj_forward(m, d)
+        tips = arm.jaw_tips(a, q, qg)
+        for t, b in zip(tips, e.jaws, strict=True):
+            low = lowest(b)
+            assert abs(t[2] - low[2]) < 0.0015, (qg, t, low)
+            assert abs(t[0] - low[0]) < 0.003, (qg, t, low)

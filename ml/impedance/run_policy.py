@@ -1,15 +1,19 @@
 """Run a trained impedance policy on the robot, next to obot-rtd (on the Jetson).
 
     python run_policy.py POLICY_DIR --goal 0.20 -0.10 -0.15 -1.4 [--press 1.5] [--seconds 5]
+    python run_policy.py SWEEP_DIR --goal 0.18 -0.08 --press 0.8 [--open 0.8] [--close-time 1.5]
     python run_policy.py POLICY_DIR --goal ... --dry-run      # read, think, print; send nothing
 
-POLICY_DIR has policy.onnx and space.txt (joint or task) from train.py. The goal is the
+POLICY_DIR has policy.onnx, space.txt (joint or task) and task.txt (touch or sweep) from
+train.py. For a sweep the goal is the point on the floor the gripper closes around (x, y),
+--press is for each jaw tip, the wrist roll has to be at 0 and the gripper at --open; the
+time is the sweep's own. For a touch the goal is the
 finger tips' (x, y, z, pitch) in arm.py's task frame: x forward, y left, z up from where the
 pan axis meets the shoulder lift axis's height (the floor is at about z = -0.238 on r1).
 
 Every 1 / IMPEDANCE_HZ it reads the newest state from shared memory and writes an Impedance
-command for the four arm joints (wrist roll and gripper held where they were, the wheels at
-rest); every 1 / POLICY_HZ the network gives a new action first. obot-rtd turns the command
+command for the four arm joints, and for a sweep the gripper (the others held where they
+were, the wheels at rest); every 1 / POLICY_HZ the network gives a new action first. obot-rtd turns the command
 into goals for the servos (servo_stiffness in the robot's configuration; without it,
 Impedance is plain Position at the target and kp, kd and tau are not used).
 
@@ -43,9 +47,12 @@ except ImportError:  # running from the repository
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("policy", type=Path)
-    ap.add_argument("--goal", type=float, nargs=4, required=True, metavar=("X", "Y", "Z", "PITCH"))
+    ap.add_argument("--goal", type=float, nargs="+", required=True, help="touch: X Y Z PITCH; sweep: X Y")
     ap.add_argument("--press", type=float, default=0.0, help="N: press the floor at the goal this hard")
     ap.add_argument("--seconds", type=float, default=3.0)
+    ap.add_argument("--open", type=float, default=0.8, help="sweep: the gripper at the start, rad")
+    ap.add_argument("--close-time", type=float, default=1.5, help="sweep: s")
+    ap.add_argument("--floor", type=float, default=-0.238, help="sweep: the floor's height in the task frame, m")
     ap.add_argument("--config", type=Path, default=armlib.CONFIG)
     ap.add_argument("--shm", default="obot")
     ap.add_argument("--dry-run", action="store_true")
@@ -57,11 +64,21 @@ def main():
     space = armlib.make_space(space_name, arm)
     goal = np.array(args.goal, float)
     press = args.press > 0
+    task = (args.policy / "task.txt").read_text().strip() if (args.policy / "task.txt").exists() else "touch"
+    sweep = task == "sweep"
+    if len(goal) != (2 if sweep else 4):
+        ap.error("--goal takes X Y for a sweep, X Y Z PITCH for a touch")
+    if sweep:
+        goal = armlib.SweepGoal(xy=goal, floor_z=args.floor, force=args.press or 0.8, q_open=args.open, q_closed=0.0,
+                                t_down=1.0, t_close=args.close_time)
+        args.seconds = goal.t_down + goal.t_close + 0.4
+    held = ["wrist_roll"] if sweep else armlib.HELD
 
     robot = Robot(args.shm, source=0x494D50)  # "IMP"
     info = robot.info
     idx = np.array([info.index(n) for n in armlib.ARM])
-    held_idx = np.array([info.index(n) for n in armlib.HELD])
+    led = np.r_[idx, info.index(armlib.GRIPPER)] if sweep else idx  # what the policy moves
+    held_idx = np.array([info.index(n) for n in held])
     s = robot.state()
     if s is None:
         sys.exit("no state from obot-rtd")
@@ -69,7 +86,14 @@ def main():
         sys.exit("the robot is not Active: enable it first")
     held_q = np.array(s["q"])[held_idx].copy()
     space.reset(np.array(s["q"])[idx])
-    prev_a = np.zeros(armlib.ACTION_DIM, np.float32)
+    gripper = None
+    if sweep:
+        g = int(led[4])
+        if not args.dry_run and (abs(held_q[0]) > 0.1 or abs(float(s["q"][g]) - args.open) > 0.15):
+            sys.exit("a sweep starts with the wrist roll at 0 and the gripper at --open")
+        gripper = armlib.Gripper(max(float(info.q_min[g]), -0.15), float(info.q_max[g]))
+        gripper.reset(float(s["q"][g]))
+    prev_a = np.zeros(armlib.SWEEP_ACTION_DIM if sweep else armlib.ACTION_DIM, np.float32)
 
     every = int(round(armlib.IMPEDANCE_HZ / armlib.POLICY_HZ))
     period = 1.0 / armlib.IMPEDANCE_HZ
@@ -82,24 +106,33 @@ def main():
             if s["mode"] != RobotMode.ACTIVE and not args.dry_run:
                 print("robot left Active: stopping")
                 break
-            q, qd, cur = (np.array(s[k])[idx].astype(float) for k in ("q", "qd", "tau"))
+            q5, qd, cur = (np.array(s[k])[led].astype(float) for k in ("q", "qd", "tau"))
+            q = q5[:4]
             if tick % every == 0:
-                obs = armlib.observe(arm, space, q, qd, cur, goal, press, args.press, prev_a)
+                if sweep:
+                    obs = armlib.observe_sweep(arm, space, gripper, q5, qd, cur, goal, tick * period, prev_a)
+                else:
+                    obs = armlib.observe(arm, space, q, qd, cur, goal, press, args.press, prev_a)
                 t0 = time.perf_counter()
                 a = sess.run(None, {"obs": obs[None]})[0][0]
                 infer_ms.append(1000 * (time.perf_counter() - t0))
-                space.act(a, q)
+                space.act(a[:8], q)
+                if sweep:
+                    gripper.act(a[8:])
                 prev_a = a.astype(np.float32)
             c = space.command(q)
             if args.dry_run:
                 if tick % every == 0:
                     tip = arm.fk(q)
-                    print(f"tip {np.round(tip, 3)} -> goal {np.round(goal, 3)}  q* {np.round(c.q, 3)}  kp {np.round(c.kp, 2)}")
+                    print(f"tip {np.round(tip, 3)} q* {np.round(c.q, 3)}  kp {np.round(c.kp, 2)}")
             else:
                 cmd = robot.new_command()
                 cmd["base_mode"] = BaseMode.TWIST
                 cmd["joint_mode"][idx] = JointMode.IMPEDANCE
                 cmd["q"][idx], cmd["qd"][idx], cmd["kp"][idx], cmd["kd"][idx], cmd["tau"][idx] = c.q, c.qd, c.kp, c.kd, c.tau
+                if sweep:
+                    cmd["joint_mode"][g] = JointMode.IMPEDANCE
+                    cmd["q"][g], cmd["kp"][g], cmd["kd"][g] = gripper.target, gripper.kp, gripper.kd
                 cmd["joint_mode"][held_idx] = JointMode.POSITION
                 cmd["q"][held_idx] = held_q
                 robot.send(cmd)
@@ -111,7 +144,7 @@ def main():
             s = robot.state()
             cmd = robot.new_command()
             cmd["base_mode"] = BaseMode.TWIST
-            arm_all = np.r_[idx, held_idx]
+            arm_all = np.r_[led, held_idx]
             cmd["joint_mode"][arm_all] = JointMode.POSITION
             cmd["q"][arm_all] = np.array(s["q"])[arm_all]
             robot.send(cmd)

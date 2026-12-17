@@ -29,7 +29,13 @@ obot-rtd now puts the torque our impedance asks for into the goal: it sets the g
 client behave as before. This is the usual way to get compliance from hobby servos; its
 limits are the servo's dead band and friction (small torques do nothing), and a 200 Hz
 bus with a few ms of latency, which bounds how stiff a joint can be made before it rings.
-The simulation models exactly this chain, so the policy learns within those limits.
+The simulation models this chain, so the policy learns within those limits.
+
+With `servo_stiffness` set, an Impedance target also skips obot-rtd's setpoint filter: it
+moves at up to `qd_max`, without the filter's braking for each new target, which had it
+trail a policy's moving target by up to 0.19 rad. `qd_max` still bounds the target's speed,
+`kp_max` and `tau_max` the push, and a joint faster than 1.5 times `qd_max` is a fault, in
+the simulation too (it ends the episode).
 
 **Later, true torque.** The STS3215 has an open-loop PWM mode (mode 2: register 33; the
 PWM in register 44). obot-rtd could run a torque loop there from the reported current, at
@@ -76,6 +82,18 @@ the floor there with a given force (0.5 to 3 N) and hold it. There is no force s
 policy has the servo currents and how far each joint is from its goal. A stiff position
 controller cannot do this (it either stops short or pushes to the torque limit), so it
 tests the thing we want before the harder Lego tasks.
+
+**Second task, "sweep"** (`--task sweep`, Lee's idea): both jaw tips go down on the floor
+around a point and slide along it, staying on it, while the gripper closes at a given
+pace, each tip pressing with a given force (0.3 to 1.5 N). It is how a hand gets a flat
+plate off a floor. The moving jaw swings on an arc, so the hand has to lean back (pitch
+-1.87 with the gripper 0.9 rad open) and come upright as it closes (-1.53 at 0). The
+gripper's target and stiffness are two more actions (10 in all), and the policy sees how
+far each tip should be above the floor. The floor's height (5 mm either way), the joints'
+zeros (0.015 rad) and the floor's friction are drawn per episode, so it has to feel the
+floor. The wrist roll stays at 0: the jaws open in the arm's plane, away from the robot,
+with the point 0.17 to 0.23 m from the pan axis. Next: other roll angles, and a piece
+between the jaws.
 
 **Then, toward the Lego pick** (the project's goal): (1) descend onto a piece and stop at
 first contact with a light force, from the positions `pick.py` plans; (2) close on a piece
@@ -132,4 +150,5 @@ route, with this exact MJCF model; it is installed in the container to try.
 - Gravity: the policy now learns to hold the arm up through its targets. A gravity model
   in the runner (masses from the URDF) as a feed-forward would free it to learn only the
   interaction.
-- The gripper: held shut in the touch task; the Lego tasks need it as a ninth action.
+- How hard the floor is hit on landing, and whether the servo currents are clean enough on
+  r1 to feel 0.5 N at the tips: the simulation's current noise (0.03 A) is a guess.

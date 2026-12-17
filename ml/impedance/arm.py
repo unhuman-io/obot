@@ -16,7 +16,7 @@ stretched-out and folded singularities, invertible.
 
 Action spaces (each a vector in [-1, 1]^8, see ACTION_DIM):
 
-- joint: a[0:4] moves the joint target by up to DQ per policy step; a[4:8] sets each
+- joint: a[0:4] moves the joint target by up to DQ per policy step (less where qd_max is lower); a[4:8] sets each
   joint's stiffness kp on a log scale between KP_JOINT. Damping is kd = 2 zeta sqrt(kp I).
 - task: a[0:4] moves the task target by up to DX (m) / DPITCH (rad) per policy step;
   a[4:8] sets the stiffness along x, y, z (KX, N/m) and pitch (KPITCH, N m/rad).
@@ -73,6 +73,13 @@ class Arm:
     q_min: np.ndarray  # ARM order
     q_max: np.ndarray
     tau_max: np.ndarray
+    qd_max: np.ndarray
+
+    @property
+    def dq(self) -> np.ndarray:
+        """How far a joint's target may move in a policy step: DQ, and no faster than obot-rtd
+        lets it (qd_max)."""
+        return np.minimum(DQ, self.qd_max / POLICY_HZ)
 
     @classmethod
     def from_config(cls, path: Path | str = CONFIG) -> Arm:
@@ -89,6 +96,7 @@ class Arm:
             q_min=np.array([joints[n]["q_min"] for n in ARM], float),
             q_max=np.array([joints[n]["q_max"] for n in ARM], float),
             tau_max=np.array([joints[n].get("tau_max", 1.0) for n in ARM], float),
+            qd_max=np.array([joints[n]["qd_max"] for n in ARM], float),
         )
 
     # --- kinematics -------------------------------------------------------------------
@@ -212,7 +220,7 @@ class JointSpace:
     def act(self, a, q_meas):
         """At the policy rate."""
         a = np.clip(a, -1, 1)
-        self.target = self.arm.clamp_q(self.target + DQ * a[:4])
+        self.target = self.arm.clamp_q(self.target + self.arm.dq * a[:4])
         self.kp = log_scale(a[4:8], *KP_JOINT)
 
     def command(self, q_meas) -> Command:
@@ -248,8 +256,9 @@ class TaskSpace:
         # obstacle or out of reach.
         now = self.arm.fk(q_meas)
         x = now + np.clip(x - now, [-0.02] * 3 + [-0.2], [0.02] * 3 + [0.2])
-        self.q_target = self.arm.ik(x, self.q_target)
-        self.x_target = self.arm.fk(self.q_target)  # what is reachable
+        step = self.arm.ik(x, self.q_target) - self.q_target
+        self.q_target = self.q_target + np.clip(step, -self.arm.dq, self.arm.dq)
+        self.x_target = self.arm.fk(self.q_target)  # what is reachable, and in this step
         self.kx = np.concatenate([log_scale(a[4:7], *KX), log_scale(a[7:8], *KPITCH)])
 
     def command(self, q_meas) -> Command:
@@ -292,5 +301,107 @@ def observe(arm: Arm, space, q, qd, current, goal, press: bool, force_goal: floa
         (goal[:3] - x[:3]) / 0.1, goal[3:] - x[3:],
         [float(press), force_goal / 3.0],
         space.target_obs(q) * np.array([10, 10, 10, 2.0]),
+        prev_a,
+    ]).astype(np.float32)
+
+
+# --- the gripper, and the sweep task: both jaw tips sliding on the floor while it closes -------
+
+GRIPPER = "gripper"
+SWEEP_ACTION_DIM = ACTION_DIM + 2  # and the gripper's target and stiffness
+SWEEP_OBS_DIM = 42
+KP_GRIPPER = (0.2, 8.0)  # N m / rad
+GRIPPER_INERTIA = 0.004
+# Where the jaws touch a floor, in the hand's plane (mm matter here; from the collision hulls of
+# the URDF's jaws, test_arm.py checks them): along = the way the hand points, out = the way the
+# moving jaw opens, which with the wrist roll at 0 and the hand down is away from the robot.
+HAND_LEAN = 0.05  # rad: the hand's own axis over the wrist-to-finger-tips line that pitch is
+FIXED_TIP = (0.006, 0.0)  # along, out from the finger tip frame, m
+JAW_PIVOT = (-0.0747, 0.0281)
+JAW_RADIUS = 0.083
+JAW_ZERO = 0.12  # the moving tip is straight ahead of its pivot with the gripper at this angle
+
+
+def jaw_tips(arm: Arm, q, q_gripper: float) -> np.ndarray:
+    """(x, y, z) of the fixed and the moving jaw's tips (2, 3), task frame, wrist roll at 0."""
+    x = arm.fk(q)
+    psi = arm.turn_sign * q[0]
+    c, s = math.cos(x[3] + HAND_LEAN), math.sin(x[3] + HAND_LEAN)
+    along, out = np.array([c, s]), np.array([-s, c])  # radial, up
+    b = q_gripper - JAW_ZERO
+    tips = []
+    for a, o in (FIXED_TIP, (JAW_PIVOT[0] + JAW_RADIUS * math.cos(b), JAW_PIVOT[1] + JAW_RADIUS * math.sin(b))):
+        r, z = a * along + o * out
+        tips.append([x[0] + r * math.cos(psi), x[1] + r * math.sin(psi), x[2] + z])
+    return np.array(tips)
+
+
+def sweep_pose(arm: Arm, xy, z: float, q_gripper: float) -> np.ndarray:
+    """The hand's (x, y, z, pitch) that has both jaw tips at height z with their middle at xy."""
+    b = q_gripper - JAW_ZERO
+    moving = np.array([JAW_PIVOT[0] + JAW_RADIUS * math.cos(b), JAW_PIVOT[1] + JAW_RADIUS * math.sin(b)])
+    along, out = moving - np.array(FIXED_TIP)
+    lean = math.atan2(-out, along)
+    c, s = math.cos(lean), math.sin(lean)
+    ma, mo = 0.5 * (moving + np.array(FIXED_TIP))
+    r = math.hypot(*xy) - (ma * c - mo * s)
+    psi = math.atan2(xy[1], xy[0])
+    return np.array([r * math.cos(psi), r * math.sin(psi), z - (ma * s + mo * c), lean - HAND_LEAN])
+
+
+@dataclass
+class SweepGoal:
+    """Put both tips on the floor with their middle at xy, then close the gripper from q_open
+    to q_closed between t_down and t_down + t_close, each tip pressing with `force`."""
+
+    xy: np.ndarray
+    floor_z: float  # as far as is known
+    force: float  # N, each tip
+    q_open: float
+    q_closed: float
+    t_down: float
+    t_close: float
+
+    def gripper_at(self, t: float) -> float:
+        u = min(max((t - self.t_down) / self.t_close, 0.0), 1.0)
+        return self.q_open + u * (self.q_closed - self.q_open)
+
+    def closing(self, t: float) -> bool:
+        return t >= self.t_down
+
+
+class Gripper:
+    """The gripper's impedance, beside either space: target and stiffness, as JointSpace."""
+
+    def __init__(self, q_min: float, q_max: float):
+        self.q_min, self.q_max = q_min, q_max
+        self.reset(0.0)
+
+    def reset(self, q_meas: float):
+        self.target = float(np.clip(q_meas, self.q_min, self.q_max))
+        self.kp = math.sqrt(KP_GRIPPER[0] * KP_GRIPPER[1])
+
+    def act(self, a):
+        self.target = float(np.clip(self.target + DQ * np.clip(a[0], -1, 1), self.q_min, self.q_max))
+        self.kp = float(log_scale(a[1], *KP_GRIPPER))
+
+    @property
+    def kd(self) -> float:
+        return 2 * ZETA * math.sqrt(self.kp * GRIPPER_INERTIA)
+
+
+def observe_sweep(arm: Arm, space, gripper: Gripper, q, qd, current, goal: SweepGoal, t: float, prev_a) -> np.ndarray:
+    """q, qd, current: the four ARM joints and then the gripper."""
+    q = np.asarray(q, float)
+    qa, qg = q[:4], q[4]
+    x = arm.fk(qa)
+    tips = jaw_tips(arm, qa, qg)
+    ref = goal.gripper_at(t)
+    return np.concatenate([
+        qa, qd[:4], np.asarray(current[:4], float) * 0.5, [qg, qd[4], current[4] * 0.5],
+        x[:3] / 0.3, x[3:],
+        space.target_obs(qa) * np.array([10, 10, 10, 2.0]), [(gripper.target - qg) * 10],
+        (goal.xy - tips[:, :2].mean(0)) / 0.05, (tips[:, 2] - goal.floor_z) / 0.02,
+        [ref, (ref - qg) * 5, goal.force / 3.0, float(goal.closing(t))],
         prev_a,
     ]).astype(np.float32)

@@ -4,7 +4,9 @@ stiff position controller (the hand driven straight to the goal at the highest s
     python evaluate.py ~/obot-data/impedance/joint1 [--episodes 200]
 
 Success: reach episodes end within 1 cm of the goal; press episodes end within 1.5 cm of
-it (across the floor) with the force within 0.5 N of the one asked for.
+it (across the floor) with the force within 0.5 N of the one asked for. Sweeps have both jaw
+tips on the floor for 90 % of the closing, around the point to 1.5 cm on average, with the
+gripper within 0.1 rad of where it should be.
 """
 
 from __future__ import annotations
@@ -45,6 +47,36 @@ def stiff(env: sim.TouchEnv, _obs):
     return a
 
 
+def run_sweep(env: sim.SweepEnv, policy, episodes: int):
+    out = []
+    for _ in range(episodes):
+        o, done = env.reset(), False
+        while not done:
+            o, _, done, info = env.step(policy(env, o))
+        out.append(info["log"])
+    return out
+
+
+def stiff_sweep(env: sim.SweepEnv, _obs):
+    """The hand where both tips are level on the floor as far as it is known, for the gripper
+    angle the sweep asks for now, everything as stiff as it goes."""
+    g, s = env.goal, env.space
+    ref = g.gripper_at((env.steps + 1) / armlib.POLICY_HZ)
+    want = armlib.sweep_pose(env.arm, g.xy, g.floor_z, ref)
+    a = np.ones(env.act_dim)
+    a[:4] = np.clip((want - s.x_target) / np.array([armlib.DX] * 3 + [armlib.DPITCH]), -1, 1)
+    a[8] = np.clip((ref - env.gripper.target) / armlib.DQ, -1, 1)
+    return a
+
+
+def summary_sweep(name, res):
+    k = {n: np.array([r[n] for r in res]) for n in res[0]}
+    ok = (k["both_down"] > 0.9) & (k["middle_m"] < 0.015) & (k["grip_err"] < 0.1)
+    print(f"{name:>8}: success {ok.mean():.0%}  both tips on the floor {k['both_down'].mean():.0%} of the closing  force error "
+          f"{np.median(k['force_err_N']):.2f} N  peak {np.median(k['peak_N']):.1f} N  middle off {np.median(k['middle_m']) * 1000:.1f} mm  "
+          f"gripper behind {np.median(k['grip_err']):.2f} rad")
+
+
 def summary(name, res):
     res = np.array(res, dtype=object)
     press = res[:, 0].astype(bool)
@@ -66,6 +98,11 @@ def main():
     space = (pdir / "space.txt").read_text().strip()
     sess = ort.InferenceSession(str(pdir / "policy.onnx"), providers=["CPUExecutionProvider"])
     learned = lambda env, o: sess.run(None, {"obs": o[None]})[0][0]  # noqa: E731
+    task = (pdir / "task.txt").read_text().strip() if (pdir / "task.txt").exists() else "touch"
+    if task == "sweep":
+        summary_sweep("policy", run_sweep(sim.SweepEnv(space, args.seed), learned, args.episodes))
+        summary_sweep("stiff", run_sweep(sim.SweepEnv("task", args.seed), stiff_sweep, args.episodes))
+        return
     summary("policy", run(sim.TouchEnv(space, args.seed), learned, args.episodes))
     summary("stiff", run(sim.TouchEnv("task", args.seed), stiff, args.episodes))
 
