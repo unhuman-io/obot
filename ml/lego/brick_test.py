@@ -26,7 +26,7 @@ from find import OPEN, OPEN_LEAST
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 START = np.array([-0.521, 0.315, 0.326, 0.881, -0.521])
-BIN_DEPTH, BIN_HEIGHT, BIN_WALL = 0.110, 0.076, 0.006  # m, the yellow bins as the picture shows them (lip 0.03)
+BIN_DEPTH, BIN_HEIGHT, BIN_WALL = 0.137, 0.076, 0.006  # m, the yellow bins (lip 0.03); measured by the arm on 2026-12-17
 OVER = 0.125  # m, finger tips this high on the way
 DROP = 0.055  # m, and this high over the floor when they let go in the bin
 CLEAR = 0.012  # m, between the arm and anything it passes
@@ -46,7 +46,7 @@ class Bin:
         if self.v @ (a - cam.pos[:2]) < 0:
             self.v = -self.v
         self.a = a
-        self.drop = a + self.u * self.width / 2 + self.v * 0.52 * BIN_DEPTH
+        self.drop = a + self.u * self.width / 2 + self.v * 0.42 * BIN_DEPTH
 
     def local(self, p):
         d = np.atleast_2d(p)[:, :2] - self.a
