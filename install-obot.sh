@@ -135,9 +135,15 @@ if [ $arch == "x86_64" ]; then
 
     sudo rm -f /etc/ld.so.conf.d/motor_gui.conf # this was a bad item, delete it for a while
 
-    # bash tab completion, in the motor_gui builds that have it
+    # tab completion, in the motor_gui builds that have it
     if [ -f /usr/bin/motor_gui_lib/motor_gui_completion.bash ] && [ -d /etc/bash_completion.d ]; then
         sudo install -o root -g root -m 644 /usr/bin/motor_gui_lib/motor_gui_completion.bash /etc/bash_completion.d/
+    fi
+    if [ -f /usr/bin/motor_gui_lib/motor_gui_completion.zsh ]; then
+        sudo install -D -o root -g root -m 644 /usr/bin/motor_gui_lib/motor_gui_completion.zsh /usr/share/zsh/vendor-completions/_motor_gui
+    fi
+    if [ -f /usr/bin/motor_gui_lib/motor_gui_completion.fish ]; then
+        sudo install -D -o root -g root -m 644 /usr/bin/motor_gui_lib/motor_gui_completion.fish /usr/share/fish/vendor_completions.d/motor_gui.fish
     fi
 
     # no crash dialog from ubuntu (apport) when motor_gui ends on a python error
