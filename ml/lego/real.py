@@ -12,6 +12,10 @@ The fit holds as long as nobody touches the camera's mount.
 
 from __future__ import annotations
 
+import os
+
+os.environ["LEGO_CAMERA_H"] = "960"  # before camera.py is imported: r1's picture is 4:3
+
 import mujoco
 import numpy as np
 from scipy.optimize import least_squares

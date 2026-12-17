@@ -22,11 +22,11 @@ from pathlib import Path
 import numpy as np
 
 import real
+from find import OPEN, OPEN_LEAST
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 START = np.array([-0.521, 0.315, 0.326, 0.881, -0.521])
 BIN_DEPTH, BIN_HEIGHT, BIN_WALL = 0.110, 0.076, 0.006  # m, the yellow bins as the picture shows them (lip 0.03)
-OPEN = 0.012  # m, how much wider than the brick the fingers open
 OVER = 0.125  # m, finger tips this high on the way
 DROP = 0.055  # m, and this high over the floor when they let go in the bin
 CLEAR = 0.012  # m, between the arm and anything it passes
@@ -110,17 +110,23 @@ def follow(arm, at0, at1, closing, grip, z0, z1, q0, n):
     return out
 
 
-def plan(cam, arm, top_px, bins, to, height):
+def plan(cam, arm, top_px, bins, to, height, longways=False):
+    """A plan for the brick whose top face has these corners."""
     top = cam.on_plane(top_px, height)
     at, (a, b) = top.mean(0), (top[1] - top[0] + top[2] - top[3], top[2] - top[1] + top[3] - top[0])
     sides = np.linalg.norm(a) / 2, np.linalg.norm(b) / 2
-    across, width = (a, sides[0]) if sides[0] < sides[1] else (b, sides[1])
-    across = across[:2] / np.linalg.norm(across[:2])
+    across, width = (a, sides[0]) if (sides[0] < sides[1]) != longways else (b, sides[1])
     print(f"brick: middle x {at[0]:.3f} y {at[1]:.3f} m, {max(sides) * 1000:.1f} x {min(sides) * 1000:.1f} mm seen")
-    if not 0.006 < width < 0.034:
-        raise SystemExit("no plan: that is not a width the gripper is meant for (6 to 34 mm)")
+    return plan_at(cam, arm, at, across[:2], width, bins, to)
+
+
+def plan_at(cam, arm, at, across, width, bins, to):
+    """A plan for something at `at` (x, y in m), gripped across `across` where it is `width` wide."""
+    at, across = np.asarray(at, float), np.asarray(across, float) / np.linalg.norm(across)
+    if not 0.004 < width < 0.034:
+        raise SystemExit("no plan: that is not a width the gripper is meant for (4 to 34 mm)")
     target = bins[to]
-    wide, touch = arm.gripper_for(width + OPEN), arm.gripper_for(width)
+    wide, touch = arm.gripper_for(max(width + OPEN, OPEN_LEAST)), arm.gripper_for(width)
     check, reasons = Checker(arm, cam, bins, at), []
     for sign in (1, -1):
         c = across * sign
@@ -180,7 +186,7 @@ def plan(cam, arm, top_px, bins, to, height):
 
 def draw(src, dst, cam, arm, p, top_px, bins, to):
     import cv2
-    im = cv2.imread(str(src))
+    im = src.copy() if isinstance(src, np.ndarray) else cv2.imread(str(src))
     def line(pts, colour):
         return cv2.polylines(im, [np.round(cam.project(pts)).astype(int)], True, colour, 2)
     cv2.polylines(im, [top_px.round().astype(int)], True, (0, 255, 0), 2)
@@ -204,12 +210,13 @@ def main() -> None:
     a.add_argument("--bins", required=True, type=lambda t: [pixels(p) for p in t.split(";")])
     a.add_argument("--to", type=int, default=0)
     a.add_argument("--height", type=float, default=0.0096, help="m, the brick's without its studs (plate 0.0032)")
+    a.add_argument("--longways", action="store_true", help="grip across the longer side: something is in the way at the other")
     o = a.parse_args()
     cam, arm = real.camera(), real.Arm()
     bins = [Bin(cam, px) for px in o.bins]
     for k, b in enumerate(bins):
         print(f"bin {k}: {b.width * 1000:.0f} mm wide, drop at x {b.drop[0]:.3f} y {b.drop[1]:.3f}")
-    p = plan(cam, arm, o.brick, bins, o.to, o.height)
+    p = plan(cam, arm, o.brick, bins, o.to, o.height, o.longways)
     o.out.mkdir(parents=True, exist_ok=True)
     (o.out / "plan.json").write_text(json.dumps(p, indent=1))
     draw(o.picture, o.out / "plan.jpg", cam, arm, p, o.brick, bins, o.to)

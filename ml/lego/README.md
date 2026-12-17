@@ -196,9 +196,21 @@ the simulated camera where this mount holds it.
 ## One brick with the real arm (`brick_test.py`, `arm_run.py`)
 
 Prepared 2026-12-16, not yet run on r1. `real.py` has r1's real camera (fisheye, fitted to the
-floor tiles) and where the real finger tips are; `camera.py` is still the simulator's pinhole, so
-the detector and classifier do not fit r1's pictures yet. The brick and the bins are therefore
-marked by hand in the wide picture (1280 x 960):
+floor tiles) and where the real finger tips are. `pick.py` chooses a piece by itself:
+
+```
+~/venvs/obot-ml/bin/python pick.py "FRONT*.jpg" OUT_DIR BINS.json        # plan.json, plan.jpg, found.jpg
+```
+
+`find.py` puts r1's picture into the form the detector learned on: the simulator's plain lens, and
+the real lens's colour shading taken out. That was all it took: trained on simulated pictures only,
+the detector found nearly all the real Lego in r1's first picture of it and nothing on the speckled
+floor. Each piece then gets a box fitted to its outline, and is taken only if the box fits and both
+fingers come down on free floor. Not yet: pieces in a pile (no outline of their own), and their
+names (the classifier has not been tried on real pictures). The bins are marked once, as the pixels
+of their two front corners on the floor (1280 x 960).
+
+By hand, for one piece, with the corners of its top:
 
 ```
 ~/venvs/obot-sim/bin/python brick_test.py FRONT.jpg OUT_DIR --brick "x,y x,y x,y x,y" --bins "x,y x,y; x,y x,y" --to 0
