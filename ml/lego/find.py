@@ -33,7 +33,7 @@ assert SIM_H == H, "camera.py was imported before real.py"
 FLOOR = 125.0  # the floor's grey level once the shading is out
 FINGER = (0.013, 0.010)  # m, what a finger takes of the floor: across, and along the closing direction
 OPEN, OPEN_LEAST = 0.012, 0.026  # m, the fingers open this much wider than the piece, and at least so far
-FITS = 0.78  # a box that covers less of what is seen than this says little about where to grip
+FITS = float(os.environ.get("LEGO_FITS", 0.78))  # a box that covers less of what is seen than this says little about where to grip
 MARGIN = 0.003  # m, how far in from its place a finger may come down
 
 

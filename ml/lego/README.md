@@ -231,6 +231,32 @@ assumes that nothing else on the floor is higher than 4.5 cm.
 Checked: 24 places and turns of a 2 x 4 brick planned into the nearest bin; all stages and stops on
 obot-rtd with simulated servos; floor and brick contact only on a pretend arm (`test_arm_run.py`).
 
+## Picking by itself, over and over (`sort_loop.py`, `arm_goto.py`)
+
+First run on r1 on 2026-12-16: about 8 loose pieces off the floor into the nearest bin in a quarter
+of an hour, nobody at the controller.
+
+```
+~/venvs/obot-ml/bin/python sort_loop.py BINS.json OUT_DIR        # on the PC; stop it with SIGTERM
+```
+
+It runs on the PC (the detector is here) and drives r1 over ssh: the arm folds away, six pictures,
+`pick.py` plans, `arm_run.py` on r1 does the stages, again. It enables the robot itself, clears a
+latched fault, and rests the arm disabled when a servo passes 52 C. Every look is kept in OUT_DIR.
+What the real arm taught:
+
+- r1's gripper shuts to -0.23 rad, the model's to -0.175, so for small pieces the grip stage
+  could not shut far enough past the piece to feel it and said it had met nothing while the piece
+  was in the jaws. The loop lets it shut to -0.22 and goes to the bin whatever the grip stage says;
+  whether the piece went is seen at the next look (still there: left alone for 15 min).
+- Folded straight ahead, the arm's shadow lies over the pieces and `find.py` takes shadow and
+  pieces for one big thing. It looks with the arm folded and turned 0.9 rad to the right. From
+  1.2 rad the folded arm leans on the right wheel; turned left it meets the robot at -0.45.
+- Odd shapes (a cone, a hollow piece) fit a box worse than bricks: `LEGO_FITS=0.68` for the loop.
+
+Not yet: pieces in a pile, sorting (all goes in the nearest bin it reaches), plates gripped deeper
+than 1 mm (the fingers stop 2 mm over the floor), the detector on the Jetson.
+
 ## Next
 
 - The wide camera re-aimed on r1 and calibrated with the arm (`calibrate.py`), and its
