@@ -7,6 +7,8 @@ After=network.target
 Type=simple
 User=obot
 Group=obot
+# Serial ports: the Feetech servos' USB adapter (a bus "feetech:/dev/...").
+SupplementaryGroups=dialout
 # Clients attach to /dev/shm/obot as members of group obot.
 UMask=0007
 EnvironmentFile=-/etc/default/obot-rtd
