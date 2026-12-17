@@ -187,6 +187,7 @@ obot record run.mcap        # every state record; opens in Foxglove, PlotJuggler
 obot viz                    # live plots of every joint and the control loop in the Rerun viewer
 obot map-test               # on the robot: it turns and drives by itself, and its map is checked
 obot cpu-test               # on the robot: what the software costs in processor time
+obot services               # on the robot: which services run; start, stop, restart or logs, and a name (see below)
 obot mcp                    # the robot as tools for an AI assistant, over ssh (see below)
 obot oled                   # the robot's state on a small display on the computer's header (see below)
 obot collect start | stop   # on the robot: keep the cameras' pictures, to train networks on
@@ -879,6 +880,18 @@ contrast = 0x60     # 0 to 255
 It writes to `/dev/i2c-N` itself and needs no package; the service runs as the login user with
 the group `i2c`. What it shows is what the computer knows without a power board: when that
 board is on the robot, its state (battery current, motor bus, remote) belongs here too.
+
+### What runs on the robot: `obot services`
+
+```sh
+obot services                  # what runs, for how long, and the robot's mode
+obot services restart ui       # rtd (the control program), ui, voice, oled, or all
+obot services stop voice
+obot services logs rtd -f      # what it writes, as it writes it (-n 100: more of what it wrote)
+```
+
+`obot sv` is the same. `rtd` is not stopped or restarted while the robot is enabled (an arm
+would fall and the wheels turn freely): `obot disable` first, or `--force`.
 
 ### What it costs in processor time: `obot cpu-test`
 

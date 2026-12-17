@@ -3,6 +3,7 @@
     obot status                 one-line summary and the joints
     obot watch                  the same, continuously
     obot enable | disable | clear | stop
+    obot services               what runs on this robot; start, stop, restart NAME; logs NAME (obot.services)
     obot ui                     operator web page: cameras, state, gamepad driving
     obot teleop                 drive with a controller plugged into the robot, no web page
     obot record out.mcap        log every state record to an MCAP file
@@ -53,6 +54,20 @@ def cmd_status(args) -> int:
             return 1
         _print_status(robot, state)
         return 0 if state["mode"] in (RobotMode.IDLE, RobotMode.ACTIVE) else 3
+
+
+def cmd_services(args) -> int:
+    from . import services
+
+    def mode() -> str | None:
+        try:
+            with _robot(args) as robot:
+                state = robot.state() if robot.alive() else None
+                return None if state is None else RobotMode(int(state["mode"])).name.lower()
+        except NotRunning:
+            return None
+
+    return services.main(args, mode)
 
 
 def cmd_watch(args) -> int:
@@ -283,6 +298,18 @@ def main(argv: list[str] | None = None) -> int:
     for name, text in (("enable", "start following commands"), ("disable", "stop following commands"),
                        ("clear", "clear latched faults"), ("stop", "emergency stop")):
         sub.add_parser(name, help=text).set_defaults(func=cmd_request)
+
+    services = sub.add_parser(
+        "services", aliases=["sv"], help="what runs on this robot: show, start, stop, restart, logs",
+        description="The robot's services: rtd (the control program), ui (the operator page), voice, oled. "
+                    "`obot services` shows them; `obot services restart ui`, `obot services stop voice`, "
+                    "`obot services restart all`; `obot services logs rtd -f` follows what it writes.")
+    services.add_argument("action", nargs="?", default="status", metavar="status | start | stop | restart | logs")
+    services.add_argument("names", nargs="*", metavar="NAME", help="rtd, ui, voice, oled, or all")
+    services.add_argument("-n", "--lines", type=int, default=30, help="logs: how many lines (default 30)")
+    services.add_argument("-f", "--follow", action="store_true", help="logs: go on as more is written")
+    services.add_argument("--force", action="store_true", help="stop or restart rtd even with the robot enabled")
+    services.set_defaults(func=cmd_services)
 
     ui = sub.add_parser("ui", help="operator web page")
     ui.add_argument("--host", default="0.0.0.0")

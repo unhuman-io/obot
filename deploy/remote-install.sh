@@ -116,6 +116,7 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
                 || echo "motor module: not installed (no wheel reached at $OBOT_MOTOR_WHEELS)"
         fi
     '
+    ln -sf "$home/obot-venv/bin/obot" /usr/local/bin/obot   # (so that `obot services` needs no path)
     sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-ui.service" > /etc/systemd/system/obot-ui.service
     if [ "$voice" = 1 ]; then
         sed "s|OBOT_USER|$user|g; s|/home/$user|$home|g" "$here/obot-voice.service" \
