@@ -161,7 +161,7 @@ def status_of(state: dict | None, why: str = "") -> Status:
     if state is None:
         return Status("FAULT", True, None, (why or "CONTROL PROGRAM ?")[:MOST])
     banner, bad = _BANNERS.get(state["mode"], (state["mode"].upper()[:5], True))
-    known = [v for v in state.get("bus_voltage") or [] if v and v > 1.0]
+    known = [v for v in state.get("battery_voltages", state.get("bus_voltage")) or [] if v and v > 1.0]
     joints = state.get("joints") or []
     wrong = next((j for j in joints if j["faults"]), None)
     if wrong is not None:

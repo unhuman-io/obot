@@ -27,7 +27,7 @@ from aiohttp import WSMsgType, web
 
 from .. import world as wm
 from ..battery import Battery
-from ..client import NotRunning, Request, Robot, RobotMode, describe
+from ..client import NotRunning, Request, Robot, RobotMode, battery_voltages, describe
 from ..config import ToolsConfig
 from ..layout import BaseMode
 from ..teleop.mapper import GamepadState, InputWatch, TeleopMapper, button_request
@@ -750,7 +750,7 @@ class UiServer:
             if tick % (TICK_HZ * 120) == 0:
                 await asyncio.get_running_loop().run_in_executor(None, self._save_map)
             if tick % TICK_HZ == 0 and state is not None:
-                volts = [float(v) for v in state["bus_voltage"] if v > 1.0]
+                volts = battery_voltages(state, self.robot.info)
                 # (motors off is still; on, the wheels' speeds read up to 0.2 rad/s standing: a drive is 1 and more)
                 still = int(state["mode"]) != RobotMode.ACTIVE or all(abs(float(qd)) < 0.5 for qd in state["qd"])
                 self.battery.update(time.monotonic(), sum(volts) / len(volts) if volts else None, still,

@@ -27,6 +27,22 @@ def test_info_and_idle_state(robot):
     assert state["num_joints"] == 6
 
 
+def test_the_battery_is_what_the_wheels_boards_measure(robot):
+    """An arm on a supply of its own (r1's SO-101: 12 V) is not the battery."""
+    from dataclasses import replace
+
+    from obot.client import battery_voltages, describe
+
+    state = robot.state().copy()
+    state["bus_voltage"][:6] = [12.0, 12.1, 12.0, 11.9, 40.1, 40.3]
+    assert battery_voltages(state, robot.info) == pytest.approx([40.1, 40.3])
+    assert describe(state, robot.info)["battery_voltages"] == pytest.approx([40.1, 40.3])
+    state["bus_voltage"][4:6] = [0.0, np.nan]                 # the wheels do not say: not known, not 12 V
+    assert battery_voltages(state, robot.info) == []
+    arm_only = replace(robot.info, left_wheel=-1, right_wheel=-1)
+    assert battery_voltages(state, arm_only) == pytest.approx([12.0, 12.1, 12.0, 11.9])
+
+
 def test_read_returns_consecutive_records(robot):
     robot.read()
     time.sleep(0.2)

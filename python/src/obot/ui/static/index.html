@@ -460,7 +460,7 @@ function showState(s) {
   text("odom", "x " + fmt(where[0]) + "  y " + fmt(where[1]) + "  yaw " + fmt(where[2] * 180 / Math.PI, 0) + "°" +
     (shift > 0.005 || Math.abs(odomCorrection[2]) > 0.002 ? "  (wheels corrected by " + fmt(shift) + " m, " +
       fmt(odomCorrection[2] * 180 / Math.PI, 1) + "°)" : ""));
-  const volts = s.bus_voltage.filter((v) => v !== null);
+  const volts = s.battery_voltages || [];
   text("voltage", volts.length ? fmt(Math.min(...volts), 1) + " V" : "-");
   text("loop", "late " + fmt(s.wake_latency_us, 0) + " µs, cycle " + fmt(s.exec_us, 0) + " µs, overruns " + s.overruns);
   text("age", s.command_age_ms === null ? "no command yet" : fmt(s.command_age_ms, 0) + " ms");

@@ -26,8 +26,8 @@ def faults_of(state: dict) -> list[str]:
 
 
 def battery_of(state: dict) -> float | None:
-    """The lowest voltage any motor board measures (V), or None if none says."""
-    volts = [v for v in state.get("bus_voltage") or [] if v and v > 1.0]
+    """The lowest voltage a motor board on the battery measures (V), or None if none says."""
+    volts = [v for v in state.get("battery_voltages", state.get("bus_voltage")) or [] if v and v > 1.0]
     return min(volts) if volts else None
 
 

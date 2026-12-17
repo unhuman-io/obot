@@ -262,6 +262,13 @@ def bit_names(value: int, names: dict[int, str]) -> list[str]:
     return [names.get(bit, f"bit{bit}") for bit in range(32) if value >> bit & 1]
 
 
+def battery_voltages(state, info: RobotInfo) -> list[float]:
+    """What the motor boards on the battery measure (V). On a robot with a base those are the
+    wheels': an arm may have a supply of its own (r1's SO-101 runs on 12 V)."""
+    on_it = (info.left_wheel, info.right_wheel) if info.has_base else range(info.num_joints)
+    return [float(v) for v in (state["bus_voltage"][i] for i in on_it) if np.isfinite(v) and v > 1.0]
+
+
 def describe(state, info: RobotInfo) -> dict:
     """A JSON-friendly summary of a state record."""
     n = info.num_joints
@@ -297,4 +304,5 @@ def describe(state, info: RobotInfo) -> dict:
         "q_cmd": clean(state["q_cmd"]),
         "temperature": clean(state["temperature"]),
         "bus_voltage": clean(state["bus_voltage"]),
+        "battery_voltages": [round(v, 3) for v in battery_voltages(state, info)],
     }
