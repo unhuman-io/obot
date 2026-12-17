@@ -118,6 +118,7 @@
   <span id="battery-pill" class="pill" title="The battery, estimated from the motor boards' voltage" style="display:none"></span>
   <span class="spacer"></span>
   <span id="operator" class="muted"></span>
+  <button id="arm-home" style="display:none" title="Hold it down: the arm goes up, in and folds, where it can be switched off. Letting go stops it. The gripper stays as it is.">Arm home (hold)</button>
   <button data-request="enable">Enable</button>
   <button data-request="disable">Disable</button>
   <button data-request="clear_faults">Clear faults</button>
@@ -177,10 +178,11 @@
         <b>hold LB</b><span>deadman: nothing moves without it</span>
         <b>left stick</b><span>drive and turn; RT goes faster</span>
         <b>right stick, D-pad</b><span>move the selected arm joints; RB selects the next group</span>
+        <b>A (hold)</b><span>with LB: the arm goes home and folds, the gripper stays as it is; letting go stops it</span>
         <b>Start / B</b><span>enable / disable</span>
         <b>Back / Y</b><span>clear faults / emergency stop</span>
         <b>X</b><span>move the hand instead of the joints, and back: right stick is X (forward / back) and Y (along the wheels' axis), D-pad up / down is Z, D-pad left / right closes / opens the gripper; after RB left / right rolls and pitches the hand (always, on an arm that cannot turn)</span>
-        <b>keyboard</b><span>hold Shift as the deadman; W A S D drive, arrow keys move the arm, Space stops</span>
+        <b>keyboard</b><span>hold Shift as the deadman; W A S D drive, arrow keys move the arm, H folds it, Space stops</span>
       </div>
     </section>
     <section>
@@ -230,6 +232,7 @@ function fmt(x, digits = 2) { return x === null || x === undefined ? "-" : x.toF
 function showInfo(next) {
   info = next;
   text("robot", info.robot || "obot");
+  $("arm-home").style.display = info.arm_home ? "" : "none";
   if ((info.model || info.world) && !window.obotModelRequested) {
     window.obotModelRequested = true;
     $("model-section").style.display = "";
@@ -423,7 +426,7 @@ function showState(s) {
   if (s.nav !== undefined) showNav(s.nav);
   if (s.odom) { plan.pose = inMap(s.odom); drawPlan(); }
   if (s.status) {
-    text("operator", (s.status.cartesian ? "moving the hand (X: joints)" +
+    text("operator", (s.status.homing ? "arm going home  " : "") + (s.status.cartesian ? "moving the hand (X: joints)" +
                       (s.status.sideways ? ", sideways: " + s.status.sideways + " (RB changes)" : "") + "  " : "") +
          (s.status.operator ? "operator: " + s.status.operator + (s.status.moving ? " (moving)" : "") : ""));
     const banner = $("banner");
@@ -766,12 +769,20 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => keys.delete(e.code));
 window.addEventListener("blur", () => keys.clear());   // a hidden page must not keep driving
 
+// "Arm home" on the page, held down, is the controller's LB and A.
+let armHome = false;
+$("arm-home").addEventListener("pointerdown", (e) => { $("arm-home").setPointerCapture(e.pointerId); armHome = true; });
+for (const over of ["pointerup", "pointercancel", "lostpointercapture"]) $("arm-home").addEventListener(over, () => { armHome = false; });
+window.addEventListener("blur", () => { armHome = false; });
+
 function keyboardPad() {
   const axes = [0, 0, 0, 0];
   const buttons = new Array(17).fill(0);
   const shift = keys.has("ShiftLeft") || keys.has("ShiftRight");
-  if (!shift) return null;
+  if (!shift && !armHome) return null;
   buttons[4] = 1;
+  buttons[0] = armHome || keys.has("KeyH") ? 1 : 0;
+  if (armHome) return { axes, buttons };
   axes[1] = (keys.has("KeyS") ? 1 : 0) - (keys.has("KeyW") ? 1 : 0);
   axes[0] = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
   axes[3] = (keys.has("ArrowDown") ? 1 : 0) - (keys.has("ArrowUp") ? 1 : 0);
@@ -788,14 +799,14 @@ function gamepad() {
 
 let sentNeutral = true;
 setInterval(() => {
-  const pad = document.hidden ? null : gamepad();
+  const pad = document.hidden || armHome ? null : gamepad();
   let state = null;
   if (pad) {
     state = { axes: Array.from(pad.axes).slice(0, 4), buttons: pad.buttons.map((b) => b.value) };
     text("pad", pad.id);
   } else {
     state = document.hidden ? null : keyboardPad();
-    text("pad", state ? "Keyboard" : "No controller. Connect one and press any button, or use the keyboard.");
+    text("pad", armHome ? "Arm home" : state ? "Keyboard" : "No controller. Connect one and press any button, or use the keyboard.");
   }
   // Send while there is input, and one neutral message when it ends.
   if (state) { send({ type: "gamepad", ...state }); sentNeutral = false; }

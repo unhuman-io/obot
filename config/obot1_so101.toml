@@ -202,6 +202,15 @@ turn_ahead = 0.0304           # m: the shoulder lift joint's axis is this far ah
 roll = "wrist_roll"
 roll_sign = -1
 gripper = "gripper"
+# Where to leave the arm (the controller's A button, or "Arm home" on the page): over the deck's
+# edge, pulled in, then folded on its stops, where it stays when its power goes off. The hand
+# goes up first, so that it does not sweep the floor or the robot: checked on the model from 400
+# places, where only a hand curled back under the deck (4 of them) has to be steered out first.
+home = [
+    { shoulder_pan = 0.0, shoulder_lift = -0.88, elbow_flex = 0.77, wrist_flex = 1.17, wrist_roll = 0.0 },
+    { shoulder_pan = 0.0, shoulder_lift = -1.48, elbow_flex = 1.37, wrist_flex = 1.17, wrist_roll = 0.0 },
+    { shoulder_pan = 0.0, shoulder_lift = -1.68, elbow_flex = 1.47, wrist_flex = 1.16, wrist_roll = 0.0 },
+]
 
 [base]
 left = "left_wheel_joint"

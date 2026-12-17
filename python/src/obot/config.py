@@ -111,6 +111,7 @@ class ArmConfig:
     turn_sign: float = 1.0       # 1: it counts positive to the left
     turn_ahead: float = 0.0      # m: how far ahead of its axis the first of `joints` is
     roll_sign: float = 1.0       # 1: positive is right-handed about the direction the tool points in
+    home: list[dict[str, float]] = field(default_factory=list)  # where to leave the arm: poses to go through, home last
 
 
 @dataclass
@@ -270,7 +271,10 @@ def load(path: str | None = None) -> ToolsConfig:
         config.arm = ArmConfig(list(arm["joints"]), [float(v) for v in arm["lengths"]],
                                [float(v) for v in arm["zero"]], arm.get("roll"), float(arm.get("sign", 1)),
                                arm.get("turn"), arm.get("gripper"), float(arm.get("turn_sign", 1)),
-                               float(arm.get("turn_ahead", 0)), float(arm.get("roll_sign", 1)))
+                               float(arm.get("turn_ahead", 0)), float(arm.get("roll_sign", 1)),
+                               [{str(k): float(v) for k, v in pose.items()} for pose in arm.get("home", [])])
+        if len({tuple(sorted(pose)) for pose in config.arm.home}) > 1:
+            raise ValueError(f"{found}: [arm] home: every pose names the same joints")
         for key in ("sign", "turn_sign", "roll_sign"):
             if getattr(config.arm, key) not in (1.0, -1.0):
                 raise ValueError(f"{found}: [arm] {key} is 1 or -1")

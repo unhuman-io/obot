@@ -179,6 +179,7 @@ class UiServer:
                 for c in self.config.cameras if c.source.startswith("sim:") and self.enable_cameras
             ],
             "model": bool(self.config.urdf and os.path.isfile(self.config.urdf)),
+            "arm_home": bool(self.config.arm and self.config.arm.home),
             "world": self.world.frustums() if self.world else None,
             "plot_signals": plots.signals(info.joint_names) if info else [],
             "plot_rates": [r for r in plots.RATES if info and r <= round(1 / info.period_s)],
@@ -795,7 +796,7 @@ class UiServer:
             if operator is not None or request != Request.NONE or driving:
                 self.robot.send(out.command, request)
             self.status.update(operator=operator.label if operator else None, group=out.group, moving=out.moving,
-                               cartesian=out.cartesian, sideways=out.sideways)
+                               cartesian=out.cartesian, sideways=out.sideways, homing=out.homing)
 
             if tick % (TICK_HZ // PLOT_BATCH_HZ) == 0:
                 await self._send_plots()

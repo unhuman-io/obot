@@ -198,3 +198,36 @@ def test_the_so101s_hand_stops_at_its_limits_and_comes_back():
     for _ in range(60):
         q[2:] = mapper.step(pad(axes=(0, 0, 0, -1), lb=1), active_state(q), 0.02).command["q"][2:8]
     assert np.abs(q - out).max() > 0.1
+
+
+def test_the_so101_goes_home():
+    """LB and A held: up, in, folded, with the gripper as it was; released it stops, and it goes on from there."""
+    mapper, info = so101()
+    q = np.array([0, 0, -0.5, 1.178, -0.464, 0.856, 0.3, -0.18], np.float32)      # at the floor, holding something
+    home = np.array(list(mapper._shape.home[-1].values()))
+
+    def follow(p, seconds):
+        heights = []
+        for _ in range(round(seconds / 0.02)):
+            out, before = mapper.step(p, active_state(q), 0.02), q.copy()
+            q[2:] = out.command["q"][2:8]
+            assert np.all(np.abs(q - before)[2:] <= info.qd_max[2:] * 0.02 + 1e-5)
+            heights.append(mapper.kinematics.fk(q[3:6])[1])
+        return out, heights
+
+    floor = mapper.kinematics.fk(q[3:6])[1]
+    follow(pad(a=1), 0.5)                                                # without LB nothing moves
+    assert q[3] == pytest.approx(1.178)
+    out, heights = follow(pad(lb=1, a=1), 0.6)
+    assert out.homing and q[2] == pytest.approx(-0.5)                    # straight up first: it does not turn yet
+    assert heights[-1] > floor + 0.08
+    out, heights = follow(pad(lb=1, a=1), 1.5)
+    assert min(heights) > floor + 0.08
+    stopped = q.copy()
+    out, _ = follow(pad(lb=1), 0.5)
+    assert not out.homing and q == pytest.approx(stopped)
+    out, _ = follow(pad(lb=1, a=1), 5.0)
+    assert q[2:7] == pytest.approx(home, abs=1e-3) and q[7] == pytest.approx(-0.18)
+    follow(pad(lb=1), 0.1)
+    _, heights = follow(pad(lb=1, a=1), 1.0)                             # home already: it stays
+    assert max(heights) - min(heights) < 1e-3

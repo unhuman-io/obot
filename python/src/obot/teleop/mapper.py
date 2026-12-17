@@ -19,6 +19,8 @@ for an Xbox controller and what obot.teleop.joystick converts Linux joystick eve
                        (along the wheels' axis), and the wrist's roll keeps the fingers'
                        direction. D-pad left / right closes / opens the gripper ([arm]
                        gripper). RB changes left / right to roll and pitch, and back.
+    A (held)           the arm goes home ([arm] home): up, in, folded; letting go stops it there.
+                       The gripper stays as it is.
     Start              enable          B   disable
     Back               clear faults    Y   emergency stop
 
@@ -113,6 +115,7 @@ class TeleopOutput:
     group: int  # selected arm joint group
     cartesian: bool = False  # Cartesian mode is selected
     sideways: str = ""       # in it: what right stick and D-pad left / right do, if that can be changed
+    homing: bool = False     # the arm is on its way home
 
 
 class TeleopMapper:
@@ -121,6 +124,8 @@ class TeleopMapper:
         self.cartesian = False
         self.kinematics = None
         self._pose = None  # Cartesian target (x, z, pitch)
+        self._home: list[np.ndarray] = []   # poses to go through on the way home, the last is home
+        self._homing: int | None = None     # on the way to which of them; -1: up first
         if arm is not None and all(name in info.joint_names for name in arm.joints):
             self._plane = [info.index(name) for name in arm.joints]
             self._roll = info.index(arm.roll) if arm.roll in info.joint_names else None
@@ -132,6 +137,9 @@ class TeleopMapper:
             self._turn, self._gripper = (info.index(name) if name in info.joint_names else None
                                          for name in (arm.turn, arm.gripper))
             self._shape = arm
+            if arm.home and all(name in info.joint_names for name in arm.home[0]):
+                self._home_joints = [info.index(name) for name in arm.home[0]]
+                self._home = [np.array([pose[name] for name in arm.home[0]]) for pose in arm.home]
         self.info = info
         self.config = config or TeleopConfig()
         self.base_v_max = base_v_max
@@ -212,7 +220,13 @@ class TeleopMapper:
         )
         selected = self.arm[self.group * 4 : self.group * 4 + 4]
         sideways = ""
-        if self.cartesian:
+        homing = deadman and pad.pressed(BTN_A) and bool(self._home)
+        if homing:
+            selected = []
+            self._step_home(dt)
+        else:
+            self._homing = None
+        if self.cartesian and not homing:
             forward, right, up, pitch = rates
             left, jogged = 0.0, {self._roll: right}
             if self._turn is not None or self._gripper is not None:
@@ -239,7 +253,44 @@ class TeleopMapper:
             self._targets[joint] = target
             command["joint_mode"][joint] = JointMode.POSITION
             command["q"][joint] = target
-        return TeleopOutput(command, request, deadman, self.group, self.cartesian, sideways)
+        return TeleopOutput(command, request, deadman, self.group, self.cartesian, sideways, homing)
+
+    def _step_home(self, dt: float) -> None:
+        """A step of the way home: straight up until the tool is as high as it is at home (so it
+        does not sweep along the floor), then through the poses, all joints arriving together."""
+        now = np.array([float(self._targets[i]) for i in self._home_joints])
+        high = self.kinematics.fk([self._home[-1][self._home_joints.index(i)] for i in self._plane])[1]
+        if self._homing is None:
+            # Where on the way is it already? (Stopped half way, or home: not out again.)
+            self._homing, self._pose = -1, None
+            for k in range(len(self._home) - 1, 0, -1):
+                a, b = self._home[k - 1], self._home[k]
+                along = min(1.0, max(0.0, float((now - a) @ (b - a) / ((b - a) @ (b - a)))))
+                if np.abs(now - a - along * (b - a)).max() < 0.1:
+                    self._homing = k
+                    break
+        if self._homing == -1:
+            before = self._targets.copy()
+            if self.kinematics.fk([float(self._targets[i]) for i in self._plane])[1] < high - 0.005:
+                self._step_cartesian((0.0, 0.0, 1.0, 0.0), dt)
+                if not np.array_equal(before, self._targets):
+                    return
+            self._homing = 0      # high enough, or no higher like this
+        self._pose = None
+        speeds = np.array([self.config.arm_speed * float(self.info.qd_max[i]) for i in self._home_joints])
+        left = 1.0                # of this step's time
+        while left > 0 and self._homing < len(self._home):
+            way = self._home[self._homing] - now
+            needs = float(np.max(np.abs(way) / speeds)) / dt      # steps, for the joint that takes longest
+            if needs > left:
+                now = now + way * left / needs
+                break
+            now, left = self._home[self._homing], left - needs
+            if self._homing == len(self._home) - 1:
+                break
+            self._homing += 1
+        for i, value in zip(self._home_joints, now, strict=True):
+            self._targets[i] = value
 
     def _step_cartesian(self, rates, dt: float) -> None:
         """Move the Cartesian target and, if the arm can go there, the joint targets. `rates`:
