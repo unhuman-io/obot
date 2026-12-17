@@ -198,13 +198,22 @@ class RobotBody:
         at = {link: self.links.pose(link, q) for link in {s[0] for s in self._shapes}}
         return [(at[link] @ pose, kind, size) for link, pose, kind, size in self._shapes]
 
-    def contains(self, points: np.ndarray, q: dict[str, float]) -> np.ndarray:
-        """Which of the points (N x 3, in the root link's frame) lie in the body."""
+    def contains(self, points: np.ndarray, q: dict[str, float] | list[dict[str, float]]) -> np.ndarray:
+        """Which of the points (N x 3, in the root link's frame) lie in the body. q: the joint
+        positions, or several (the body anywhere it was in a while that it moved through:
+        where a picture of it was taken is never known to the moment)."""
         inside = np.zeros(len(points), bool)
         if not len(points) or not self._shapes:
             return inside
+        each = [q] if isinstance(q, dict) else list(q)
+        if not each:
+            return inside
+        poses = self.placed(each[0])
+        for other in each[1:]:  # (what did not move in between is looked at once)
+            poses += [moved for moved, first in zip(self.placed(other), poses[:len(self._shapes)], strict=True)
+                      if not np.allclose(moved[0], first[0], atol=1e-4)]
         placed = []
-        for pose, kind, size in self.placed(q):
+        for pose, kind, size in poses:
             r, t = pose[:3, :3], pose[:3, 3]
             # a box around the shape lined up with the axes, which most points are well outside of
             if kind == self.BOX:

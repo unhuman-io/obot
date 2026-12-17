@@ -277,6 +277,11 @@ class WorldView:
             used += 1
         return used
 
+    # Before and after a picture was taken (s), the times the robot's body is also looked for in
+    # it at (only while it moves): 100 ms apart, so that at the arm's fastest (about 0.5 m/s at
+    # the hand) the body is nowhere in between more than the margin (3 cm) away from one of them.
+    ARM_TIMES_S = (-0.1, 0.1)
+
     def _without_robot(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> np.ndarray:
         """The depth picture with the readings of the robot itself made 0 (no reading), at the
         pixels the map takes its points from: its arm reaching into the picture is not
@@ -290,6 +295,14 @@ class WorldView:
         if q is None:
             return depth  # (no state yet: where the arm is is not known)
         joints = {name: float(v) for name, v in zip(self.joint_names, q, strict=False)}
+        # When a picture was taken, and where the servos said the joints were then, are each
+        # known to some tens of milliseconds only, and a swinging arm moves centimetres in
+        # that time: it is left out wherever it was a little before and after too.
+        around = [joints]
+        for dt in self.ARM_TIMES_S:
+            other = self._pose_at(taken + dt)[5]
+            if other is not None and np.abs(other - q).max() > 0.005:
+                around.append({name: float(v) for name, v in zip(self.joint_names, other, strict=False)})
         to_base = self.mounts[c.name] @ world.OPTICAL
         if c.link:
             to_base = self.links.pose(c.link, joints) @ to_base
@@ -299,7 +312,7 @@ class WorldView:
         z = sub[v, u].astype(np.float32) * 0.001
         points = np.stack([((u * stride + half) - k.cx) / k.fx * z, ((v * stride + half) - k.cy) / k.fy * z, z],
                           axis=1)
-        inside = self.body.contains(world.apply(to_base, points), joints)
+        inside = self.body.contains(world.apply(to_base, points), around)
         self.robot_seen[c.name] = int(inside.sum())
         if not self.robot_seen[c.name]:
             return depth

@@ -132,6 +132,54 @@ def test_the_arm_in_front_of_the_camera_is_left_out_of_the_map(native):
     assert found["obstacles"] == 0
 
 
+@pytest.mark.parametrize("native", [False, True], ids=["python", "obot-navd"])
+def test_a_swinging_arm_is_left_out_though_its_joints_are_read_late(native, monkeypatch):
+    """The arm swings from side to side in front of the camera (up to 2 rad/s at the pan), and the
+    joints say where it was 80 ms before the picture: what r1's servos and camera stamps are
+    good for. It leaves nothing behind in the map."""
+    if native and native_map.find() is None:
+        pytest.skip("obot-navd is not built (cmake --preset release in rt/)")
+
+    window = WorldView.ARM_TIMES_S
+
+    def at(t):  # where the arm really is at time t
+        return {**REACH, "shoulder_pan": 0.5 * np.sin(4.0 * t)}
+
+    def swing(window):
+        monkeypatch.setattr(WorldView, "ARM_TIMES_S", window)
+        config = ToolsConfig()
+        config.urdf = URDF
+        config.world.range = 2.5
+        camera = CameraConfig(name="d435_depth", source="realsense:depth", width=320, height=240,
+                              xyz=(0.116, 0.0175, 0.143), rpy=(0.0, 0.0, 0.0), latency=0.0)
+        config.cameras = [camera]
+        still = StillCamera()
+        view = WorldView(config, {camera.name: still}, native=native)
+        try:
+            clock = {"t": 0.0}
+            view.clock = lambda: clock["t"]
+            view.joint_names = ARM
+            to_base = world.transform(camera.xyz, camera.rpy) @ world.OPTICAL
+            t = 0.0
+            for picture in range(1, 9):
+                # (the same swing over and over, as a sorter does, and the pictures at the
+                # same place in it, where it is fastest)
+                taken = picture * np.pi / 2
+                while t < taken + 0.15:  # the states read until the picture is used
+                    t += 0.01
+                    view.update_pose(0.0, 0.0, 0.0, 0.0, [at(t - 0.08)[name] for name in ARM], t)
+                clock["t"] = t
+                still.frame, still.stamp = render(to_base, camera.intrinsics(), at(taken)), taken
+                assert view.step() == 1
+            centres, _ = view.map.points()
+            return centres
+        finally:
+            view.close()
+
+    assert (swing(())[:, 2] > 0.04).sum() >= 3          # (looked for at the time of the picture only: trails)
+    assert (swing(window)[:, 2] > 0.04).sum() == 0
+
+
 def test_the_arm_out_of_view_leaves_the_picture_alone():
     """Folded on its rest the arm is not in the depth camera's picture, and nothing is taken out."""
     centres, found = mapped(False, ignore=True, q=FOLDED, pictures=2)
