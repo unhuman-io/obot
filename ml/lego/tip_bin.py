@@ -118,7 +118,7 @@ def tip(hand, b, lean, most, bite=0.016):
     return wide, a, c, d
 
 
-def pour(hand, b, lean, bearing, most, r=0.25, z=0.30, back=24, bite=0.016):
+def pour(hand, b, lean, bearing, most, r=0.25, z=0.30, back=24, front_r=0.19, rim=None, bite=0.016):
     """Takes the bin by its back rim, lifts it, turns it over at `bearing` (deg, left of ahead from the
     pan axis) so that it pours out there, and puts it down again at bearing `back`, square to the arm."""
     u, out0 = np.array([*b.u, 0]), np.array([*b.v, 0])
@@ -133,6 +133,11 @@ def pour(hand, b, lean, bearing, most, r=0.25, z=0.30, back=24, bite=0.016):
 
     yaw0 = np.arctan2(out0[1], out0[0])
     rim0 = foot + out0 * (DEPTH - 0.002) + UP * HIGH
+    if rim is not None:  # seen: it may stand on something, higher and askew
+        rim0 = rim.mean(0)
+        left = rim[0] - rim[1]
+        yaw0 = np.arctan2(-left[0], left[1])
+    high = rim0[2]
     r0, c0 = np.linalg.norm((rim0 - SH)[:2]), np.arctan2(*(rim0 - SH)[:2][::-1])
     c1, c2 = np.radians(bearing), np.radians(back)
     wide, shut = hand.arm.gripper_for(0.034), hand.arm.gripper_for(0.004)
@@ -140,20 +145,24 @@ def pour(hand, b, lean, bearing, most, r=0.25, z=0.30, back=24, bite=0.016):
     def held(rr, c, zz, yaw, tilt):
         return at(SH + [rr * np.cos(c), rr * np.sin(c), zz], yaw, tilt)
     on, e1, w1 = hand.way([at(rim0, yaw0, 0, h) for h in (0.06, 0.04, 0.025, 0.012, 0.0)], wide)
-    poses = [held(r0, c0, HIGH + h, yaw0, 0) for h in (0, 0.01, 0.02, 0.04, 0.06)]  # straight up
+    poses = [held(r0, c0, high + h, yaw0, 0) for h in (0, 0.01, 0.02, 0.04, 0.06)]  # straight up
     n_tip = len(poses)
     for k in np.linspace(0, 1, 13)[1:]:  # square to the arm, over to where it pours, the front going down a little
         c = c0 + (c1 - c0) * k
-        poses.append(held(r0 + (r - r0) * k, c, HIGH + 0.06 + (z - HIGH - 0.06) * k, yaw0 + (c1 - yaw0) * k, 35 * k))
+        poses.append(held(r0 + (r - r0) * k, c, high + 0.06 + (z - high - 0.06) * k, yaw0 + (c1 - yaw0) * k, 35 * k))
     n_carry = len(poses)
     poses += [held(r, c1, z, c1, t) for t in np.arange(40, most + 1, 5)]
     n_pour = len(poses)
-    stand = 0.19 + DEPTH
+    stand = front_r + DEPTH
     poses += [held(r, c1, z, c1, t) for t in np.arange(most - 10, 34, -10)]
     poses += [held(r + (stand - r) * k, c1 + (c2 - c1) * k, z + (HIGH + 0.06 - z) * k, c1 + (c2 - c1) * k, 35 - 25 * k)
               for k in np.linspace(0, 1, 11)[1:]]
     poses += [held(stand, c2, HIGH + h, c2, t) for h, t in ((0.04, 7), (0.02, 4), (0.008, 2), (0.002, 0))]
     work, e2, w2 = hand.way(poses, shut)
+    check = brick_test.Checker(hand.arm, real.camera(), [], rim0)
+    for k, q in enumerate([*on, *work]):
+        if "camera" in check.look(np.r_[q, wide], 0):
+            w2.append(f"{k}: near the wide camera")
     off, e3, w3 = hand.way([at(SH + [stand * np.cos(c2), stand * np.sin(c2), HIGH], c2, 0, h) for h in (0.0, 0.02, 0.05, 0.08)], wide)
     for name, e in (("on", e1), ("lift and pour", e2), ("off", e3)):
         print(f"{name}: worst miss mm, deg, deg {e.round(1)}")
@@ -173,13 +182,17 @@ def main() -> None:
     a.add_argument("--most", type=float, default=70)
     a.add_argument("--bearing", type=float, default=-6, help="pour: where, deg left of straight ahead of the pan axis")
     a.add_argument("--back", type=float, default=24, help="pour: where the bin is put down, deg")
+    a.add_argument("--rim", type=brick_test.pixels, help="pour: pixels of the back rim top corners, left then right, if the bin does not stand flat")
+    a.add_argument("--rim-z", type=float, default=HIGH, help="... and how high the rim is, m (it is 0.107 wide)")
+    a.add_argument("--front-r", type=float, default=0.19, help="pour: m from the pan axis its front is then")
     a.add_argument("--r", type=float, default=0.25, help="pour: m from the pan axis the rim is held")
     a.add_argument("--z", type=float, default=0.30, help="pour: m over the floor")
     a.add_argument("--go", action="store_true")
     o = a.parse_args()
     hand, b = Hand(), brick_test.Bin(real.camera(), o.front)
     if o.what == "pour":
-        wide, on, work, off, n_tip, n_carry, n_pour = pour(hand, b, o.lean, o.bearing, o.most, o.r, o.z, o.back)
+        wide, on, work, off, n_tip, n_carry, n_pour = pour(hand, b, o.lean, o.bearing, o.most, o.r, o.z, o.back, o.front_r,
+                                                          None if o.rim is None else real.camera().on_plane(o.rim, o.rim_z))
     else:
         wide, on, work, off = pull(hand, b, o.along, o.to) if o.what == "pull" else tip(hand, b, o.lean, o.most)
     if not o.go:
