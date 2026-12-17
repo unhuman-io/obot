@@ -18,6 +18,14 @@ fi
 
 usb_rt_version=0.8.0
 
+# motor-realtime has packages for 32 bit arm up to release 0.19
+if [ $arch == "armv6l" ] || [ $arch == "armv7l" ]; then
+    if [ "${release:-develop}" == "develop" ] || [ "$release" == "main" ]; then
+        echo "motor-realtime has no packages for ${arch} after release 0.19, installing that"
+        release=0.19
+    fi
+fi
+
 echo "install release: ${release:=develop}"
 system_installs=()
 if [ ! -z $1 ] && [ $1 == "--no-driver" ]; then
