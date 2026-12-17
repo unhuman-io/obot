@@ -193,6 +193,32 @@ the simulated camera where this mount holds it.
 - **Servos**: soft servos (20 N m/rad) sagged 12 mm at the floor; the model now uses
   100 N m/rad. Both numbers are guesses until step responses are read off the real arm.
 
+## One brick with the real arm (`brick_test.py`, `arm_run.py`)
+
+Prepared 2026-12-16, not yet run on r1. `real.py` has r1's real camera (fisheye, fitted to the
+floor tiles) and where the real finger tips are; `camera.py` is still the simulator's pinhole, so
+the detector and classifier do not fit r1's pictures yet. The brick and the bins are therefore
+marked by hand in the wide picture (1280 x 960):
+
+```
+~/venvs/obot-sim/bin/python brick_test.py FRONT.jpg OUT_DIR --brick "x,y x,y x,y x,y" --bins "x,y x,y; x,y x,y" --to 0
+```
+
+It writes `plan.json` and `plan.jpg` (brick, bins and finger tips drawn in). On the robot, one stage
+at a time, looking at a picture in between:
+
+1. A person enables r1 and brings the arm to its starting position (hold LB + A), then lets go.
+2. `arm_run.py plan.json STAGE` for hover, down, feel, grip, lift, carry, lower, let_go, leave.
+3. The person folds the arm home (LB + A) and disables.
+
+`arm_run.py` never enables the robot. It stops, and the arm holds, when a joint is held back, a
+servo is over 58 C, somebody else commands the robot, or its connection goes away. Keep 5 cm
+round the brick free; the planner only knows the robot, the camera and the marked bins, and
+assumes that nothing else on the floor is higher than 4.5 cm.
+
+Checked: 24 places and turns of a 2 x 4 brick planned into the nearest bin; all stages and stops on
+obot-rtd with simulated servos; floor and brick contact only on a pretend arm (`test_arm_run.py`).
+
 ## Next
 
 - The wide camera re-aimed on r1 and calibrated with the arm (`calibrate.py`), and its
