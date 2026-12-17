@@ -65,7 +65,14 @@ class WorldView:
             if c.link and (self.links is None or c.link not in self.links.links):
                 raise ValueError(f"camera {c.name}: link '{c.link}' is not in the robot model")
         self.joint_names: tuple[str, ...] = ()  # set by whoever calls update_pose with q
-        self._on_links = any(c.link for c in self.depth) or any(c.link for c in self.colour.values())
+        # The robot's own body, to leave out of the map (None: not, or no model to know it by)
+        self.body: world.RobotBody | None = None
+        if self.links is not None and self.config.ignore_robot:
+            body = world.RobotBody(self.links, model.collisions(config.urdf), self.config.robot_margin)
+            self.body = body if len(body) else None
+        self.robot_seen: dict[str, int] = {}  # readings of the robot itself in each camera's last picture
+        self._on_links = (any(c.link for c in self.depth) or any(c.link for c in self.colour.values())
+                          or self.body is not None)
         self._still_at: tuple[float, float, float, float] | None = None
         self._poses: deque = deque(maxlen=250)  # (time, x, y, yaw, yaw rate, joint angles)
         self._lock = threading.Lock()
@@ -146,7 +153,8 @@ class WorldView:
 
     def update_pose(self, x: float, y: float, yaw: float, yaw_rate: float, q=None, t: float | None = None) -> None:
         """Called with every state the page server reads; q are the joint angles in the
-        order of joint_names (only looked at if a camera is on a link of the arm); t is
+        order of joint_names (only looked at if a camera is on a link of the arm, or the
+        robot's body is left out of the map); t is
         when the state was true (on the cameras' clock; default: now)."""
         q = np.array(q, np.float32) if self._on_links and q is not None else None
         with self._lock:
@@ -216,6 +224,7 @@ class WorldView:
             "note": self.note,
             "correction": [round(v, 4) for v in self.correction],
             "match": self.match,
+            "robot_seen": dict(self.robot_seen),
             "loops": None if self.loops is None else {**self.loops.describe(), "rebuilt": self.rebuilt,
                                                          "error": self.loops_error},
             "cameras": {c.name: [round(float(v), 4) for v in self.camera_pose(c)[:3].ravel()] for c in self.depth},
@@ -242,6 +251,7 @@ class WorldView:
             # picture arrived, which is later.
             taken = stamp - self.latency(c)
             k = c.intrinsics()
+            depth = self._without_robot(c, depth, k, taken)
             if self.navd is not None:
                 used += self._step_native(c, depth, k, stamp, taken)
                 continue
@@ -266,6 +276,36 @@ class WorldView:
             self.map.integrate(world.apply(pose, points), rgb)
             used += 1
         return used
+
+    def _without_robot(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> np.ndarray:
+        """The depth picture with the readings of the robot itself made 0 (no reading), at the
+        pixels the map takes its points from: its arm reaching into the picture is not
+        something in the robot's way, nor in front of the base when it drives. The other
+        pixels are left as they are, so that what the camera sees through to the arm is still
+        taken to be free. Readings in the body are those within the shapes of the robot
+        model, placed by where the joints were when the picture was taken."""
+        if self.body is None:
+            return depth
+        q = self._pose_at(taken)[5]
+        if q is None:
+            return depth  # (no state yet: where the arm is is not known)
+        joints = {name: float(v) for name, v in zip(self.joint_names, q, strict=False)}
+        to_base = self.mounts[c.name] @ world.OPTICAL
+        if c.link:
+            to_base = self.links.pose(c.link, joints) @ to_base
+        stride, half = self.config.stride, self.config.stride // 2
+        sub = depth[half::stride, half::stride]
+        v, u = np.nonzero((sub >= self.config.near * 1000) & (sub <= self.config.range * 1000))
+        z = sub[v, u].astype(np.float32) * 0.001
+        points = np.stack([((u * stride + half) - k.cx) / k.fx * z, ((v * stride + half) - k.cy) / k.fy * z, z],
+                          axis=1)
+        inside = self.body.contains(world.apply(to_base, points), joints)
+        self.robot_seen[c.name] = int(inside.sum())
+        if not self.robot_seen[c.name]:
+            return depth
+        depth = depth.copy()
+        depth[v[inside] * stride + half, u[inside] * stride + half] = 0
+        return depth
 
     UP, DOWN, MOST, THERE = 8, 2, 80, 16
     SEEN_CELL = 0.06  # m

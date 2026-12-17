@@ -71,6 +71,12 @@ class WorldConfig:
     # says how far the wheels have drifted, and the map is put right (built again from the
     # keyframes once the base stands still).
     close_loops: bool = False
+    # Leave the robot itself out of the map: readings that fall within the shapes of its robot
+    # model ([model] urdf, <collision>), placed by the joints' positions at the time of the
+    # picture, each made this much larger all round. Its arm in front of a camera is not
+    # something in its way.
+    ignore_robot: bool = True
+    robot_margin: float = 0.03  # m
 
 
 @dataclass
@@ -237,7 +243,7 @@ def load(path: str | None = None) -> ToolsConfig:
     world = doc.get("world", {})
     for key, kind in (("enabled", bool), ("voxel", float), ("range", float), ("near", float), ("max_voxels", int),
                       ("stride", int), ("rate", float), ("max_turn_rate", float), ("correct_odometry", bool),
-                      ("close_loops", bool)):
+                      ("close_loops", bool), ("ignore_robot", bool), ("robot_margin", float)):
         if key in world:
             setattr(config.world, key, kind(world[key]))
     segmentation = doc.get("segmentation", {})

@@ -160,6 +160,94 @@ class LinkPoses:
         return t
 
 
+class RobotBody:
+    """The robot's own body as the simple shapes its URDF gives (<collision>: boxes, cylinders,
+    spheres), each made `margin` larger all round, placed by the joint positions. For telling
+    which of a depth camera's points are the robot itself, its arm reaching into the picture,
+    so that the map does not take the robot for something in its way.
+
+    shapes: ui.model.collisions(); links the model does not have are left out."""
+
+    BOX, CYLINDER, SPHERE = 0, 1, 2
+
+    def __init__(self, links: LinkPoses, shapes: dict[str, list[dict]], margin: float = 0.03):
+        self.links = links
+        self.margin = margin
+        self._shapes: list[tuple[str, np.ndarray, int, np.ndarray]] = []  # link, pose in it, kind, size
+        for link, items in shapes.items():
+            if link not in links.links:
+                continue
+            for item in items:
+                pose = transform(item.get("xyz", (0, 0, 0)), item.get("rpy", (0, 0, 0)))
+                if item["shape"] == "box":
+                    kind, size = self.BOX, np.asarray(item["size"], float) / 2 + margin
+                elif item["shape"] == "cylinder":  # (radius, half its length) along its z
+                    kind, size = self.CYLINDER, np.array([item["radius"] + margin, item["length"] / 2 + margin, 0])
+                elif item["shape"] == "sphere":
+                    kind, size = self.SPHERE, np.full(3, item["radius"] + margin)
+                else:
+                    continue
+                self._shapes.append((link, pose, kind, size))
+
+    def __len__(self) -> int:
+        return len(self._shapes)
+
+    def placed(self, q: dict[str, float]) -> list[tuple[np.ndarray, int, np.ndarray]]:
+        """Each shape's pose in the root link's frame (with its kind and size) at the joint
+        positions q."""
+        at = {link: self.links.pose(link, q) for link in {s[0] for s in self._shapes}}
+        return [(at[link] @ pose, kind, size) for link, pose, kind, size in self._shapes]
+
+    def contains(self, points: np.ndarray, q: dict[str, float]) -> np.ndarray:
+        """Which of the points (N x 3, in the root link's frame) lie in the body."""
+        inside = np.zeros(len(points), bool)
+        if not len(points) or not self._shapes:
+            return inside
+        placed = []
+        for pose, kind, size in self.placed(q):
+            r, t = pose[:3, :3], pose[:3, 3]
+            # a box around the shape lined up with the axes, which most points are well outside of
+            if kind == self.BOX:
+                reach = np.abs(r) @ size
+            elif kind == self.CYLINDER:
+                reach = np.abs(r) @ np.array([size[0], size[0], size[1]])
+            else:
+                reach = size
+            placed.append((r, t, kind, size, t - reach, t + reach))
+        # Only the points in the box around all of it are looked at closer (a depth camera
+        # sees the robot in a small part of its picture, if at all), then for each shape only
+        # those in the box around that.
+        low = np.min([p[4] for p in placed], axis=0)
+        high = np.max([p[5] for p in placed], axis=0)
+        p = np.asarray(points, np.float32)
+        x, y, z = p[:, 0], p[:, 1], p[:, 2]
+        some = np.nonzero((x >= low[0]) & (x <= high[0]) & (y >= low[1]) & (y <= high[1])
+                          & (z >= low[2]) & (z <= high[2]))[0]
+        if not len(some):
+            return inside
+        p = p[some]
+        # (in order of x, so that those within a shape's reach in x are a stretch of them)
+        order = np.argsort(p[:, 0], kind="stable")
+        xs = p[order, 0]
+        for r, t, kind, size, low, high in placed:
+            stretch = order[np.searchsorted(xs, low[0]):np.searchsorted(xs, high[0], side="right")]
+            if not len(stretch):
+                continue
+            s = p[stretch]
+            near = stretch[(s[:, 1] >= low[1]) & (s[:, 1] <= high[1]) & (s[:, 2] >= low[2]) & (s[:, 2] <= high[2])]
+            if not len(near):
+                continue
+            local = (p[near] - t) @ r
+            if kind == self.BOX:
+                hit = np.all(np.abs(local) <= size, axis=1)
+            elif kind == self.CYLINDER:
+                hit = (local[:, 0] ** 2 + local[:, 1] ** 2 <= size[0] ** 2) & (np.abs(local[:, 2]) <= size[1])
+            else:
+                hit = (local ** 2).sum(axis=1) <= size[0] ** 2
+            inside[some[near[hit]]] = True
+        return inside
+
+
 def fit_floor(points: np.ndarray, tolerance: float = 0.015, rounds: int = 200, seed: int = 0):
     """The largest flat surface in the points, taken to be the floor.
 

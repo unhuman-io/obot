@@ -54,6 +54,34 @@ def load(path: str) -> dict:
     return {"name": root.get("name"), "root": roots[0] if roots else None, "links": links, "joints": joints}
 
 
+def collisions(path: str) -> dict[str, list[dict]]:
+    """The simple shapes a URDF gives for each link (<collision>: box, cylinder, sphere), as
+    {link: [{"shape": "box", "size": [x, y, z], "xyz", "rpy"}, {"shape": "cylinder",
+    "radius", "length", ...}, {"shape": "sphere", "radius", ...}]}. Meshes are left out."""
+    root = ET.parse(path).getroot()
+    out: dict[str, list[dict]] = {}
+    for link in root.findall("link"):
+        shapes = []
+        for collision in link.findall("collision"):
+            geometry = collision.find("geometry")
+            if geometry is None:
+                continue
+            box, cylinder, sphere = geometry.find("box"), geometry.find("cylinder"), geometry.find("sphere")
+            if box is not None:
+                shape = {"shape": "box", "size": _floats(box.get("size"), (0, 0, 0))}
+            elif cylinder is not None:
+                shape = {"shape": "cylinder", "radius": float(cylinder.get("radius", 0)),
+                         "length": float(cylinder.get("length", 0))}
+            elif sphere is not None:
+                shape = {"shape": "sphere", "radius": float(sphere.get("radius", 0))}
+            else:
+                continue
+            shapes.append({**shape, **_origin(collision)})
+        if shapes:
+            out[link.get("name")] = shapes
+    return out
+
+
 def mesh_path(urdf_path: str, relative: str) -> str | None:
     """The file a mesh name refers to, or None if it would leave the URDF's directory."""
     base = os.path.dirname(os.path.abspath(urdf_path))

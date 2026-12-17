@@ -1,0 +1,139 @@
+"""The robot itself is left out of the map: its arm reaching in front of the depth camera on
+the base is not something in its way."""
+
+import numpy as np
+import pytest
+from conftest import REPO
+
+from obot import world
+from obot.config import CameraConfig, ToolsConfig
+from obot.ui import model
+from obot.ui import native as native_map
+from obot.ui.worldview import WorldView
+
+URDF = str(REPO / "description" / "obot3_so101" / "obot3_so101.urdf")
+ARM = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+# Reaching down in front of the base, the hand 0.35 m ahead of the wheels' axis and 0.1 m above
+# the floor, 0.25 m in front of the depth camera (nearer than 0.2 m it measures nothing). And
+# folded on its rest.
+REACH = {"shoulder_pan": 0.0, "shoulder_lift": 0.9, "elbow_flex": -0.3, "wrist_flex": 0.9,
+         "wrist_roll": -0.521, "gripper": 0.3}
+FOLDED = {"shoulder_pan": 0.0, "shoulder_lift": -1.68, "elbow_flex": 1.47, "wrist_flex": 1.16,
+          "wrist_roll": 0.0, "gripper": 0.0}
+ARM_LINKS = ("so101_shoulder_link", "so101_upper_arm_link", "so101_lower_arm_link", "so101_wrist_link",
+             "so101_gripper_link", "so101_moving_jaw_link")
+
+
+def body(margin=0.0):
+    return world.RobotBody(world.LinkPoses(model.load(URDF)), model.collisions(URDF), margin)
+
+
+def test_the_model_gives_the_arm_shapes_and_the_body_follows_the_joints():
+    shapes = model.collisions(URDF)
+    assert all(shapes.get(link) for link in ARM_LINKS)
+    assert shapes["left_wheel"][0]["shape"] == "cylinder" and shapes["so101_gripper_link"][0]["shape"] == "box"
+    b = body()
+    # The middle of the hand's box is in the body where the hand is, and not where it was
+    # before the arm moved.
+    hand = [(pose, size) for pose, kind, size in b.placed(REACH) if kind == b.BOX][-2]   # (the gripper's)
+    centre = hand[0][:3, 3]
+    assert b.contains(centre[None], REACH)[0]
+    assert not b.contains(centre[None], FOLDED)[0]
+    # Just beyond a box's face it is outside, unless the margin reaches that far.
+    pose, size = hand
+    beyond = pose[:3, 3] + pose[:3, 0] * (size[0] + 0.02)
+    assert not b.contains(beyond[None], REACH)[0]
+    assert body(margin=0.03).contains(beyond[None], REACH)[0]
+    # The floor ahead and things around the robot are not the robot.
+    around = np.array([[0.6, 0.0, 0.0], [0.4, -0.3, 0.2], [1.0, 1.0, 0.5], [-1.0, 0.0, 0.3]])
+    assert not b.contains(around, REACH).any()
+    # A cylinder (a wheel: its axis along y, 0.125 m round) and nothing just outside it.
+    assert b.contains(np.array([[0.0, 0.19378, 0.125 + 0.10]]), {})[0]
+    assert not b.contains(np.array([[0.0, 0.19378, 0.125 + 0.14]]), {})[0]
+
+
+def render(to_base: np.ndarray, k: world.Intrinsics, q: dict) -> np.ndarray:
+    """A depth picture (mm) of a bare floor with the robot's arm in front of the camera:
+    each pixel's line of sight against the floor and the arm's boxes."""
+    u, v = np.meshgrid(np.arange(k.width), np.arange(k.height))
+    rays = np.stack([(u - k.cx) / k.fx, (v - k.cy) / k.fy, np.ones_like(u, float)], axis=-1).reshape(-1, 3)
+    d = rays @ to_base[:3, :3].T                     # (along the view: z of the optical frame = 1)
+    o = to_base[:3, 3]
+    t = np.full(len(d), np.inf)
+    down = d[:, 2] < -1e-9
+    t[down] = -o[2] / d[down, 2]                      # the floor
+    b = body()
+    for pose, kind, size in b.placed(q):
+        if kind != b.BOX:
+            continue
+        r, c = pose[:3, :3], pose[:3, 3]
+        lo_, d_ = (o - c) @ r, d @ r                  # in the box's frame
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a, z = (-size - lo_) / d_, (size - lo_) / d_
+        near = np.nanmax(np.minimum(a, z), axis=1)
+        far = np.nanmin(np.maximum(a, z), axis=1)
+        hit = (near <= far) & (near > 0)
+        t[hit] = np.minimum(t[hit], near[hit])
+    depth = np.where(np.isfinite(t), np.rint(t * 1000), 0).clip(0, 65535).astype(np.uint16)
+    return depth.reshape(k.height, k.width)
+
+
+class StillCamera:
+    def __init__(self):
+        self.stamp, self.frame = 0.0, None
+
+    def raw(self):
+        return self.stamp, self.frame
+
+
+def mapped(native: bool, ignore: bool, q: dict, pictures: int = 4):
+    """The voxels a WorldView maps from a few pictures of the arm, posed as q, over a bare
+    floor, from r1's depth camera."""
+    if native and native_map.find() is None:
+        pytest.skip("obot-navd is not built (cmake --preset release in rt/)")
+    config = ToolsConfig()
+    config.urdf = URDF
+    config.world.ignore_robot = ignore
+    config.world.range = 2.5
+    camera = CameraConfig(name="d435_depth", source="realsense:depth", width=320, height=240,
+                          xyz=(0.116, 0.0175, 0.143), rpy=(0.0, 0.0, 0.0), latency=0.0)
+    config.cameras = [camera]
+    still = StillCamera()
+    view = WorldView(config, {camera.name: still}, native=native)
+    try:
+        clock = {"t": 0.0}
+        view.clock = lambda: clock["t"]
+        view.joint_names = ARM
+        depth = render(world.transform(camera.xyz, camera.rpy) @ world.OPTICAL, camera.intrinsics(), q)
+        for _ in range(pictures):
+            clock["t"] += 0.2
+            view.update_pose(0.0, 0.0, 0.0, 0.0, [q[name] for name in ARM])
+            still.frame, still.stamp = depth, clock["t"]
+            assert view.step() == 1
+        centres, _ = view.map.points()
+        return centres, {"seen": view.robot_seen.get(camera.name), "described": view.describe()["robot_seen"],
+                         "obstacles": len(view.obstacles())}
+    finally:
+        view.close()
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["python", "obot-navd"])
+def test_the_arm_in_front_of_the_camera_is_left_out_of_the_map(native):
+    centres, _ = mapped(native, ignore=False, q=REACH)
+    # (the arm is in the picture: without leaving it out, it stands in the map in front of the base)
+    standing = centres[centres[:, 2] > 0.04]
+    assert len(standing) >= 10
+    centres, found = mapped(native, ignore=True, q=REACH)
+    # Left out, all that is left is the floor. The floor right under the hand is too.
+    assert len(centres) > 500
+    assert (centres[:, 2] > 0.04).sum() == 0
+    assert found["seen"] > 50 and found["described"]["d435_depth"] == found["seen"]
+    # Nor is the arm something in the way of driving.
+    assert found["obstacles"] == 0
+
+
+def test_the_arm_out_of_view_leaves_the_picture_alone():
+    """Folded on its rest the arm is not in the depth camera's picture, and nothing is taken out."""
+    centres, found = mapped(False, ignore=True, q=FOLDED, pictures=2)
+    assert found["seen"] == 0
+    assert (centres[:, 2] > 0.04).sum() == 0
