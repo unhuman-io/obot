@@ -76,7 +76,7 @@ def main() -> None:
         if made:
             break
     if not made and o.pile:
-        made = from_pile(o, cam, arm, pieces, bins, whys) or into_pile(o, cam, arm, mask, lens, bins)
+        made = from_pile(o, cam, arm, pieces, bins, whys) or into_pile(o, cam, arm, mask, lens, bins, pieces)
     tell(o, arm, pieces, view, mask, lens, whys, made)
     if not made:
         raise SystemExit("nothing here that can be picked up")
@@ -116,7 +116,7 @@ def from_pile(o, cam, arm, pieces, bins, whys):
     return None
 
 
-def into_pile(o, cam, arm, mask, lens, bins):
+def into_pile(o, cam, arm, mask, lens, bins, pieces):
     """With no piece made out: the hand goes into the thick of what is not floor, where the arm
     reaches, and takes what it gets hold of. Thickest first, a place tried before not again."""
     import cv2
@@ -136,6 +136,8 @@ def into_pile(o, cam, arm, mask, lens, bins):
             continue
         if any(b.holds([at], 0.03)[0] for b in bins):
             continue
+        if not any(np.linalg.norm(at - p.at) < 0.04 for p in pieces):
+            continue  # dark, but the detector sees no piece near: a shadow (in the sun it was grabbed at for half an hour)
         tries += 1
         out = (at - real.SHOULDER) / np.linalg.norm(at - real.SHOULDER)
         closing = [np.array([-out[1], out[0]]), out]
