@@ -90,8 +90,10 @@ base_turn_speed = 0.6         # of omega_max
 
 [[camera]]
 name = "front"
-# The CSI camera on the Jetson Nano, through NVIDIA's camera source and JPEG encoder.
-source = "gst:nvarguscamerasrc ! video/x-raw(memory:NVMM),width=1280,height=720,framerate=15/1 ! nvjpegenc"
+# The CSI camera on the Jetson Nano, through NVIDIA's camera source and JPEG encoder. Sensor mode 3
+# is the whole view of the IMX219; left to choose for 1280x720, the source takes a mode that has
+# 78% of the width and 58% of the height. The camera is mounted upside down: flip-method=2.
+source = "gst:nvarguscamerasrc sensor-mode=3 ! video/x-raw(memory:NVMM),width=1640,height=1232,framerate=15/1 ! nvvidconv flip-method=2 ! video/x-raw(memory:NVMM),width=1280,height=960 ! nvjpegenc"
 fps = 15
 
 # An Intel RealSense D435. On the Jetson Nano there is no librealsense; the kernel presents
