@@ -7,11 +7,11 @@ The chain from a policy's action to a joint's torque, at the rates the robot has
     ->  obot-rtd: q follows the command at up to qd_max; goal = q_meas + clamp(kp (q - q_meas) + kd (qd - qd_meas) + tau, tau_max) / K_nominal
         (rt/src/actuator/obot_driver.cpp, servo_stiffness in the config)
     ->  the Feetech bus thread: every BUS_PERIOD the newest goal out, positions back after a latency
-    ->  the STS3215's own loop: tau = clamp(K (goal - q) outside its dead band - D qd, torque limit)
+    ->  the STS3215's own loop, 8 to 35 ms later: tau = clamp(K (goal - q) outside its dead band, torque limit) - D qd
     ->  MuJoCo (2 ms), with friction in each joint
 
 Everything the policy observes comes back through the same bus: positions quantised to the
-encoder's 4096 steps, velocities and currents with noise, all a little late. Per episode the
+encoder's 4096 steps, speeds and currents in coarse steps, all a little late. Per episode the
 servo stiffness, dead band, friction, latency, payload and pushes on the hand are drawn at
 random (DomainRandom), and a joint faster than 1.5 times its qd_max ends the episode, as it
 faults obot-rtd. So a policy works on servos we have not measured precisely: see
@@ -40,7 +40,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lego"))
 import arm as armlib  # noqa: E402
 
 STALL = 2.94  # N m, STS3215 at 12 V
-KT = 1.09  # N m / A, stall torque over stall current (2.7 A)
+# Measured on r1 on 2026-12-17 (servo_id.py, servo_fit.py): with these a joint driven by the recorded
+# goals stays within 2 mrad rms of the real one, the shoulder lift within 6. JOINTS order.
+K_SERVO = np.array([19.0, 28.0, 34.0, 28.0, 50.0, 10.0])  # N m / rad
+D_SERVO = np.array([0.8, 0.9, 1.6, 1.4, 2.2, 0.5])  # N m s / rad
+FRICTION = np.array([0.045, 0.40, 0.30, 0.13, 0.06, 0.025])  # N m, more where the gears carry more
+# What a servo reports as its current is its supply's: no sign, about as the torque squared.
+CURRENT = (0.063, 0.023)  # A for torque^2 and |torque|
+CURRENT_STEP, SPEED_STEP = 0.0065, 50 * 2 * np.pi / 4096  # A, rad/s: what is reported comes in steps
 STEP = 2 * np.pi / 4096  # encoder step, rad
 TIMESTEP = 0.002
 SUBSTEPS = int(round(1 / (armlib.POLICY_HZ * TIMESTEP)))  # physics steps per policy step
@@ -48,8 +55,8 @@ IMP_EVERY = int(round(1 / (armlib.IMPEDANCE_HZ * TIMESTEP)))  # physics steps pe
 EPISODE_S = 3.0
 JOINTS = armlib.ARM + armlib.HELD  # model actuator order is scene.ARM_JOINTS, the same
 
-# What obot-rtd is configured with (servo_stiffness); the real servos differ (DomainRandom).
-K_NOMINAL = np.array([100.0, 100.0, 100.0, 60.0, 30.0, 30.0])
+# What obot-rtd is configured with (servo_stiffness, and kp_max); each servo differs (DomainRandom).
+K_NOMINAL = K_SERVO
 TORQUE_LIMIT = 0.5  # of stall, as in the config
 
 
@@ -77,18 +84,18 @@ def arm_model(timestep: float = TIMESTEP) -> mujoco.MjModel:
 
 @dataclass
 class DomainRandom:
-    k_scale: tuple = (0.5, 1.6)  # true servo stiffness over K_NOMINAL
-    d_servo: tuple = (0.02, 0.15)  # N m s / rad, the servo's own damping
-    deadband: tuple = (0.0, 4 * STEP)  # rad
-    friction: tuple = (0.01, 0.12)  # N m Coulomb in each joint (the shoulder's stiction)
+    k_scale: tuple = (0.75, 1.3)  # servo stiffness over K_SERVO
+    d_scale: tuple = (0.6, 1.5)  # damping over D_SERVO
+    deadband: tuple = (0.0, 0.004)  # rad
+    friction_scale: tuple = (0.5, 1.6)  # Coulomb friction in each joint over FRICTION
+    delay: tuple = (0.008, 0.035)  # s, from a goal on the bus to the servo acting on it
     bus_period: tuple = (0.004, 0.007)  # s
     latency: tuple = (0.001, 0.006)  # s, status read to the daemon having it
     payload: tuple = (0.0, 0.03)  # kg in the hand
     push_force: float = 2.0  # N, on the wrist, now and then
     push_prob: float = 0.01  # per policy step
-    qd_noise: float = 0.05  # rad/s
-    current_noise: float = 0.03  # A
-    kt_scale: tuple = (0.8, 1.25)  # the current a torque takes
+    current_noise: float = 0.004  # A, and 15 % of the current
+    current_scale: tuple = (0.75, 1.3)
     tau_scale: tuple = (0.7, 1.1)  # the servo's torque limit: supply voltage, heat
     backlash: tuple = (0.0, 0.01)  # rad of free play in each gearbox (the encoder is after it)
     armature: tuple = (0.01, 0.04)  # kg m2
@@ -106,8 +113,8 @@ class DomainRandom:
     @classmethod
     def exact(cls) -> DomainRandom:
         """The robot as configured, nothing drawn."""
-        return cls(k_scale=(1, 1), d_servo=(0.08, 0.08), deadband=(0, 0), friction=(0.01, 0.01), bus_period=(0.005, 0.005),
-                   latency=(0.002, 0.002), payload=(0, 0), push_prob=0, qd_noise=0, current_noise=0, kt_scale=(1, 1), tau_scale=(1, 1),
+        return cls(k_scale=(1, 1), d_scale=(1, 1), deadband=(0, 0), friction_scale=(1, 1), delay=(0.02, 0.02), bus_period=(0.005, 0.005),
+                   latency=(0.002, 0.002), payload=(0, 0), push_prob=0, current_noise=0, current_scale=(1, 1), tau_scale=(1, 1),
                    backlash=(0, 0), armature=(0.02, 0.02), zero=0, link=0, link_scale=0, link_angle=0, mass=(1, 1), floor_height=0,
                    floor_tilt=0, floor_friction=(0.6, 0.6), floor_time=(0.01, 0.01))
 
@@ -126,10 +133,11 @@ class Servos:
         n = len(JOINTS)
         u = lambda r, size=n: rng.uniform(*r, size=size)  # noqa: E731
         self.k = K_NOMINAL * u(dr.k_scale)
-        self.d = u(dr.d_servo)
+        self.d = D_SERVO * u(dr.d_scale)  # into the joint's own damping: see TouchEnv.draw
         self.deadband = u(dr.deadband)
         self.tau_lim = TORQUE_LIMIT * STALL * u(dr.tau_scale)
-        self.kt = KT * u(dr.kt_scale)
+        self.per_tau = u(dr.current_scale)
+        self.delay = float(u(dr.delay, None))
         self.backlash = u(dr.backlash)
         self.play = np.zeros(n)  # where in it the motor's side is
         self.bus_period = float(u(dr.bus_period, None))
@@ -151,6 +159,7 @@ class Servos:
         self.meas_q = np.round(q / STEP) * STEP
         self.meas_qd[:] = 0
         self.meas_i[:] = 0
+        self.sent = [(t, q.copy())]
         self.pending.clear()
         self.next_bus = t
         self.q_set = q.copy()
@@ -166,6 +175,7 @@ class Servos:
     def daemon_goal(self):
         """obot_driver.cpp: Impedance through the servo's goal (Position for the held joints)."""
         _, qd, kp, kd, tau, impedance = self.cmd
+        kp = np.minimum(kp, K_NOMINAL)  # kp_max
         t = np.clip(kp * (self.q_set - self.meas_q) + kd * (qd - self.meas_qd) + tau, -self.tau_max, self.tau_max)
         return np.where(impedance, self.meas_q + t / K_NOMINAL, self.q_set)
 
@@ -176,16 +186,21 @@ class Servos:
         self.tripped |= bool(np.any(np.abs(qd) > 1.5 * self.qd_max))
         if t >= self.next_bus:
             self.next_bus += self.bus_period
-            self.goal = self.daemon_goal()
+            self.sent.append((t + self.delay, self.daemon_goal()))
             qm = np.round(q / STEP) * STEP
-            qdm = qd + self.rng.normal(0, self.dr.qd_noise, q.shape)
-            im = self.tau_out / self.kt + self.rng.normal(0, self.dr.current_noise, q.shape)
+            qdm = np.round(qd / SPEED_STEP) * SPEED_STEP
+            push = np.abs(self.tau_out - self.d * qd)
+            im = self.per_tau * (CURRENT[0] * push**2 + CURRENT[1] * push)
+            im += (self.dr.current_noise + (0.15 * im if self.dr.current_noise else 0)) * self.rng.normal(size=q.shape)
+            im = np.round(np.abs(im) / CURRENT_STEP) * CURRENT_STEP
             self.pending.append((t + self.latency, qm, qdm, im))
         while self.pending and self.pending[0][0] <= t:
             _, self.meas_q, self.meas_qd, self.meas_i = self.pending.pop(0)
+        while self.sent and self.sent[0][0] <= t:
+            self.goal = self.sent.pop(0)[1]
         err = self.goal - q
         err = np.where(np.abs(err) <= self.deadband, 0.0, err - np.sign(err) * self.deadband)
-        self.tau_out = np.clip(self.k * err - self.d * qd, -self.tau_lim, self.tau_lim)
+        self.tau_out = np.clip(self.k * err, -self.tau_lim, self.tau_lim)
         # Through the gears: the motor crosses the free play (at about 4 rad/s) before it pushes.
         self.play = np.clip(self.play + np.sign(self.tau_out) * 4.0 * TIMESTEP, -self.backlash / 2, self.backlash / 2)
         return np.where(self.play * np.sign(self.tau_out) >= self.backlash / 2, self.tau_out, 0.0)
@@ -259,7 +274,8 @@ class TouchEnv:
         for k, v in self.nominal.items():
             getattr(m, k)[:] = v
         n = len(JOINTS)
-        m.dof_frictionloss[self.dadr] = r.uniform(*dr.friction, size=n)
+        m.dof_frictionloss[self.dadr] = FRICTION * r.uniform(*dr.friction_scale, size=n)
+        m.dof_damping[self.dadr] = self.servos.d  # here the integrator takes it implicitly
         m.dof_armature[self.dadr] = r.uniform(*dr.armature, size=n)
         scale = r.uniform(*dr.mass, size=n)
         m.body_mass[self.links] *= scale
@@ -528,8 +544,10 @@ class SweepEnv(TouchEnv):
         # Touching at all earns half: with only the force to go by, policies hovered 1 mm up.
         press = np.where(on, 0.5 + 0.5 * np.exp(-np.abs(f - g.force)), 0.0)
         follow = np.exp(-off / 0.1)
-        r = 0.5 * closeness(mid) + 0.25 * sum(0.5 * closeness(z) + 0.5 * np.exp(-z / 0.004) for z in high) + 0.5 * follow
-        r += 0.4 * press.sum() + 1.5 * press.min() * follow
+        # Contact only counts in full around the point: paid for anywhere, one policy closed 8 cm away.
+        there = np.exp(-mid / 0.03)
+        r = 1.0 * closeness(mid) + 0.25 * sum(0.5 * closeness(z) + 0.5 * np.exp(-z / 0.004) for z in high) + 0.5 * follow
+        r += there * (0.4 * press.sum() + 1.5 * press.min() * follow)
         r -= 0.1 * np.maximum(f - g.force - 1.0, 0).sum() + 0.05 * float(np.sum((a - self.prev_a) ** 2))
         r -= 0.5 * bad_steps / SUBSTEPS + 0.2 * sat / SUBSTEPS
         self.prev_a = a

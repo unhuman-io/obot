@@ -81,9 +81,10 @@ def test_servos():
     """The same joint under both, driven by the same commands, with nothing drawn at random."""
     dr = sim.DomainRandom.exact()
     dr.deadband, dr.backlash, dr.latency = (0.003, 0.003), (0.006, 0.006), (0.0065, 0.0065)
+    dr.delay = (0.0213, 0.0213)
     dr.bus_period = (0.005137, 0.005137)  # not a multiple of the step, where rounding would decide
     one = sim.Servos(np.random.default_rng(0), dr)
-    many = batch.Servos(3, dr, sim._limits(), sim.K_NOMINAL, sim.STALL, sim.TORQUE_LIMIT, sim.KT, sim.STEP, sim.TIMESTEP, "cpu")
+    many = batch.Servos(3, dr, sim, "cpu")
     q = np.array([0.1, 0.8, 0.3, 0.4, 0.0, 0.6])
     qd = np.zeros(6)
     one.reset(q, 0.0)
@@ -101,6 +102,6 @@ def test_servos():
         # Now and then a position rounds to the other encoder step in single precision.
         assert np.allclose(many.meas_q, one.meas_q[None], atol=1.01 * sim.STEP), i
         differ += not np.allclose(got, tau[None], atol=0.02)
-        qd = qd + sim.TIMESTEP * (tau - 0.3 * qd) / 0.02
+        qd = qd + sim.TIMESTEP * (tau - one.d * qd) / 0.02
         q = q + sim.TIMESTEP * qd
     assert differ < 12

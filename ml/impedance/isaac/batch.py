@@ -94,7 +94,7 @@ class Space:
         self.g_range = gripper_range
         self.inertia = torch.tensor(ref.INERTIA, dtype=torch.float32, device=device)
         t = lambda x: torch.tensor(x, dtype=torch.float32, device=device)  # noqa: E731
-        self.dx, self.leash = t([ref.DX] * 3 + [ref.DPITCH]), t([0.02] * 3 + [0.2])
+        self.dx, self.leash = t([ref.DX] * 3 + [ref.DPITCH]), t([ref.LEASH[0]] * 3 + [ref.LEASH[1]])
         self.mid = t([math.sqrt(ref.KP_JOINT[0] * ref.KP_JOINT[1])] * 4) if name == "joint" else \
             t([math.sqrt(ref.KX[0] * ref.KX[1])] * 3 + [math.sqrt(ref.KPITCH[0] * ref.KPITCH[1])])
 
@@ -204,17 +204,20 @@ class History:
 
 class Servos:
     """sim.Servos for every environment: obot-rtd's limits and goal shift, the bus, the STS3215s.
-    `dr` is a sim.DomainRandom; limits is sim._limits(): q_min, q_max, qd_max, tau_max."""
+    `dr` is a sim.DomainRandom, `sim` the module. The damping d is for the joint itself."""
 
-    def __init__(self, n, dr, limits, k_nominal, stall, torque_limit, kt, step_rad, dt, device):
-        self.n, self.dr, self.dt, self.step_rad, self.device = n, dr, dt, step_rad, device
+    def __init__(self, n, dr, sim, device):
+        self.n, self.dr, self.dt, self.step_rad, self.device, self.sim = n, dr, sim.TIMESTEP, sim.STEP, device, sim
         t = lambda x: torch.tensor(x, dtype=torch.float32, device=device)  # noqa: E731
-        self.q_min, self.q_max, self.qd_max, self.tau_max = (t(x) for x in limits)
-        self.k_nominal, self.base_lim, self.base_kt = t(k_nominal), stall * torque_limit, kt
-        j = len(k_nominal)
+        self.q_min, self.q_max, self.qd_max, self.tau_max = (t(x) for x in sim._limits())
+        self.k_nominal, self.k_servo, self.d_servo, self.base_lim = t(sim.K_NOMINAL), t(sim.K_SERVO), t(sim.D_SERVO), sim.STALL * sim.TORQUE_LIMIT
+        j = len(sim.K_NOMINAL)
         z = lambda *s: torch.zeros(n, *s, device=device)  # noqa: E731
-        self.k, self.d, self.deadband, self.tau_lim, self.kt, self.backlash, self.play = (z(j) for _ in range(7))
+        self.k, self.d, self.deadband, self.tau_lim, self.per_tau, self.backlash, self.play = (z(j) for _ in range(7))
         self.bus_period, self.latency, self.next_bus, self.time = z(), z(), z(), z()
+        # The goals on their way to the servos, by the physics step they get there at.
+        self.way = int(round(dr.delay[1] / sim.TIMESTEP)) + 1
+        self.sent, self.delay, self.now = z(self.way, j), torch.zeros(n, dtype=torch.long, device=device), 0
         self.goal, self.tau_out, self.q_set, self.meas_q, self.meas_qd, self.meas_i = (z(j) for _ in range(6))
         self.cmd = [z(j) for _ in range(5)]
         self.impedance = torch.zeros(n, j, dtype=torch.bool, device=device)
@@ -230,11 +233,13 @@ class Servos:
 
     def reset(self, ids, q):
         dr, j = self.dr, len(self.k_nominal)
-        self.k[ids] = self.k_nominal * self.draw(dr.k_scale, ids, j)
-        self.d[ids] = self.draw(dr.d_servo, ids, j)
+        self.k[ids] = self.k_servo * self.draw(dr.k_scale, ids, j)
+        self.d[ids] = self.d_servo * self.draw(dr.d_scale, ids, j)
+        self.delay[ids] = torch.ceil(self.draw(dr.delay, ids) / self.dt - 1e-4).long()
+        self.sent[ids] = q[:, None]
         self.deadband[ids] = self.draw(dr.deadband, ids, j)
         self.tau_lim[ids] = self.base_lim * self.draw(dr.tau_scale, ids, j)
-        self.kt[ids] = self.base_kt * self.draw(dr.kt_scale, ids, j)
+        self.per_tau[ids] = self.draw(dr.current_scale, ids, j)
         self.backlash[ids] = self.draw(dr.backlash, ids, j)
         self.bus_period[ids] = self.draw(dr.bus_period, ids)
         self.latency[ids] = self.draw(dr.latency, ids)
@@ -263,13 +268,26 @@ class Servos:
         self.q_set = self.q_set + clip(cq - self.q_set, self.qd_max * self.dt)
         self.tripped |= (qd.abs() > 1.5 * self.qd_max).any(1)
         bus = self.time >= self.next_bus - 1e-6
+        kp = torch.minimum(kp, self.k_nominal)
         want = clip(kp * (self.q_set - self.meas_q) + kd * (cqd - self.meas_qd) + ff, self.tau_max)
         goal = torch.where(self.impedance, self.meas_q + want / self.k_nominal, self.q_set)
         b = bus[:, None]
-        self.goal = torch.where(b, goal, self.goal)
+        # From the step it arrives at on, until a newer one does.
+        ahead = torch.remainder(torch.arange(self.way, device=q.device) - self.now, self.way)
+        late = b & (ahead[None] >= self.delay[:, None])
+        self.sent = torch.where(late[:, :, None], goal[:, None], self.sent)
+        self.goal = self.sent[:, self.now % self.way].clone()
+        # This place is the farthest ahead now: the newest goal there is.
+        newest = torch.where(b, goal, self.sent[:, (self.now - 1) % self.way])
+        self.sent[:, self.now % self.way] = newest
+        self.now += 1
         self.next_bus = torch.where(bus, self.next_bus + self.bus_period, self.next_bus)
-        sample = torch.stack([torch.round(q / self.step_rad) * self.step_rad, qd + self.dr.qd_noise * torch.randn_like(q),
-                              self.tau_out / self.kt + self.dr.current_noise * torch.randn_like(q)], 1)
+        s, noise = self.sim, self.dr.current_noise
+        push = (self.tau_out - self.d * qd).abs()
+        amp = self.per_tau * (s.CURRENT[0] * push**2 + s.CURRENT[1] * push)
+        amp = amp + (noise + (0.15 * amp if noise else 0)) * torch.randn_like(q)
+        sample = torch.stack([torch.round(q / self.step_rad) * self.step_rad, torch.round(qd / s.SPEED_STEP) * s.SPEED_STEP,
+                              torch.round(amp.abs() / s.CURRENT_STEP) * s.CURRENT_STEP], 1)
         for k in range(2):
             into = bus & (self.slot == k)
             self.under_way[:, k] = torch.where(into[:, None, None], sample, self.under_way[:, k])
@@ -287,7 +305,7 @@ class Servos:
             self.due.scatter_(1, k[:, None], torch.where(come, math.inf, due)[:, None])
         err = self.goal - q
         err = torch.where(err.abs() <= self.deadband, 0.0, err - torch.sign(err) * self.deadband)
-        self.tau_out = clip(self.k * err - self.d * qd, self.tau_lim)
+        self.tau_out = clip(self.k * err, self.tau_lim)
         side = torch.sign(self.tau_out)
         self.play = clip(self.play + side * 4.0 * self.dt, self.backlash / 2)
         self.time = self.time + self.dt

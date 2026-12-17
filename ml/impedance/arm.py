@@ -47,11 +47,12 @@ IMPEDANCE_HZ = 200.0  # the runner's own loop: task-space coupling, filters
 
 # Joint space action scales.
 DQ = 0.04  # rad per policy step at |a| = 1 (2 rad/s at 50 Hz)
-KP_JOINT = (0.3, 12.0)  # N m / rad
+KP_JOINT = (0.5, 20.0)  # N m / rad
 # Task space action scales.
 DX = 0.008  # m per policy step (0.4 m/s)
 DPITCH = 0.04  # rad per policy step
-KX = (30.0, 1500.0)  # N / m
+KX = (20.0, 400.0)  # N / m: the servos themselves give about 450 at 25 cm
+LEASH = (0.05, 0.4)  # m, rad: how far the target may get from the hand (soft springs need it to beat friction)
 KPITCH = (0.2, 6.0)  # N m / rad
 ZETA = 0.7
 # Inertia each joint sees with the arm half stretched (kg m^2), for the damping only.
@@ -252,10 +253,10 @@ class TaskSpace:
     def act(self, a, q_meas):
         a = np.clip(a, -1, 1)
         x = self.x_target + np.array([DX, DX, DX, DPITCH]) * a[:4]
-        # Not further than 2 cm (and 0.2 rad) from where the hand is: no windup against an
+        # Not further than LEASH from where the hand is: no windup against an
         # obstacle or out of reach.
         now = self.arm.fk(q_meas)
-        x = now + np.clip(x - now, [-0.02] * 3 + [-0.2], [0.02] * 3 + [0.2])
+        x = now + np.clip(x - now, [-LEASH[0]] * 3 + [-LEASH[1]], [LEASH[0]] * 3 + [LEASH[1]])
         step = self.arm.ik(x, self.q_target) - self.q_target
         self.q_target = self.q_target + np.clip(step, -self.arm.dq, self.arm.dq)
         self.x_target = self.arm.fk(self.q_target)  # what is reachable, and in this step

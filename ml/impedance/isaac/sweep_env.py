@@ -61,7 +61,7 @@ class SceneCfg(InteractiveSceneCfg):
         prim_path="{ENV_REGEX_NS}/Robot",
         spawn=sim_utils.UsdFileCfg(usd_path=str(ASSET / "usd/arm/arm.usda"), activate_contact_sensors=True),
         init_state=ArticulationCfg.InitialStateCfg(pos=(0.0, 0.0, 0.2376)),
-        actuators={"servos": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=0.0, damping=0.0, effort_limit_sim=sim.STALL,
+        actuators={"servos": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=0.0, damping=0.0, effort_limit_sim=20.0,
                                                  velocity_limit_sim=20.0, armature=0.02)})
     contact = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*_link", history_length=sim.SUBSTEPS)
 
@@ -110,7 +110,7 @@ class SweepEnv(DirectRLEnv):
         self.floor_z = asset["floor_z"]
         self.arm = batch.Arm(ref.Arm.from_config(), dev)
         self.space = batch.Space(cfg.space, self.arm, n, dev, tuple(asset["gripper_range"]))
-        self.servos = batch.Servos(n, DR, sim._limits(), sim.K_NOMINAL, sim.STALL, sim.TORQUE_LIMIT, sim.KT, sim.STEP, sim.TIMESTEP, dev)
+        self.servos = batch.Servos(n, DR, sim, dev)
         self.history = batch.History(n, 5, ref.SWEEP_ACTION_DIM, dev)
         self.goal = batch.SweepGoal(n, self.floor_z, dev)
         self.impedance = torch.tensor([[True] * 4 + [False, True]], device=dev)
@@ -184,8 +184,9 @@ class SweepEnv(DirectRLEnv):
         miss = (f - g.force[:, None]).abs()
         press = torch.where(on, 0.5 + 0.5 * torch.exp(-miss), 0.0)
         follow = torch.exp(-off / 0.1)
-        r = 0.5 * closeness(mid) + 0.25 * (0.5 * closeness(high) + 0.5 * torch.exp(-high / 0.004)).sum(1) + 0.5 * follow
-        r = r + 0.4 * press.sum(1) + 1.5 * press.amin(1) * follow
+        there = torch.exp(-mid / 0.03)
+        r = 1.0 * closeness(mid) + 0.25 * (0.5 * closeness(high) + 0.5 * torch.exp(-high / 0.004)).sum(1) + 0.5 * follow
+        r = r + there * (0.4 * press.sum(1) + 1.5 * press.amin(1) * follow)
         r = r - 0.1 * (f - g.force[:, None] - 1.0).clamp(min=0).sum(1) - 0.05 * ((self.a - self.prev_a) ** 2).sum(1)
         r = r - 0.5 * bad - 0.2 * self.sat
         broken = self.servos.tripped | ~torch.isfinite(q).all(1)
@@ -232,7 +233,7 @@ class SweepEnv(DirectRLEnv):
             self.tilt = torch.zeros(self.num_envs, 2, device=self.device)
         self.bias[ids] = u(-DR.zero, DR.zero, 6)
         self.bias[ids, 4] = 0
-        self.friction[ids] = u(*DR.friction, 6)
+        self.friction[ids] = torch.tensor(sim.FRICTION, dtype=torch.float32, device=self.device) * u(*DR.friction_scale, 6)
         self.tilt[ids] = u(-DR.floor_tilt, DR.floor_tilt, 2)
         self.floor_true[ids] = self.floor_z + u(-DR.floor_height, DR.floor_height)
         pan, radius = u(-1.2, 0.4), u(0.17, 0.23)
@@ -257,6 +258,7 @@ class SweepEnv(DirectRLEnv):
         moving = {} if "newton" in type(self.robot).__module__ else {"joint_dynamic_friction_coeff": f}
         self.robot.write_joint_friction_coefficient_to_sim_index(joint_friction_coeff=f, joint_ids=self.joints, env_ids=e, **moving)
         self.servos.reset(ids, q + self.bias[ids])
+        self.robot.write_joint_damping_to_sim_index(damping=self.servos.d[ids], joint_ids=self.joints, env_ids=e)
         self.space.reset(ids, self.servos.meas_q[ids, :4], self.servos.meas_q[ids, 5])
         self.history.reset(ids)
         for x in (self.prev_a, self.steps, self.push_left, self.sums, self.forces):
