@@ -399,6 +399,28 @@ function objectMark(o, faint, rise) {
   return group;
 }
 
+// The way the hand is planned to go, one stage of it: a thin tube through its points and a dot where
+// it ends. Coloured by what the stage is for (PATH_COLOURS, the stage's name); others grey blue.
+const PATH_COLOURS = { hover: 0x2f9e44, down: 0x2f9e44, feel: 0x2f9e44,
+                              lift: 0xe8590c, carry: 0xe8590c, lower: 0xe8590c, leave: 0x868e96 };
+function pathMark(path, faint) {
+  const colour = PATH_COLOURS[path.name] ?? 0x4c6ef5;
+  const opacity = faint ? 0.3 : 0.95;
+  const points = path.points.map(([x, y, z]) => new THREE.Vector3(x, y, z));
+  const group = new THREE.Group();
+  const material = new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity, depthTest: false });
+  if (points.length > 1) {                       // (a tube: a line is one pixel wide in WebGL)
+    const way = new THREE.CurvePath();
+    for (let i = 1; i < points.length; i++) way.add(new THREE.LineCurve3(points[i - 1], points[i]));
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(way, 4 * points.length, 0.0015, 6, false), material));
+  }
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 8), material.clone());
+  dot.position.copy(points[points.length - 1]);
+  group.add(dot);
+  group.children.forEach((o) => { o.renderOrder = 2; });    // (seen through the arm too)
+  return group;
+}
+
 function labelSprite(text, colour, opacity) {
   const canvas = document.createElement("canvas");
   const g = canvas.getContext("2d");
@@ -498,7 +520,7 @@ export async function showArm(container, query, armJoints) {
   return {
     links,
     get told() { return told.root.visible; },
-    get objects() { return found.children.length; },
+    get objects() { return found.children.length; },   // (things and the stages of paths)
     // {source: {objects: [{at, size, yaw, colour, label, chosen}], age}}, as /api/objects gives it.
     // Each thing is a box of its size and colour, with its label on a stalk above it (the label's
     // first word only when there are many: say a number, with the whole list under the view); older than
@@ -512,6 +534,7 @@ export async function showArm(container, query, armJoints) {
         const short = kept.objects.length > 5;
         kept.objects.forEach((o, k) => found.add(objectMark(
           { ...o, label: short && !o.chosen ? o.label.split(" ")[0] : o.label }, faint, 0.04 + 0.03 * (k % 4))));
+        for (const path of kept.paths || []) found.add(pathMark(path, faint));
       }
       due = true;
     },

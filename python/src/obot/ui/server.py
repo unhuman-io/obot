@@ -218,7 +218,9 @@ class UiServer:
         "colour": [r, g, b] (0..1), "label": "...", "chosen": true}, ...], "note": "..."}
         replaces what that source said before (an empty list: it sees nothing now). Places are
         in metres in the robot's frame (its model's root: x forward, y left, z up, on the floor
-        between the wheels) at the time it was posted. GET: every source's latest, with
+        between the wheels) at the time it was posted. "paths": [{"name": "...", "points":
+        [[x, y, z], ...]}, ...], optional: the way something is planned to go, in the same frame
+        (a Lego sorter's hand). GET: every source's latest, with
         "age" in seconds."""
         if request.method == "POST":
             try:
@@ -228,14 +230,26 @@ class UiServer:
                 if not isinstance(given, list) or len(given) > 500:
                     raise ValueError
                 found = [self._object(o) for o in given]
+                paths = body.get("paths", [])
+                if not isinstance(paths, list) or len(paths) > 30:
+                    raise ValueError
+                paths = [self._path(p) for p in paths]
             except (ValueError, TypeError, AttributeError, KeyError):
                 raise web.HTTPBadRequest(
                     text='expected {"source": "...", "objects": [{"at": [x, y, z], ...}]}') from None
-            self.objects[source] = {"t": time.time(), "objects": found, "note": str(body.get("note", ""))[:300]}
+            self.objects[source] = {"t": time.time(), "objects": found, "paths": paths,
+                                    "note": str(body.get("note", ""))[:300]}
             return web.json_response({"source": source, "objects": len(found)})
         now = time.time()
         kept = {name: {**said, "age": round(now - said["t"], 1)} for name, said in self.objects.items()}
         return web.json_response(kept, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def _path(p: dict) -> dict:
+        points = [[float(v) for v in at] for at in p["points"]]
+        if not 0 < len(points) <= 500 or any(len(at) != 3 or not all(map(math.isfinite, at)) for at in points):
+            raise ValueError("points")
+        return {"name": str(p.get("name", ""))[:40], "points": points}
 
     @staticmethod
     def _object(o: dict) -> dict:

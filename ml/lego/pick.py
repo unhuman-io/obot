@@ -77,7 +77,7 @@ def main() -> None:
             break
     if not made and o.pile:
         made = from_pile(o, cam, arm, pieces, bins, whys) or into_pile(o, cam, arm, mask, lens, bins)
-    tell(o, pieces, view, mask, lens, whys, made[1] if made else None, made[2] if made else None)
+    tell(o, arm, pieces, view, mask, lens, whys, made)
     if not made:
         raise SystemExit("nothing here that can be picked up")
     plan, p, k, i = made
@@ -150,14 +150,17 @@ def into_pile(o, cam, arm, mask, lens, bins):
     return None
 
 
-def tell(o, pieces, view, mask, lens, whys, chosen, k) -> None:
-    """found.json, and the same to the robot's page. Never in the way of picking."""
+def tell(o, arm, pieces, view, mask, lens, whys, made) -> None:
+    """found.json (with the way the hand will go), and the same to the robot's page. Never in the
+    way of picking."""
     try:
+        plan, chosen, k = made[:3] if made else (None, None, None)
         found = show.describe(pieces, view, mask, lens, whys, chosen)
-        taking = next((f["label"] for f in found if f["chosen"]), "?")
-        note = f"taking {taking} into bin {k}" if chosen is not None else "nothing to take"
-        (o.out / "found.json").write_text(json.dumps({"objects": found, "note": note}, indent=1))
-        if o.show and not show.send(o.show, found, note):
+        taking = next((f["label"] for f in found if f["chosen"]), "a handful of the pile")
+        note = f"taking {taking} into bin {k}" if made else "nothing to take"
+        paths = show.path(arm, plan) if plan else []
+        (o.out / "found.json").write_text(json.dumps({"objects": found, "note": note, "paths": paths}, indent=1))
+        if o.show and not show.send(o.show, found, note, paths=paths):
             print(f"(could not send what was found to {o.show})")
     except Exception as e:  # noqa: BLE001
         print(f"(could not describe what was found: {e})")

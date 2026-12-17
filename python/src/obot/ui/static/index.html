@@ -432,7 +432,9 @@ async function pollObjects() {
       text("objects-note", Object.entries(sources).map(([name, s]) =>
         name + ": " + (s.objects.length ? s.objects.map((o) => o.label).join(", ") : "nothing") +
         " (" + (s.age < 90 ? Math.round(s.age) + " s" : Math.round(s.age / 60) + " min") + " ago" +
-        (s.note ? "; " + s.note : "") + ")").join(" · "));
+        (s.note ? "; " + s.note : "") + ")" +
+        ((s.paths || []).length ? ". Planned way of the hand: green down to the piece, orange to the bin, grey away" : ""))
+        .join(" · "));
     }
   } catch (e) { /* (the server is starting again) */ }
   setTimeout(pollObjects, 2000);

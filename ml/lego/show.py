@@ -1,7 +1,7 @@
 """What pick.py found, as words and colours for people: each piece's colour (named), its size in
 studs, whether it is a brick or a plate, and why it was or was not taken. Written next to the
 pictures (found.json) and sent to the robot's page (POST /api/objects), which draws each piece in
-its 3D view of the arm. Sending is best effort: a robot page that is not there changes nothing.
+its 3D view of the arm, with the way the hand is planned to go (path). Sending is best effort: a robot page that is not there changes nothing.
 """
 
 from __future__ import annotations
@@ -77,11 +77,30 @@ def describe(pieces, view, mask, lens: find.Lens, whys: dict, chosen=None) -> li
     return out
 
 
-def send(url: str, objects: list[dict], note: str = "", source: str = "lego") -> bool:
+def path(arm, plan: dict) -> list[dict]:
+    """Where the middle between the finger tips goes in each stage of a plan (brick_test.plan_at),
+    in the robot frame: [{"name": "hover", "points": [[x, y, z], ...]}, ...], from the stage's
+    start through its points. Stages that only open or shut the hand are left out."""
+    out, grip = [], 0.3
+    for stage in plan.get("stages", []):
+        points = stage.get("points")
+        if not points:
+            continue
+        qs = [[*stage["start"][:5], points[0][5] if len(points[0]) > 5 else grip]] + [q for q in points]
+        at = []
+        for q in qs:
+            q = [*q[:5], q[5] if len(q) > 5 and q[5] is not None else grip]
+            grip = q[5]
+            at.append([round(float(v), 4) for v in arm.middle(q)])
+        out.append({"name": stage["name"], "points": at})
+    return out
+
+
+def send(url: str, objects: list[dict], note: str = "", source: str = "lego", paths=None) -> bool:
     """To the robot's page; False (and nothing else) if it could not be reached."""
     if not url:
         return False
-    body = json.dumps({"source": source, "objects": objects, "note": note}).encode()
+    body = json.dumps({"source": source, "objects": objects, "note": note, "paths": paths or []}).encode()
     request = urllib.request.Request(url, body, {"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=1.5) as response:

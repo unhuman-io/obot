@@ -19,6 +19,15 @@ async def test_found_things_are_kept_by_source_and_checked(robot, daemon):
         (o,) = kept["objects"]
         assert o["at"] == piece["at"] and o["label"] == "red 2x4 brick" and o["chosen"]
         assert "why" not in o                                   # (only what is drawn is kept)
+        assert kept["paths"] == []
+
+        way = [{"name": "down", "points": [[0.3, 0.05, 0.1], [0.3, 0.05, 0.01]]},
+               {"name": "carry", "points": [[0.2, 0, 0.1]]}]
+        said = await client.post("/api/objects", json={"source": "lego", "objects": [piece], "paths": way})
+        assert said.status == 200
+        assert (await (await client.get("/api/objects")).json())["lego"]["paths"] == way
+        for bad in ([{"points": []}], [{"points": [[0, 0]]}], [{"name": "x"}], "x"):
+            assert (await client.post("/api/objects", json={"objects": [], "paths": bad})).status == 400
 
         await client.post("/api/objects", json={"source": "lego", "objects": []})   # sees nothing now
         assert (await (await client.get("/api/objects")).json())["lego"]["objects"] == []
@@ -64,6 +73,13 @@ async def test_found_things_are_drawn_in_the_arm_view(robot, daemon):
                               json={"source": "lego", "objects": pieces, "note": "taking 0"})
         await page.wait_for_function("window.obotArm.objects === 3", timeout=5000)
         assert "lego: 0 red 2x4 brick, 1 blue 2x4 brick, 2 yellow 2x4 brick" in await page.text_content("#objects-note")
+        way = [{"name": "down", "points": [[0.3, -0.05, 0.1], [0.3, -0.05, 0.01]]},
+               {"name": "carry", "points": [[0.2, 0, 0.1]]}]
+        async with aiohttp.ClientSession() as client:
+            await client.post(str(server.make_url("/api/objects")),
+                              json={"source": "lego", "objects": pieces, "note": "taking 0", "paths": way})
+        await page.wait_for_function("window.obotArm.objects === 5", timeout=5000)
+        assert "Planned way of the hand" in await page.text_content("#objects-note")
         if os.environ.get("OBOT_SHOT"):            # (a picture to look at; OBOT_FOUND: a found.json of pick.py's)
             if os.environ.get("OBOT_FOUND"):
                 import json
