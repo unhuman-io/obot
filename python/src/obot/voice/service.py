@@ -23,7 +23,19 @@ import time
 import numpy as np
 
 from .announce import NAV_ACTIVE, Announcer, battery_of, status
-from .commands import _DIGITS, STOP_WORDS, Command, amount_words, asked_plainly, name_words, number_words, parse
+from .commands import (
+    _DIGITS,
+    ABOUT,
+    GREETINGS,
+    STOP_WORDS,
+    Command,
+    amount_words,
+    asked_in_part,
+    asked_plainly,
+    name_words,
+    number_words,
+    parse,
+)
 
 URGENT = ("emergency stop", "fault", "battery low", "the control program")
 AWAKE_S = 7.0    # after the name alone: what is said within this needs no name
@@ -34,6 +46,7 @@ ECHO_S = 1.5     # what is heard this long after the robot spoke may be the robo
 CAREFUL = ("forward", "back", "turn", "explore", "home", "enable", "clear", "newmap", "quiet", "ask")
 # What the first recogniser heard this long ago still counts with what it hears now (audio.SENTENCE_S).
 PIECES_S = 6.0
+NAMED = -1.0        # and below this, its "R1" is no reason to answer where the first heard a part of the name only
 SURE = -0.3         # mean log probability of the second recogniser's words: above, it is seldom wrong
 STOP_ONCE_S = 2.5   # after a "stop" acted on while it was said: the sentence it was in is not heard again
 ASK_QUIET_S = 1.2   # a request to the assistant is over when nothing has been heard for this long
@@ -125,6 +138,22 @@ def _stem(word: str) -> str:
     return word[:-1] if word.endswith("s") and len(word) > 3 else word   # "meters" is "meter"
 
 
+def _sentences(again: str, name: str | list[str]) -> list[str]:
+    """What the second recogniser wrote, sentence by sentence; a name that stands by itself
+    belongs to what follows it ("Robot. Forward one meter." is one command, said with a pause)."""
+    from .whisper import as_heard
+
+    ways, out = name_words(name), []
+    for sentence in as_heard(again, name):
+        words = sentence.split()
+        before = [word for word in out[-1].split() if word not in GREETINGS] if out else []
+        if any(tuple(before) == way for way in ways) and not any(tuple(words[:len(way)]) == way for way in ways):
+            out[-1] += " " + sentence
+        else:
+            out.append(sentence)
+    return out
+
+
 def choose(heard: str, again: str | None, score: float, name: str | list[str] = "robot", heard_as=(),
            awake: bool = False, least: float = -1.3, stoppable: bool = False, before: str = "") -> Command | None:
     """The command in a sentence that two recognisers heard: `heard` by the one that listens
@@ -145,25 +174,27 @@ def choose(heard: str, again: str | None, score: float, name: str | list[str] = 
       words that make the command, two (or the one there is); or one, and something of
       the name, or the second is sure of itself (SURE).
     - "stop" is taken from the second alone if there is something to stop (`stoppable`).
-    - "yes?" and "sorry?" are said if the first heard something of the name; but where
-      the second made nothing of what came after the name, and the first something that
-      only makes the robot speak ("r one battery", "R1 better"), that is done.
+    - "yes?" and "sorry?" are for who speaks to the robot, and not about it (`_answers`);
+      but where the second made nothing of what came after the name, and the first
+      something that only makes the robot speak ("r one battery", "R1 better"), that is done.
     - What only makes it speak is done as the second says.
 
     Where the second has nothing, or is not borne out, the first decides: but nothing
     CAREFUL unless it heard the whole name before it. A word without the name (`awake`),
-    or after a part of it, the second has to have heard as that kind of command too.
+    or after a part of it, the second has to have heard as that kind of command too. So it
+    has after a name of one word ("robot"): knowing only the commands' words, the first
+    makes that of much that is said. And "disable", without any name: it lets the arm fall.
     (Noise was taken for the name, answered, and the next noise, "map", would have set
     the robot exploring; and "back" is a word the first makes of noise often.)"""
-    from .whisper import as_heard
-
     first = parse(heard, name, heard_as, awake)
     words = heard.split()
-    whole = any(tuple(words[at:at + len(way)]) == way for way in name_words(name) for at in range(len(words)))
+    ways = name_words(name)
+    whole = any(tuple(words[:len(way)]) == way for way in ways if len(way) > 1 or again is None)
     # (not after the whole name, something to be careful with, and a second recogniser to ask)
-    unnamed = again is not None and first is not None and first.kind in CAREFUL and not whole
+    unnamed = again is not None and first is not None and not whole and (
+        first.kind in CAREFUL or (first.kind == "disable" and parse(heard, name, heard_as) is None))
     second, said = None, []
-    for sentence in as_heard(again, name) if again and score >= least else []:
+    for sentence in _sentences(again, name) if again and score >= least else []:
         # (said twice over, as it does in a short window: once)
         tokens = sentence.split()
         for way in name_words(name):
@@ -175,7 +206,11 @@ def choose(heard: str, again: str | None, score: float, name: str | list[str] = 
         if second is not None:
             said = tokens
             break
-    if second is None or second == first:
+    answers = again is None or _answers(heard, again if score >= least else "", score, name, heard_as, whole)
+    unclear = awake and first is not None and first.kind == "unknown"
+    if first is not None and first.kind in ("name", "unknown") and not first.why and not answers:
+        first = None
+    if second is None or (second == first and second.kind not in ("name", "unknown")):
         return None if unnamed and second is None else first
     if first is not None and second.kind == first.kind:
         return second
@@ -187,15 +222,49 @@ def choose(heard: str, again: str | None, score: float, name: str | list[str] = 
     of_the_name = bool(own_words & names)
     if second.kind == "unknown" and not second.why and first is not None and first.kind not in CAREFUL:
         return first   # (the second made nothing of it, and the first something that only makes it speak)
+    if second.kind == "unknown" and second.why:   # (a command, but for how much or which way)
+        bears = bool(own_words & ({_stem(word) for word in said} - names))
+        return second if bears and (of_the_name or first is not None) else None
     if second.kind in ("name", "unknown"):
-        return second if of_the_name or first is not None else first
+        return second if answers else None
     if second.kind in ("stop", "estop"):
         return second if stoppable else first
     if second.kind in CAREFUL:
         asked = {_stem(word) for word in said} - names
         both = own_words & asked
-        return second if len(both) >= min(2, len(asked)) or (both and (of_the_name or score >= SURE)) else first
+        if len(both) >= min(2, len(asked)) or (both and (of_the_name or score >= SURE)):
+            return second
+        # (just after "yes?", a command that was not borne out: "sorry?", so that it is said again)
+        return Command("unknown") if first is None and unclear else first
     return second
+
+
+def _answers(heard: str, again: str, score: float, name: str | list[str], heard_as, whole: bool) -> bool:
+    """Whether a sentence in which there was a name and no command is to be answered ("yes?",
+    "sorry?"): whether the robot was spoken to, and not about.
+
+    - `whole`, the first recogniser heard the whole of a name like "r one" at the start: yes.
+    - It heard a part of it ("one"): if all the second heard is the name, and it was not guessing.
+    - It heard a name of one word ("robot"): if that is all the second heard too. ("Robot is
+      stuck again" is said about it; and the first makes "robot" of "grab it".)"""
+    ways = name_words(name)
+    sentences = [sentence.split() for sentence in _sentences(again, name)]
+    for sentence in sentences:
+        while sentence and sentence[0] in GREETINGS:
+            del sentence[0]
+    if any(tuple(sentence[:len(way)]) == way and sentence[len(way):len(way) + 1] and sentence[len(way)] in ABOUT
+           for way in ways for sentence in sentences[:1]):
+        return False
+    if whole:
+        return True
+    words = set(heard.split())
+    if not sentences:
+        return False
+    if any(len(way) == 1 and way[0] in words and sentences[0] == list(way) for way in ways):
+        return True
+    own = {word for way in ways if len(way) > 1 for word in way}
+    parts = own | {word for other in heard_as for word in other.lower().split()}
+    return score >= NAMED and bool(words & parts) and all(set(sentence) <= own for sentence in sentences)
 
 
 def echo(heard: str, spoken: str) -> bool:
@@ -342,7 +411,9 @@ class Voice:
         self._pieces = [(t, s) for t, s in self._pieces if time.monotonic() - t < PIECES_S]
         command = choose(text, again, score, self.config.names, self.config.heard_as, awake,
                          stoppable=self.stoppable, before=" ".join(s for _, s in self._pieces))
-        if asked_plainly(text, self.config.names) and not stops:
+        sentences = _sentences(again, self.config.names) if again else []
+        if not stops and (asked_plainly(text, self.config.names) or any(
+                asked_in_part(text, sentence, self.config.names, self.config.heard_as) for sentence in sentences[:1])):
             # (the second recogniser, told to expect commands, writes "as Claude", or a command)
             command = Command("ask")
         if command is None:

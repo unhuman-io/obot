@@ -98,10 +98,69 @@ def test_only_stopping_needs_no_name():
     assert parse("") is None
     assert parse("robot [unk]") == Command("unknown")           # spoken to, and not understood
     assert parse("robot") == Command("name")                    # spoken to: "yes?"
-    assert parse("[unk] robot") == Command("name")
-    assert parse("[unk] robot turn left [unk]") == Command("turn", 90.0)
+    assert parse("robot turn left [unk]") == Command("turn", 90.0)
     assert parse("rosie turn left", name="rosie") == Command("turn", 90.0)
     assert parse("robot turn left", name="rosie") is None
+
+
+def test_the_name_counts_at_the_start_of_a_sentence_only():
+    for about in ("stay away from the robot", "move the robot back a little", "[unk] robot", "the robot turn left",
+                  "robot is going to turn left", "robot likes to go forward"):
+        assert parse(about) in (None, Command("unknown")), about
+    assert parse("move the robot back a little") is None
+    assert parse("hey robot turn left") == Command("turn", 90.0) and parse("a robot status") == Command("status")
+    assert parse("r one is going forward", name="r1") == Command("unknown")
+    assert parse("get the robot to stop") == Command("stop")                  # (stopping: wherever it is said)
+
+
+def test_talk_about_the_robot_is_not_answered():
+    """Pairs from r1's microphone on 2026-12-16 (and some made with Piper), in a room with people
+    talking: it had answered each with "yes?" or "sorry?", or moved."""
+    from obot.voice.service import choose
+
+    def both(heard, again, score=-0.6, **more):
+        return choose(heard, again, score, ["r1", "robot"], ["around"], **more)
+
+    for heard, again, score in (
+            ("robot", "Grab it.", -0.81), ("robot", "Drow on stats.", -1.42), ("robot", "Here.", -2.24),
+            ("robot", "We have to pick up the USB drive and put it on the cable.", -0.77),
+            ("[unk] robot", "And he can throw the robot.", -0.62), ("robot", "First. R1 turn up the robot.", -0.72),
+            ("robot", "R1 enable. R1. R1 get the bad.", -0.97), ("robot [unk]", "Robot is in the way again.", -0.07),
+            ("around", "And stay away from the robot. R1 go on the right.", -0.7),
+            ("robot turn left", "The robot likes to turn left.", -0.2),
+            ("move robot back a", "Can you move the robot back a little?", -0.1),
+            ("around [unk]", "R1 built since we were last woken", -0.2), ("one", "R1 flat. R1 flat. R1 flat.", -0.48),
+            ("one", "R1 is good. I won't get it. I won't get it. R1", -0.81), ("one", "R1.", -1.28),
+            ("r one [unk]", "R1 is so funny.", -0.07), ("right", "R1 turn. R1 turn. Scary.", -1.19)):
+        assert both(heard, again, score) is None, (heard, again)
+    # (after a "yes?" that was for nobody, a word alone took the power off, and let the arm fall)
+    assert both("relax", "R1 I understand what R1 is.", -1.46, awake=True) is None
+    assert both("relax", "Relax.", awake=True) == Command("disable")
+    assert both("robot disable", "") == Command("disable") == both("r nine disable", "R1 to save.", -0.42)
+    # Spoken to, it answers.
+    assert both("robot", "Robot.") == both("a robot", "Hey robot.") == Command("name")
+    assert both("one", "R1. R1. R1. R1. R1. R1. R", -0.39) == both("r one", "L1", -0.84) == Command("name")
+    assert both("r one [unk]", "R1 wichus.") == Command("unknown")
+    assert both("robot status", "Robot status.") == both("robot status", "", 0.0) == Command("status")
+    assert both("a robot status", "Hey robot, status.") == Command("status")
+    # With a pause after the name, the second writes two sentences: it is one command.
+    assert both("robot forward one meter", "Robot. Forward one meter.") == Command("forward", 1.0)
+    assert both("robot", "Robot. What do you see?", -0.32) == Command("see")
+    # "robot" is a word the first makes of other talk: by itself it moves nothing.
+    assert both("robot turn left", "") is None and both("robot enable", "Who ate the table?") is None
+    assert both("robot enable", "Robot, enable.") == Command("enable")
+
+
+def test_a_request_to_the_assistant_after_a_part_of_the_name():
+    from obot.voice.commands import asked_in_part, asked_plainly
+
+    names = ["r1", "robot"]
+    assert asked_in_part("one ask quiet [unk]", "r one s quad", names)        # ("R1, ask Claude. Can you ...")
+    assert asked_in_part("around ask claude what do see", "r one s quad", names, ["around"])
+    assert asked_in_part("five robot ask claude [unk]", "high robot as claw to pick up the lego", names)
+    assert not asked_in_part("one ask quiet [unk]", "this is one ask", names)
+    assert not asked_in_part("inches left robot an ask", "let us just go up to the robot mask", names)
+    assert asked_plainly("[unk] robot ask claude", names) and not asked_plainly("see the robot ask claude", names)
 
 
 def test_a_robot_answers_to_its_own_name_and_to_robot():
@@ -628,7 +687,7 @@ def test_two_recognisers_and_which_is_believed():
     assert both("[unk]", "R1 is classified reflection. The perfection and dispersion") is None
     assert both("[unk]", "R1 R1 R1 R1 R1") is None
     assert both("r what", "R1") == Command("name")
-    assert both("around [unk]", "R1 built since we were last woken") == Command("unknown")
+    assert both("around [unk]", "R1 built since we were last woken") is None
     assert both("are one battery", "R1 better.") == Command("battery")
     assert both("are quiet", "R1 turn left.") is None                         # (noise; and it would go unnoticed)
     assert both("r one quiet", "R1 quiet.") == Command("quiet")

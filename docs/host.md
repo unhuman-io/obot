@@ -641,7 +641,11 @@ Everything but stopping begins with the robot's name (`[voice] name`: "robot" un
 is given another; letters and digits are said as such, so "r1" is "r one status"), so that
 talk in the room is not taken for commands. A robot with a name of its own answers to
 "robot" as well (`[voice] also_called`, `[]` for its own name only), so that one need not
-know which it is; with two robots in earshot, "robot" speaks to both. Spoken to and not understood, it says "sorry?".
+know which it is; with two robots in earshot, "robot" speaks to both. Spoken to and not
+understood, it says "sorry?".
+
+The name counts at the start of a sentence only ("robot status", "hey robot, status"): not in
+"stay away from the robot", and not in "R1 is going to turn left", which is about it.
 The name alone it answers with "yes?", and what is said in the next seven seconds needs no
 name. Numbers can have a point ("forward point five meters", "one point two five"). A
 number that is none ("one seven meters": misheard) it asks about, and an amount it
@@ -687,9 +691,12 @@ The parts: `arecord` for the microphone, two recognisers (both offline), and a s
   enable, reset, clearing the map, quiet) is only done if Vosk heard the command's words
   too (two of them, or the one there is; or one, and something of the name, or Whisper is
   sure), or the same kind of command; "stop" is taken from Whisper alone only where
-  there is something to stop; and "yes?" and "sorry?" are only said if Vosk heard
-  something of the name. And Vosk alone does none of those unless it heard the whole name
-  before the command. Without Whisper (`[voice] whisper`: no such folder, or CTranslate2
+  there is something to stop. And Vosk alone does none of those unless it heard the whole
+  name before the command, and never after "robot" or another name of one word: knowing only
+  the commands' words, it makes that of much that is said ("grab it"). For the same reason
+  "yes?" is said to "robot" only if Whisper heard just that too, and "sorry?" only where
+  Vosk heard the whole of a name like "r one". On what r1 heard on 2026-12-16 with people
+  talking around it, that took the answers nobody had asked for from 58 to 10. Without Whisper (`[voice] whisper`: no such folder, or CTranslate2
   not installed) Vosk decides alone.
 
 Larger and other recognisers were tried on the same sentences and were no better or too

@@ -22,9 +22,10 @@ was said as those words, with "[unk]" for anything else. `parse` makes a `Comman
                                      the robot as its tools (obot.mcp), and answers aloud
 
 Everything but stopping needs the robot's name first, so that talk in the room is not taken
-for commands. Stopping does not: said by mistake it costs a press of a button, not said
-when meant it costs more. The name alone ("robot") is answered ("yes?"), and what is said
-next is taken without it.
+for commands. The name counts at the start of a sentence only ("robot status", "hey robot"), for
+people also talk about the robot ("stay away from the robot"). Stopping needs no name: said by
+mistake it costs a press of a button, not said when meant it costs more. The name alone
+("robot") is answered ("yes?"), and what is said next is taken without it.
 
 The name is `[voice] name`: a word ("robot", "rosie"), or letters and digits as they are
 said ("r1" is heard as "r one", and as "are one", which sounds the same). A robot can also
@@ -64,6 +65,10 @@ _OTHER = ("emergency enable disable reset clear faults forward ahead go drive tu
 MIN_FORWARD, MAX_FORWARD = 0.1, 3.0   # m: less is within where the base stops; more is not asked for blind
 MIN_BACK, MAX_BACK = 0.02, 0.5        # m: backwards the camera does not look (obot.ui.navigate.Navigator.back)
 MIN_TURN, MAX_TURN = 5.0, 360.0       # degrees
+# May come before the name; and what the recognisers make of "hey" ("a robot", "high robot").
+GREETINGS = ("hey", "hi", "hello", "ok", "okay", "a", "high")
+# Right after the name: said about the robot, and not to it ("R1 is going to turn left").
+ABOUT = ("is", "was", "has", "had", "will", "does", "did", "goes", "likes")
 _DIGITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 # Letters that are also words: the recogniser gives one or the other for the same sound.
 _SOUNDS_LIKE = {"b": "be", "c": "see", "i": "eye", "o": "oh", "p": "pea", "q": "queue", "r": "are", "t": "tea",
@@ -213,14 +218,17 @@ def parse(text: str, name: str | Sequence[str] = "robot", heard_as: tuple[str, .
     """The command in what the recogniser heard, or None if it is not for the robot.
     `awake`: the name was said a moment ago, and need not be said again."""
     heard = text.split()
+    while heard and heard[0] in GREETINGS:
+        heard = heard[1:]
     said = [word for word in heard if word != "[unk]"]
     if any(word in STOP_WORDS for word in said):
         return Command("estop" if "emergency" in said else "stop")
     ways = name_words(name)
-    after = [at + len(way) for way in ways for at in range(len(heard) - len(way) + 1)
-             if tuple(heard[at:at + len(way)]) == way]
-    if after:
-        rest = heard[min(after):]
+    way = next((way for way in ways if tuple(heard[:len(way)]) == way), None)
+    if way:
+        rest = heard[len(way):]
+        if rest and rest[0] in ABOUT:
+            return Command("unknown")
         command = _command([word for word in rest if word != "[unk]"])
         # (the name and something that was not understood is not the name alone)
         return Command("unknown") if command.kind == "name" and rest else command
@@ -239,10 +247,27 @@ def parse(text: str, name: str | Sequence[str] = "robot", heard_as: tuple[str, .
 
 def asked_plainly(text: str, name: str | Sequence[str] = "robot") -> bool:
     """Whether the recogniser heard the whole name and "ask claude" right after it: four words
-    or so in a row that it knows, which is not what it makes of noise or of other talk."""
+    or so in a row that it knows, which is not what it makes of noise or of other talk. (So they
+    need not be the first it heard; but a name of one word, which it does make of other talk, has
+    at most one word before it that it did not know: "hey robot, ask Claude".)"""
     heard = text.split()
     return any(tuple(heard[at:at + len(way) + 2]) == (*way, "ask", "claude")
-               for way in name_words(name) for at in range(len(heard)))
+               for way in name_words(name)
+               for at in (range(len(heard)) if len(way) > 1 else range(2 if heard[:1] in (["[unk]"], ["a"]) else 1)))
+
+
+def asked_in_part(text: str, again: str, name: str | Sequence[str], heard_as: Sequence[str] = ()) -> bool:
+    """Whether it was a request to the assistant of which the recogniser heard a part of the name,
+    and the second one the name at the start: "one ask claude" and "r one s quad can you" (which is
+    what that one, told to expect commands, makes of "ask Claude"). `again` as whisper.as_heard
+    gives it."""
+    heard, sentence, ways = text.split(), again.split(), name_words(name)
+    while sentence and sentence[0] in GREETINGS:
+        sentence = sentence[1:]
+    parts = {word for way in ways for word in way} | {word for other in heard_as for word in other.lower().split()}
+    asks = any(heard[at] in parts and heard[at + 1] == "ask" and (heard[at + 2:at + 3] or ["[unk]"])[0] in
+               ("claude", "quiet", "[unk]") for at in range(min(3, len(heard) - 1)))
+    return asks and any(tuple(sentence[:len(way)]) == way for way in ways)
 
 
 def number_words(n: int) -> list[str]:
