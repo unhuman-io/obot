@@ -240,3 +240,30 @@ async def test_map_from_above_and_driving_to_a_click(robot, daemon):
         await browser.close()
     await server.close()
     assert not errors, errors
+
+
+async def test_a_mesh_that_does_not_come_is_asked_for_again(robot, daemon):
+    server = TestServer(make_server(daemon).app())
+    await server.start_server()
+    async with playwright_api.async_playwright() as p:
+        try:
+            browser = await p.chromium.launch()
+        except Exception as e:
+            await server.close()
+            pytest.skip(f"chromium cannot start: {str(e).splitlines()[0]}")
+        page = await browser.new_page()
+        asked, missing = {}, []
+
+        async def first_time_fails(route):
+            asked[route.request.url] = asked.get(route.request.url, 0) + 1
+            await (route.abort() if asked[route.request.url] == 1 else route.continue_())
+
+        await page.route("**/model/**", first_time_fails)
+        page.on("console", lambda m: missing.append(m.text) if "no mesh" in m.text else None)
+        await page.goto(str(server.make_url("/")))
+        await page.wait_for_function("window.obotModel && window.obotModel.links > 5", timeout=15000)
+        await page.wait_for_timeout(4000)   # (asked again after 1.5 s)
+        assert asked and all(times == 2 for times in asked.values()), asked
+        assert not missing
+        await browser.close()
+    await server.close()

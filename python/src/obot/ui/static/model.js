@@ -330,7 +330,13 @@ function addTop(scene, base, half = 0.75, size = 512) {
 const geometries = new Map();                    // mesh address -> its geometry, for every view
 function geometryOf(url) {
   if (!geometries.has(url)) {
-    geometries.set(url, new STLLoader().loadAsync(url).then((geometry) => { geometry.computeVertexNormals(); return geometry; }));
+    // Asked for again when it does not come (a robot busy with something else, a network that
+    // drops out): a part that never came would be missing from every view until the page is loaded again.
+    const load = (triesLeft) => new STLLoader().loadAsync(url).catch((error) => {
+      if (triesLeft <= 0) { geometries.delete(url); throw error; }
+      return new Promise((resolve) => setTimeout(resolve, 1500)).then(() => load(triesLeft - 1));
+    });
+    geometries.set(url, load(3).then((geometry) => { geometry.computeVertexNormals(); return geometry; }));
   }
   return geometries.get(url);
 }
@@ -353,7 +359,7 @@ function buildRobot(model, query, { only = null, paint = null, loaded = () => {}
         const [r, g, b] = visual.color;
         holder.add(new THREE.Mesh(geometry, paint ? paint(visual)
           : new THREE.MeshStandardMaterial({ color: new THREE.Color(r, g, b), metalness: 0.2, roughness: 0.6 })));
-      }).catch(() => {}).finally(done);
+      }).catch(() => console.warn("no mesh " + visual.mesh + " for " + name)).finally(done);
     }
   }
   for (const joint of model.joints) {
