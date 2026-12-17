@@ -77,21 +77,17 @@ obot-rtd and the teleoperation use; `test_arm.py` checks them against the MuJoCo
 
 `ml/impedance/sim.py` builds r1 and its arm from `ml/lego/scene.py` (no pieces), with the
 servos as torque motors driven by a model of the chain above: obot-rtd's goal shift with
-the configured stiffness; the bus every 4 to 7 ms with 1 to 6 ms latency; each servo's
-true stiffness (0.5 to 1.6 times the configured one), damping, dead band (0 to 4 encoder
-steps) and torque limit; Coulomb friction in each joint (0.01 to 0.12 N m: the shoulder's
-stiction, the 5 to 17 mrad lag seen on r1 at long reach); positions quantised to 4096
-steps a turn, velocity and current with noise; 0 to 30 g in the hand; and now and then a
+the configured stiffness; the bus every 4 to 7 ms with 1 to 6 ms latency; and each
+servo as measured on r1 (next section), give or take a quarter to a half. The gripper
+carries 0 to 30 g more, and now and then there is a
 2 N push on the wrist. All drawn per episode.
 
 So are the things the policy cannot see: each joint's zero (2 degrees either way, what
 r1's are known to), where each link sits on the one before (2 mm, 1 % and half a degree),
-the links' masses (20 %), the servos' torque limit (0.7 to 1.1 times), their current for a
-torque, backlash and gearbox inertia, and the floor: 5 mm up or down, 1 degree of tilt,
+the links' masses (20 %), the servos' torque limit (0.7 to 1.1 times), backlash and gearbox inertia, and the floor: 5 mm up or down, 1 degree of tilt,
 friction 0.15 to 1.0, from hard floor to gym mat. Where the hand is in the plane is judged
 by the kinematics the robot has, since without a camera it cannot know better; contact
-with the floor is judged by the truth. All of this is `DomainRandom` in sim.py; the
-servo ranges are guesses until r1's are measured.
+with the floor is judged by the truth. All of this is `DomainRandom` in sim.py.
 
 **First task, "touch"**: bring the finger tips to a goal and, in half the episodes, press
 the floor there with a given force (0.5 to 3 N) and hold it. There is no force sensor: the
@@ -128,11 +124,6 @@ writes `policy.onnx` (with the observation normalisation inside) and `log.csv`.
 `evaluate.py DIR` runs the ONNX file as the robot would, in simulation, next to a stiff
 task-space position controller, and prints success rates, distances and force errors.
 
-The servo stiffness configured in the simulation (`K_NOMINAL` in sim.py: 100 N m/rad for
-the three big joints) is a guess from the lag seen on r1 (5 to 17 mrad under the arm's
-own weight at long reach) and scene.py's kp; with 20 the arm sagged 2 to 3 cm under
-gravity even when driven at full stiffness.
-
 **Machines.** This PC (WSL, RTX A4000) and the Linux PC with the RTX 5080 (24 cores) run
 the same container (`docker/learn/Dockerfile`, the repository mounted at `/obot`, data at
 `/data` = `~/obot-data`). For the GPU in the container the host needs the NVIDIA Container
@@ -164,7 +155,35 @@ What it leaves out against `sim.py`: links' lengths and angles are as configured
 zeros still vary), and friction, masses and armature are drawn once for each arm, not per
 episode.
 
-## Results so far (2026-12-17, simulation only)
+## r1's servos, measured (2026-12-17)
+
+`servo_id.py` moved one joint at a time in the air for six and a half minutes (slow ramps,
+sines, small steps at three poses) and `servo_fit.py` found the numbers with which the
+simulated servo follows the recorded goals as the real one did, to within 2 mrad rms (the
+shoulder lift 6). In the simulation, K_SERVO and what follows it in sim.py:
+
+| | stiffness, N m/rad | damping, N m s/rad | friction, N m | behind the goal at 1 Hz |
+|---|---|---|---|---|
+| shoulder pan | 19 | 0.8 | 0.05 | 85 ms |
+| shoulder lift | 28 | 0.9 | 0.40 | 120 ms |
+| elbow | 34 | 1.6 | 0.30 | 90 ms |
+| wrist flex | 28 | 1.4 | 0.13 | 95 ms |
+| wrist roll | 50 | 2.2 | 0.06 | 65 ms |
+| gripper | 10 | 0.5 | 0.03 | not looked at |
+
+Of that lag 10 to 30 ms is plain delay, the rest the servo's damping against its stiffness.
+The current a servo reports is what it takes from the supply: without a sign and about as
+the torque squared, 0.1 A at 1 N m and next to nothing below 0.3 N m, so a light touch does
+not show in it; how far a joint stays from its goal shows more. The friction at the
+shoulder lift is 1.6 N at the finger tips at 25 cm: forces on the floor below that are hard
+to hold.
+
+The guesses before this were a stiffness of 100 N m/rad, hardly any damping, and no delay
+in the servo. The best policy trained on those (PhysX, task space: both tips down 70 % of
+the closing) keeps them down 1 % of it with the measured servos. All results below are
+from before, and say nothing about r1.
+
+## Results with the guessed servos (2026-12-17, simulation only)
 
 The sweep in task space: how much of the closing both tips were on the floor, and in
 brackets how many sweeps succeeded (90 % of the closing, the middle within 1.5 cm, the
@@ -193,10 +212,7 @@ the one for contact. One run each: differences of a few percent mean nothing.
 
 ## Before it runs on r1
 
-1. **Measure the servos** (the arm on its own, the Lego loop paused): step responses at
-   a few poses and loads, the current when held against gravity, and how far a joint gives
-   under a known push. These set `servo_stiffness` per joint and narrow the simulation's
-   ranges (the biggest ones now: stiffness, friction, latency).
+1. Measure the servos: done, see above.
 2. Set `servo_stiffness` in `config/obot1_so101.toml` (and `kp_max`, `kd_max`: Impedance
    gains are clamped to them, and they default to four times `kp`, which is 0 here), build
    and deploy obot-rtd. Redeploying and restarting obot-rtd on r1 goes through the
