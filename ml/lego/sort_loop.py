@@ -133,7 +133,9 @@ def to_home() -> None:
     goto(HOME[1:] if folded(q) or near(q, LOOK, 0.3) else HOME, 0.5)
 
 
-def ready() -> None:
+def ready(first: bool = False) -> None:
+    """Enabled, and not warm. first: at the start of the loop half warm is warm, so that it does not set
+    off just under the limit."""
     s = state()
     if s.get("mode") == "fault":  # the servo bus has timed out now and then, and a heard "stop" latches too
         code, out = ssh("obot status | head -9; obot clear", 30)
@@ -146,7 +148,7 @@ def ready() -> None:
             raise RuntimeError(f"could not enable: {out.strip()[-300:]}")
         log("enabled")
     t = max(state()["temperature"])
-    if t >= WARM:
+    if t >= (COOL if first else WARM):
         log(f"servo at {t:.0f} C: home, disabled, resting until below {COOL:.0f} C")
         to_home()
         ssh(f"cd {REMOTE} && {PY} arm_goto.py disable", 30)
@@ -260,7 +262,7 @@ def seen_off(folder: Path, pics: str, r: dict) -> None:
 def one_round(o, n: int, misses: list, last: dict) -> str:
     """One look and one try. Whether the try before took its piece away is seen in this look:
     the gripper does not always feel a small piece, so the whole way to the bin is gone every time."""
-    ready()
+    ready(n == 1)
     to_look()
     folder = o.out / f"{time.strftime('%Y%m%d-%H%M%S')}"
     now = time.monotonic()
