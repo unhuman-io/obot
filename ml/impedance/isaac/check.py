@@ -9,7 +9,7 @@ from pathlib import Path
 from isaaclab.app import add_launcher_args, launch_simulation
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--engine", choices=["newton_mjwarp", "isaacsim_physx"], default="newton_mjwarp")
+ap.add_argument("--engine", choices=["newton_mjwarp", "isaacsim_physx", "ovphysx"], default="newton_mjwarp")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.path.insert(0, str(Path(__file__).parent))
@@ -23,7 +23,7 @@ def main():
     from isaaclab_tasks.utils import resolve_presets
 
     sweep_env.DR = sweep_env.sim.DomainRandom.exact()
-    cfg = sweep_env.configure(resolve_presets(sweep_env.SweepEnvCfg(), [args.engine]), args.engine)
+    cfg = resolve_presets(sweep_env.SweepEnvCfg(), [args.engine])
     cfg.scene.num_envs = 16
     with launch_simulation(cfg, args), torch.inference_mode():
         e = sweep_env.SweepEnv(cfg)
@@ -36,6 +36,19 @@ def main():
         want = sweep_env.batch.jaw_tips(e.arm, q[:, :4], q[:, 5])
         print("RESULT tips off by at most mm (along x, z)", ((tips - want)[:, :, [0, 2]].abs().amax((0, 1)) * 1000).tolist())
         print("RESULT masses", r.body_names, r.data.body_mass.torch[0].tolist())
+        # Does the base stay where it is put, up or down and tilted, for the floor's sake?
+        dr = sweep_env.DR
+        dr.floor_height, dr.floor_tilt = 0.005, 0.017
+        e.reset()
+        for _ in range(15):
+            e.step(torch.zeros(16, 10, device=e.device))
+        tips = sweep_env.batch.jaw_tips(e.arm, e.believed()[:, :4], e.believed()[:, 5])
+        base = sweep_env.quat_from_euler_xyz(e.tilt[:, 0], e.tilt[:, 1], 0 * e.floor_true)
+        want = quat_apply(base[:, None].expand(-1, 2, -1).contiguous(), tips)[:, :, 2] - e.floor_true[:, None]
+        print("RESULT on a floor that is off and tilted: heights over it off by at most mm", round(float((e.true_heights() - want).abs().max()) * 1000, 2),
+              "where not minding it would give", round(float((e.true_heights() - tips[:, :, 2] + e.floor_z).abs().max()) * 1000, 2))
+        dr.floor_height = dr.floor_tilt = 0.0
+        e.reset()
         for i in range(60):
             a = torch.zeros(16, 10, device=e.device)
             e.step(a)

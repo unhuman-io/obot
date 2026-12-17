@@ -13,13 +13,19 @@ data=${OBOT_DATA:-$HOME/obot-data}
 : "${ACCEPT_EULA:?set ACCEPT_EULA=Y to accept the license of Isaac Sim}"
 prog=$1
 shift
+fix=
 if [ "$prog" = convert ]; then
+    fix=$1
     set -- "$1/arm.urdf" "$1/usd" --fix_base --joint_stiffness 0 --joint_damping 0 --joint_target_type none
     prog=/workspace/isaaclab/scripts/tools/convert_urdf.py
 else
     prog=/obot/ml/impedance/isaac/$prog
 fi
-exec docker run --rm --gpus all --ipc=host -e ACCEPT_EULA="$ACCEPT_EULA" -v "$repo:/obot:ro" -v "$data:/data" \
+docker run --rm --gpus all --ipc=host -e ACCEPT_EULA="$ACCEPT_EULA" -v "$repo:/obot:ro" -v "$data:/data" \
     -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
     --entrypoint /workspace/isaaclab/isaaclab.sh "${ISAACLAB_IMAGE:-nvcr.io/nvidia/isaac-lab:3.0.0}" \
     -p "$prog" "$@"
+if [ -n "$fix" ]; then
+    docker run --rm -v "$repo:/obot:ro" -v "$data:/data" --entrypoint /opt/isaaclab-venv/bin/python \
+        "${ISAACLAB_IMAGE:-nvcr.io/nvidia/isaac-lab:3.0.0}" /obot/ml/impedance/isaac/fix_root.py "$fix"
+fi

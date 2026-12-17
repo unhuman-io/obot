@@ -17,7 +17,7 @@ from isaaclab.app import add_launcher_args, launch_simulation
 ap = argparse.ArgumentParser()
 ap.add_argument("--space", choices=["joint", "task"], default="task")
 ap.add_argument("--num_envs", type=int, default=4096)
-ap.add_argument("--engine", choices=["newton_mjwarp", "isaacsim_physx"], default="newton_mjwarp", help="MuJoCo Warp or PhysX")
+ap.add_argument("--engine", choices=["newton_mjwarp", "isaacsim_physx", "ovphysx"], default="newton_mjwarp", help="MuJoCo Warp or PhysX")
 ap.add_argument("--play", type=Path, help="score the policy in this folder instead of training")
 ap.add_argument("--episodes", type=int, default=4096)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -63,7 +63,7 @@ def main():
     import sweep_env
     from isaaclab_tasks.utils import resolve_presets
 
-    cfg = sweep_env.configure(resolve_presets(sweep_env.SweepEnvCfg(), [args.engine]), args.engine)
+    cfg = resolve_presets(sweep_env.SweepEnvCfg(), [args.engine])
     cfg.space, cfg.scene.num_envs = args.space, args.num_envs
     cfg.seed = args.seed
     with launch_simulation(cfg, args):

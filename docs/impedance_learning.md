@@ -155,6 +155,11 @@ ml/impedance/isaac/run.sh train.py --space task --engine newton_mjwarp --out /da
 ml/impedance/isaac/run.sh train.py --space task --engine isaacsim_physx --play /data/impedance/NAME
 ```
 
+On this PC (WSL), where Isaac Sim's container is not supported, `isaac/run_wsl.sh` runs the
+same programs in Isaac Lab without Isaac Sim, on MuJoCo Warp or standalone PhysX
+(`--engine ovphysx`), from a checkout in `~/isaaclab`. The RTX A4000 does 13000 steps a
+second there on PhysX, so it is for trying things and for looking; training is for the 5080.
+
 What it leaves out against `sim.py`: links' lengths and angles are as configured (the joints'
 zeros still vary), and friction, masses and armature are drawn once for each arm, not per
 episode.

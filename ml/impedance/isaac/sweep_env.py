@@ -29,6 +29,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import quat_apply, quat_from_euler_xyz
 from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg
+from isaaclab_ov.physics import OvPhysxCfg
 from isaaclab_physx.physics import PhysxCfg
 from isaaclab_tasks.utils import PresetCfg
 
@@ -45,6 +46,7 @@ DR = sim.DomainRandom()
 @configclass
 class Physics(PresetCfg):
     isaacsim_physx: PhysxCfg = PhysxCfg()
+    ovphysx: OvPhysxCfg = OvPhysxCfg()  # PhysX without Isaac Sim
     newton_mjwarp: NewtonCfg = NewtonCfg(
         solver_cfg=MJWarpSolverCfg(njmax=80, nconmax=40, cone="elliptic", impratio=10.0, integrator="implicitfast"),
         num_substeps=1, debug_mode=False, use_cuda_graph=True)
@@ -82,13 +84,6 @@ class SweepEnvCfg(DirectRLEnvCfg):
     sim: SimulationCfg = SimulationCfg(dt=sim.TIMESTEP, render_interval=sim.SUBSTEPS, physics=Physics(), use_newton_actuators=False)
     scene: SceneCfg = SceneCfg(num_envs=4096, env_spacing=1.5, replicate_physics=True)
     events: Events = Events()
-
-
-def configure(cfg: SweepEnvCfg, engine: str) -> SweepEnvCfg:
-    # With PhysX's own copying of the first environment every arm but the first one flew apart in
-    # the first step (Isaac Lab 3.0.0); parsed one by one they are fine, and start more slowly.
-    cfg.scene.replicate_physics = engine != "isaacsim_physx"
-    return cfg
 
 
 def closeness(d):
