@@ -188,6 +188,17 @@ class RobotBody:
                 else:
                     continue
                 self._shapes.append((link, pose, kind, size))
+        # the shapes on links no joint moves (the base), and what hides() worked out for them
+        self._still = [i for i, (link, *_) in enumerate(self._shapes) if self._fixed(link)]
+        self._still_begins: dict = {}
+
+    def _fixed(self, link: str) -> bool:
+        while link in self.links._joint_above:
+            joint = self.links._joint_above[link]
+            if joint["type"] != "fixed":
+                return False
+            link = joint["parent"]
+        return True
 
     def __len__(self) -> int:
         return len(self._shapes)
@@ -198,6 +209,113 @@ class RobotBody:
         at = {link: self.links.pose(link, q) for link in {s[0] for s in self._shapes}}
         return [(at[link] @ pose, kind, size) for link, pose, kind, size in self._shapes]
 
+    def _poses(self, q) -> list[tuple[np.ndarray, int, np.ndarray]]:
+        """placed() at one or several joint positions; what did not move in between once."""
+        each = [q] if isinstance(q, dict) else list(q)
+        if not each:
+            return []
+        poses = self.placed(each[0])
+        for other in each[1:]:
+            poses += [moved for moved, first in zip(self.placed(other), poses[:len(self._shapes)], strict=True)
+                      if not np.allclose(moved[0], first[0], atol=1e-4)]
+        return poses
+
+    def hides(self, points: np.ndarray, to_root: np.ndarray, q, k: Intrinsics, baselines=(0.0,),
+              step: int = 8) -> np.ndarray:
+        """Which of a depth camera's points (N x 3, in its optical frame: x right, y down, z
+        along the view) are in the body or behind it, as seen from the camera. to_root: the
+        pose of the optical frame in the root link's. q: as for contains(). k: the camera's.
+
+        A stereo depth camera does not see what is behind the body, but it can be wrong
+        there, and more so where the body is nearer than it can measure: it then puts
+        readings anywhere around and behind it. And what one of its two imagers sees, the
+        other may not: `baselines` are where each is along x (a RealSense D4xx: its depth is
+        the left imager's, and the right one is 0.05 m to the right of it). A part of the
+        body the camera itself is in is no part of this (the camera on its mount).
+
+        How far away the body begins is worked out for every step-th pixel each way, and each
+        point is compared with the nearest of those."""
+        hidden = np.zeros(len(points), bool)
+        if not len(points) or not self._shapes:
+            return hidden
+        to_camera = np.linalg.inv(to_root)
+        us = np.arange(step / 2, k.width, step)
+        vs = np.arange(step / 2, k.height, step)
+        rays = np.stack(np.broadcast_arrays(((us - k.cx) / k.fx)[None, :], ((vs - k.cy) / k.fy)[:, None],
+                                            1.0), axis=-1)  # (z 1: along a ray, the distance is z)
+        still = set(self._still)
+        moving = [pose for i, pose in enumerate(self.placed(q if isinstance(q, dict) else q[0])) if i not in still]
+        for other in ([] if isinstance(q, dict) else q[1:]):
+            placed = [pose for i, pose in enumerate(self.placed(other)) if i not in still]
+            moving += [pose for pose, first in zip(placed, moving, strict=False)
+                       if not np.allclose(pose[0], first[0], atol=1e-4)]
+        p_all = np.asarray(points, np.float64)
+        for baseline in baselines:
+            # what the base hides stays the same as long as the camera does: worked out once
+            key = (baseline, to_root.round(6).tobytes(), k, step)
+            if key not in self._still_begins:
+                begins = np.full((len(vs), len(us)), np.inf)
+                placed = self.placed({})
+                self._begin(begins, [placed[i] for i in self._still], to_camera, baseline, rays, us, vs, k, step)
+                if len(self._still_begins) > 8:
+                    self._still_begins.clear()
+                self._still_begins[key] = begins
+            begins = self._still_begins[key].copy()  # z where the body begins along each ray
+            self._begin(begins, moving, to_camera, baseline, rays, us, vs, k, step)
+            if not np.isfinite(begins).any():
+                continue
+            p = p_all - (baseline, 0.0, 0.0)
+            z = np.maximum(p[:, 2], 1e-6)
+            j = np.floor((p[:, 0] / z * k.fx + k.cx) / step).astype(np.int64)
+            i = np.floor((p[:, 1] / z * k.fy + k.cy) / step).astype(np.int64)
+            seen = (i >= 0) & (i < len(vs)) & (j >= 0) & (j < len(us))
+            hidden[seen] |= p[seen, 2] >= begins[i[seen], j[seen]]
+        return hidden
+
+    def _begin(self, begins: np.ndarray, poses, to_camera: np.ndarray, baseline: float, rays: np.ndarray,
+               us: np.ndarray, vs: np.ndarray, k: Intrinsics, step: int) -> None:
+        """Lower `begins` (the z along each ray of hides() at which the body begins) to where
+        the shapes `poses` (from placed()) begin, seen from `baseline` along x."""
+        for pose, kind, size in poses:
+            shape = to_camera @ pose
+            r, c = shape[:3, :3], shape[:3, 3] - (baseline, 0.0, 0.0)
+            half = size if kind == self.BOX else (np.array([size[0], size[0], size[1]]) if kind == self.CYLINDER
+                                                 else np.full(3, size[0]))
+            # Seen from the camera the margin is an angle: right in front of it, the margin
+            # made larger all round would hide half the picture. So it is at most 0.15 of
+            # how far the shape is from the camera (1.5 cm at 10 cm).
+            bare = np.maximum(half - self.margin, 0.0)
+            camera = -c @ r  # (in the shape's frame)
+            away = float(np.linalg.norm(camera - np.clip(camera, -bare, bare)))
+            half = bare + min(self.margin, 0.15 * away)
+            if np.all(np.abs(camera) <= half):
+                continue  # (the camera is in it)
+            corners = c + (self._CORNERS * half) @ r.T
+            if corners[:, 2].max() <= 0.01:
+                continue  # behind the camera
+            # Where it is in the picture. A box reaching behind the camera is seen as far out as
+            # where its sides cross the plane 1 cm in front of it, each such place lying between
+            # two corners: in the box around their pictures had they been on that plane.
+            xy = corners[:, :2]
+            out = [xy / np.maximum(corners[:, 2:], 0.01)]
+            if corners[:, 2].min() <= 0.01:
+                out.append(xy / 0.01)
+            out = np.concatenate(out)
+            u, v = out[:, 0] * k.fx + k.cx, out[:, 1] * k.fy + k.cy
+            j0, j1 = np.searchsorted(us, u.min() - step), np.searchsorted(us, u.max() + step)
+            i0, i1 = np.searchsorted(vs, v.min() - step), np.searchsorted(vs, v.max() + step)
+            if i0 >= i1 or j0 >= j1:
+                continue
+            along = rays[i0:i1, j0:j1] @ r
+            along[np.abs(along) < 1e-12] = 1e-12  # (parallel to a side: never through it)
+            a, b = (-half - camera) / along, (half - camera) / along
+            enter = np.minimum(a, b).max(axis=-1)
+            leave = np.maximum(a, b).min(axis=-1)
+            enter = np.where((enter <= leave) & (leave > 0), np.maximum(enter, 0.0), np.inf)
+            np.minimum(begins[i0:i1, j0:j1], enter, out=begins[i0:i1, j0:j1])
+
+    _CORNERS = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)], float)
+
     def contains(self, points: np.ndarray, q: dict[str, float] | list[dict[str, float]]) -> np.ndarray:
         """Which of the points (N x 3, in the root link's frame) lie in the body. q: the joint
         positions, or several (the body anywhere it was in a while that it moved through:
@@ -205,13 +323,9 @@ class RobotBody:
         inside = np.zeros(len(points), bool)
         if not len(points) or not self._shapes:
             return inside
-        each = [q] if isinstance(q, dict) else list(q)
-        if not each:
+        poses = self._poses(q)
+        if not poses:
             return inside
-        poses = self.placed(each[0])
-        for other in each[1:]:  # (what did not move in between is looked at once)
-            poses += [moved for moved, first in zip(self.placed(other), poses[:len(self._shapes)], strict=True)
-                      if not np.allclose(moved[0], first[0], atol=1e-4)]
         placed = []
         for pose, kind, size in poses:
             r, t = pose[:3, :3], pose[:3, 3]

@@ -18,6 +18,10 @@ ARM = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"
 # folded on its rest.
 REACH = {"shoulder_pan": 0.0, "shoulder_lift": 0.9, "elbow_flex": -0.3, "wrist_flex": 0.9,
          "wrist_roll": -0.521, "gripper": 0.3}
+# r1's [arm] start, where the sorter holds it while it looks: the hand hangs 0.1 to 0.15 m in
+# front of the depth camera, nearer than it can measure.
+START = {"shoulder_pan": -0.51, "shoulder_lift": 0.32, "elbow_flex": 0.34, "wrist_flex": 0.89,
+         "wrist_roll": -0.52, "gripper": 0.3}
 FOLDED = {"shoulder_pan": 0.0, "shoulder_lift": -1.68, "elbow_flex": 1.47, "wrist_flex": 1.16,
           "wrist_roll": 0.0, "gripper": 0.0}
 ARM_LINKS = ("so101_shoulder_link", "so101_upper_arm_link", "so101_lower_arm_link", "so101_wrist_link",
@@ -86,9 +90,9 @@ class StillCamera:
         return self.stamp, self.frame
 
 
-def mapped(native: bool, ignore: bool, q: dict, pictures: int = 4):
+def mapped(native: bool, ignore: bool, q: dict, pictures: int = 4, made_up=None):
     """The voxels a WorldView maps from a few pictures of the arm, posed as q, over a bare
-    floor, from r1's depth camera."""
+    floor, from r1's depth camera. made_up(depth): what the camera gets wrong in them."""
     if native and native_map.find() is None:
         pytest.skip("obot-navd is not built (cmake --preset release in rt/)")
     config = ToolsConfig()
@@ -108,10 +112,12 @@ def mapped(native: bool, ignore: bool, q: dict, pictures: int = 4):
         for _ in range(pictures):
             clock["t"] += 0.2
             view.update_pose(0.0, 0.0, 0.0, 0.0, [q[name] for name in ARM])
-            still.frame, still.stamp = depth, clock["t"]
+            still.frame, still.stamp = (depth if made_up is None else made_up(depth.copy())), clock["t"]
             assert view.step() == 1
         centres, _ = view.map.points()
-        return centres, {"seen": view.robot_seen.get(camera.name), "described": view.describe()["robot_seen"],
+        measured = ((depth >= 200) & (depth <= 2500))[2::4, 2::4]
+        return centres, {"seen": view.robot_seen.get(camera.name), "points": int(measured.sum()),
+                         "described": view.describe()["robot_seen"],
                          "obstacles": len(view.obstacles())}
     finally:
         view.close()
@@ -124,8 +130,8 @@ def test_the_arm_in_front_of_the_camera_is_left_out_of_the_map(native):
     standing = centres[centres[:, 2] > 0.04]
     assert len(standing) >= 10
     centres, found = mapped(native, ignore=True, q=REACH)
-    # Left out, all that is left is the floor. The floor right under the hand is too.
-    assert len(centres) > 500
+    # Left out, all that is left is the floor (but for what the arm hides from the camera).
+    assert len(centres) > 300
     assert (centres[:, 2] > 0.04).sum() == 0
     assert found["seen"] > 50 and found["described"]["d435_depth"] == found["seen"]
     # Nor is the arm something in the way of driving.
@@ -176,12 +182,37 @@ def test_a_swinging_arm_is_left_out_though_its_joints_are_read_late(native, monk
         finally:
             view.close()
 
-    assert (swing(())[:, 2] > 0.04).sum() >= 3          # (looked for at the time of the picture only: trails)
     assert (swing(window)[:, 2] > 0.04).sum() == 0
 
 
-def test_the_arm_out_of_view_leaves_the_picture_alone():
-    """Folded on its rest the arm is not in the depth camera's picture, and nothing is taken out."""
+@pytest.mark.parametrize("native", [False, True], ids=["python", "obot-navd"])
+def test_what_a_hand_too_near_the_camera_makes_up_is_left_out(native):
+    """The hand hangs nearer to the depth camera than it can measure. Where it is, and around
+    it, the camera then puts readings anywhere from 0.25 to 0.8 m away, the same in each
+    picture: none of them is mapped, and the floor beside the hand still is."""
+    rng = np.random.default_rng(1)
+    noise = rng.integers(250, 800, (240, 320)).astype(np.uint16)
+    garbage = rng.random((240, 320)) < 0.3
+
+    def made_up(depth):
+        near = (depth > 0) & (depth < 200)
+        # its own readings, and a band 6 pixels (2 degrees) wide all round them
+        band = near.copy()
+        for shift in range(1, 7):
+            for axis in (0, 1):
+                band |= np.roll(near, shift, axis) | np.roll(near, -shift, axis)
+        depth[band & garbage] = noise[band & garbage]
+        return depth
+
+    centres, _ = mapped(native, ignore=False, q=START, made_up=made_up)
+    assert (centres[:, 2] > 0.04).sum() >= 10                     # (what it makes up stands in the air)
+    centres, found = mapped(native, ignore=True, q=START, made_up=made_up)
+    assert (centres[:, 2] > 0.04).sum() == 0
+    assert len(centres) > 150                                     # (the hand hides much of the floor)
+
+
+def test_folded_on_its_rest_the_arm_hides_little_of_the_picture():
+    """Folded, the hand lies over the camera at the edge of its picture: little is taken out."""
     centres, found = mapped(False, ignore=True, q=FOLDED, pictures=2)
-    assert found["seen"] == 0
+    assert found["seen"] < 0.25 * found["points"]
     assert (centres[:, 2] > 0.04).sum() == 0

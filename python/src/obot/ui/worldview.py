@@ -282,13 +282,22 @@ class WorldView:
     # the hand) the body is nowhere in between more than the margin (3 cm) away from one of them.
     ARM_TIMES_S = (-0.1, 0.1)
 
+    # Where a stereo depth camera's other imager is, along its optical x from the one its depth
+    # is seen from, m: a RealSense D4xx's right imager, 50 mm to the right of the left one.
+    STEREO_BASELINE = 0.05
+
+    @staticmethod
+    def _stereo(c: CameraConfig) -> bool:
+        return c.source.startswith(("realsense:", "v4l2depth:"))
+
     def _without_robot(self, c: CameraConfig, depth: np.ndarray, k, taken: float) -> np.ndarray:
-        """The depth picture with the readings of the robot itself made 0 (no reading), at the
-        pixels the map takes its points from: its arm reaching into the picture is not
-        something in the robot's way, nor in front of the base when it drives. The other
-        pixels are left as they are, so that what the camera sees through to the arm is still
-        taken to be free. Readings in the body are those within the shapes of the robot
-        model, placed by where the joints were when the picture was taken."""
+        """The depth picture with the readings of the robot itself, and of what it hides, made 0
+        (no reading), at the pixels the map takes its points from: its arm reaching into the
+        picture is not something in the robot's way, nor in front of the base when it drives.
+        The other pixels are left as they are, so that what the camera sees through to the arm
+        is still taken to be free. Readings in the body are those within the shapes of the
+        robot model, placed by where the joints were when the picture was taken; and, for a
+        stereo camera, behind them, where it only makes things up (see RobotBody.hides)."""
         if self.body is None:
             return depth
         q = self._pose_at(taken)[5]
@@ -312,7 +321,10 @@ class WorldView:
         z = sub[v, u].astype(np.float32) * 0.001
         points = np.stack([((u * stride + half) - k.cx) / k.fx * z, ((v * stride + half) - k.cy) / k.fy * z, z],
                           axis=1)
-        inside = self.body.contains(world.apply(to_base, points), around)
+        if self._stereo(c):
+            inside = self.body.hides(points, to_base, around, k, (0.0, self.STEREO_BASELINE))
+        else:  # (a camera that measures what it sees, as in a simulation: only the body itself)
+            inside = self.body.contains(world.apply(to_base, points), around)
         self.robot_seen[c.name] = int(inside.sum())
         if not self.robot_seen[c.name]:
             return depth
