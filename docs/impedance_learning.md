@@ -164,6 +164,21 @@ What it leaves out against `sim.py`: links' lengths and angles are as configured
 zeros still vary), and friction, masses and armature are drawn once for each arm, not per
 episode.
 
+## Results so far (2026-12-17, simulation only)
+
+The sweep in task space: how much of the closing both tips were on the floor, and in
+brackets how many sweeps succeeded (90 % of the closing, the middle within 1.5 cm, the
+gripper within 0.1 rad). 300 sweeps in sim.py, 2048 in the others.
+
+| trained in (steps) | sim.py | MuJoCo Warp | PhysX |
+|---|---|---|---|
+| sim.py (2e7) | 64 % (6 %) | 26 % (2 %) | 36 % (4 %) |
+| MuJoCo Warp (1e8) | 64 % (5 %) | 94 % (56 %) | 69 % (4 %) |
+| PhysX (6e7) | 70 % (2 %) | 91 % (30 %) | 78 % (6 %) |
+
+Joint space did better than task space in sim.py: the sweep 82 % against 64 %, the touch
+task 61 % of episodes succeeding against 50 %.
+
 ## Before it runs on r1
 
 1. **Measure the servos** (the arm on its own, the Lego loop paused): step responses at
