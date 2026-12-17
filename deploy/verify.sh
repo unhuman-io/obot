@@ -32,6 +32,11 @@ if [ "${OBOT_TOOLS:-1}" = 1 ]; then
     check "operator page answers" "curl -sf -m 3 http://127.0.0.1:8080/api/info | grep -q '\"robot\"'"
     # The page and every script it loads are part of the installed package.
     check "operator page has its scripts" "curl -sf -m 3 -o /dev/null http://127.0.0.1:8080/ && curl -sf -m 3 -o /dev/null http://127.0.0.1:8080/static/model.js && curl -sf -m 3 -o /dev/null http://127.0.0.1:8080/static/vendor/three.module.min.js"
+    # A CSI camera can stay away after a restart of the page with everything else running.
+    for camera in $(awk '/^\[/ {name = ""} /^name *=/ {split($0, a, "\""); name = a[2]} /^source *= *"gst:/ {print name}' /etc/obot/robot.toml); do
+        for _ in 1 2 3 4 5 6 7 8 9 10; do curl -sf -m 3 -o /dev/null "http://127.0.0.1:8080/camera/$camera.jpg" && break; sleep 1; done
+        check "camera $camera gives pictures (if not: sudo systemctl restart nvargus-daemon)" "curl -sf -m 3 -o /dev/null http://127.0.0.1:8080/camera/$camera.jpg"
+    done
     # The network on the GPU, where the robot has one and its configuration asks for it.
     if [ -x /usr/local/bin/obot-segd ] && grep -q '^\[segmentation\]' /etc/obot/robot.toml &&
         [ -s "$(sed -n '/^\[segmentation\]/,/^\[/ s/^model *= *"\(.*\)".*/\1/p' /etc/obot/robot.toml | head -1)" ]; then

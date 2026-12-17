@@ -266,6 +266,36 @@ def test_gstreamer_jpeg_stream_is_split_into_frames(monkeypatch):
         source.read_jpeg()
 
 
+@pytest.mark.parametrize("listens", [True, False])
+def test_gst_camera_is_asked_to_close_before_it_is_killed(monkeypatch, tmp_path, listens):
+    import subprocess
+    import sys
+    import time
+
+    from obot.ui import cameras
+
+    closed = tmp_path / "closed"
+    program = f"""
+import os, signal, sys
+def stop(*_):
+    if {listens}:
+        open({str(closed)!r}, "w").close()
+        sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+while True:
+    os.write(1, b"\\xff\\xd8" + bytes(5000) + b"\\xff\\xd9")
+"""
+    popen = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **k: popen([sys.executable, "-c", program], **k))
+    monkeypatch.setattr(cameras._GstJpeg, "STOP_S", 3.0 if listens else 0.3)
+    source = cameras._GstJpeg("nvarguscamerasrc ! nvjpegenc")
+    source.read_jpeg()
+    time.sleep(0.2)   # (nobody reads: its pipe is full now)
+    source.release()
+    assert source._process.poll() is not None
+    assert closed.exists() == listens
+
+
 def test_raw_depth_reader_hands_out_the_newest_frame(monkeypatch):
     import os
     import subprocess

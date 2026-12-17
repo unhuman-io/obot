@@ -195,9 +195,22 @@ class _GstJpeg:
                 raise OSError("gst-launch-1.0 ended")
             self._buffer += chunk
 
+    STOP_S = 3.0
+
     def release(self) -> None:
-        self._process.kill()
-        self._process.wait()
+        """Ctrl-C, which lets it close the camera, and only if that does not help a kill: the
+        Jetson's nvargus-daemon can be left unable to open the CSI camera again, until it is
+        restarted, by a program that goes without closing it."""
+        import signal
+        import subprocess
+
+        self._process.send_signal(signal.SIGINT)
+        try:
+            # (reads what still comes: it could not end while writing to a full pipe)
+            self._process.communicate(timeout=self.STOP_S)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            self._process.kill()
+            self._process.wait()
 
 
 class _V4l2Raw:
@@ -396,7 +409,7 @@ class Camera:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=2)
+        self._thread.join(timeout=_GstJpeg.STOP_S + 1.0)   # (a CSI camera takes a moment to close)
 
     # A picture is only made into a JPEG (and a depth picture into colours first) while
     # somebody asks for it: on a Jetson Nano that is a tenth of a processor for each camera,
