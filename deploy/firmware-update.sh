@@ -3,6 +3,7 @@
 # Runs on the robot as root (deploy.sh --firmware BOARD=PACKAGE does that).
 #
 #   firmware-update.sh [--force] BOARD PACKAGE.tgz
+#   firmware-update.sh --restore-calibration BOARD [FILE]
 #
 #   BOARD    the board's name as motor_util lists it, or its serial number (the serial
 #            number is the one to use for a board that still has another name)
@@ -16,30 +17,45 @@
 # Before a board is written for the first time its whole flash is saved there.
 # obot-rtd is stopped while a board is being written.
 #
+# A board's calibration (encoder zero, current sensors: measured on that board, in no
+# repository) is the last 64 KiB of its flash. It is saved before every load, as
+# <serial>.calibration-<date>.bin, when it is not blank and not what was saved last.
+# --restore-calibration writes the newest of those, or FILE, back to the board with that
+# serial number.
+#
 # Needs motor_util and dfu-util. Exit status: 0 up to date or loaded, 1 failed.
 set -eu
 force=0
-[ "${1:-}" = "--force" ] && { force=1; shift; }
-board="${1:?usage: firmware-update.sh [--force] BOARD PACKAGE.tgz}"
-package="${2:?usage: firmware-update.sh [--force] BOARD PACKAGE.tgz}"
+restore=0
+usage="usage: firmware-update.sh [--force] BOARD PACKAGE.tgz | --restore-calibration BOARD [FILE]"
+case "${1:-}" in
+    --force) force=1; shift ;;
+    --restore-calibration) restore=1; shift ;;
+esac
+board="${1:?$usage}"
+if [ "$restore" = 1 ]; then package=""; calibration="${2:-}"; else package="${2:?$usage}"; fi
 state="${OBOT_FIRMWARE_STATE:-/var/lib/obot/firmware}"
 flash_size=0x80000          # STM32G474xE: 512 KiB from 0x08000000
+calibration_address=0x08070000
+calibration_size=65536
 say() { echo "firmware $board: $*"; }
 die() { echo "firmware $board: $*" >&2; exit 1; }
 lower() { echo "$1" | tr 'A-Z' 'a-z'; }
 
 command -v motor_util >/dev/null || die "motor_util is not installed"
 command -v dfu-util >/dev/null || die "dfu-util is not installed"
-[ -f "$package" ] || die "no such package: $package"
+[ "$restore" = 1 ] || [ -f "$package" ] || die "no such package: $package"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+if [ "$restore" = 0 ]; then
 tar -xzmf "$package" -C "$work"
 config="$(ls "$work" | head -1)"
 dir="$work/$config"
 [ -f "$dir/${config}_noparam.bin" ] && [ -f "$dir/${config}_param.bin" ] ||
     die "$package does not look like an obot-controller package"
 want="$(cat "$dir/${config}_noparam.bin" "$dir/${config}_param.bin" "$dir/${config}_calibration.bin" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+fi
 
 # The serial number as each tool spells it: firmware versions differ in letter case.
 dfu_serial() {   # $1: Runtime or DFU; prints the exact serial string of our board in that mode
@@ -101,7 +117,17 @@ ask() {
 }
 
 record="$state/$serial.loaded"
-if [ "$running" = 1 ] && [ "$force" = 0 ]; then
+newest_calibration() { ls "$state/$serial".calibration-*.bin 2>/dev/null | sort | tail -1; }
+if [ "$restore" = 1 ]; then
+    [ -n "$calibration" ] || calibration="$(newest_calibration)"
+    [ -n "$calibration" ] && [ -f "$calibration" ] || die "no saved calibration${calibration:+: $calibration}"
+    [ "$(wc -c < "$calibration")" -eq "$calibration_size" ] || die "$calibration is not a saved calibration"
+    case "$(basename "$calibration")" in
+        "$serial".calibration-*) ;;
+        *) die "$(basename "$calibration") is not of this board ($serial)" ;;
+    esac
+    say "restoring $(basename "$calibration")"
+elif [ "$running" = 1 ] && [ "$force" = 0 ]; then
     has="$(ask config)"
     if [ "$(sed -n 1p "$record" 2>/dev/null)" = "$want" ] && [ "$(sed -n 2p "$record" 2>/dev/null)" = "$(usb_version)" ] &&
         { [ -z "$has" ] || [ "$has" = "$config" ]; }; then
@@ -137,19 +163,38 @@ if ! ls "$state"/"$serial".backup-*.bin >/dev/null 2>&1; then
     say "previous contents saved to $backup"
 fi
 
+# What is there now, before anything is written
+now_there="$work/calibration.bin"
+dfu-util -a0 -s "$calibration_address:$calibration_size" -U "$now_there" -S "$exact" >/dev/null 2>&1 && [ -s "$now_there" ] ||
+    die "could not read the board's calibration; nothing was written"
+last="$(newest_calibration)"
+if [ "$(tr -d '\377' < "$now_there" | wc -c)" -gt 0 ] && { [ -z "$last" ] || ! cmp -s "$now_there" "$last"; }; then
+    saved="$state/$serial.calibration-$(date +%Y%m%d-%H%M%S).bin"
+    cp "$now_there" "$saved"
+    say "calibration saved to $saved"
+fi
+
 download() {   # $1: address, $2: file
     [ -s "$2" ] || return 0
     dfu-util -a0 -s "$1" -D "$2" -S "$exact" 2>&1 | grep -q "File downloaded successfully" ||
         die "writing $(basename "$2") failed; the board is still in its bootloader, run this again"
 }
+if [ "$restore" = 1 ]; then
+    download "$calibration_address" "$calibration"
+else
 rm -f "$record"
 download 0x08000000 "$dir/${config}_noparam.bin"
 download 0x08060000 "$dir/${config}_param.bin"
 download 0x08070000 "$dir/${config}_calibration.bin"
+fi
 # Leaving the bootloader is done by a zero length transfer with the "leave" modifier.
 dfu-util -a0 -s 0x08000000:8:leave -U "$work/leave" -S "$exact" >/dev/null 2>&1 || true
 
 wait_for "the board to restart" sh -c "motor_util --list-serial-number-only 2>/dev/null | tr 'A-Z' 'a-z' | grep -qw '$serial'"
+if [ "$restore" = 1 ]; then
+    say "calibration restored"
+    exit 0
+fi
 now="$(ask config)"
 [ -z "$now" ] || [ "$now" = "$config" ] || die "after loading, the board reports '$now' instead of '$config'"
 printf '%s\n%s\n' "$want" "$(usb_version)" > "$record"

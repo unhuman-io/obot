@@ -88,6 +88,10 @@ A board is written only when it reports a different configuration, or the packag
 contents are not the ones last loaded onto it (recorded under `/var/lib/obot/firmware`).
 The first time a board is written its whole flash is saved there as
 `<serial>.backup-<date>.bin`; `dfu-util -a0 -s 0x08000000 -D <that file>` puts it back.
+Before every load the board's calibration, the last 64 KiB of its flash, is saved there too
+if it is not blank and has changed, as `<serial>.calibration-<date>.bin`. It was measured on
+that board and is in no repository. To write the newest one back, or a given one:
+`obot-firmware-update --restore-calibration wl [FILE]`.
 A load that fails leaves the board in its bootloader, and running the command again
 finishes it. The robot needs `motor_util` and `dfu-util`.
 

@@ -35,6 +35,12 @@ case "$*" in
         else echo 'Found DFU: [0483:df11] alt=0, name="@Internal Flash", serial="206C36793032"'; fi ;;
     -e*) echo dfu > "$BOARD_DIR/mode" ;;
     *:leave*) echo runtime > "$BOARD_DIR/mode" ;;
+    *0x08070000:65536*-U*) [ "$mode" = dfu ] || exit 1
+          [ -e "$BOARD_DIR/fail-upload" ] && exit 1
+          cp "$BOARD_DIR/calibration" "$(echo "$*" | sed 's/.*-U \([^ ]*\).*/\1/')" ;;
+    *0x08070000*-D*) [ "$mode" = dfu ] || exit 1
+          cp "$(echo "$*" | sed 's/.*-D \([^ ]*\).*/\1/')" "$BOARD_DIR/calibration"
+          echo "File downloaded successfully" ;;
     *-U*) [ "$mode" = dfu ] || exit 1; f="$(echo "$*" | sed 's/.*-U \([^ ]*\).*/\1/')"; echo flash-image > "$f" ;;
     *-D*) [ "$mode" = dfu ] || exit 1
           [ -e "$BOARD_DIR/fail-download" ] && exit 1
@@ -50,6 +56,9 @@ echo "systemctl $*" >> "$BOARD_DIR/calls"
 exit 0
 STUB
 chmod +x "$t/bin/"*
+
+blank() { head -c 65536 /dev/zero | tr '\0' '\377'; }
+blank > "$BOARD_DIR/calibration"
 
 make_pkg() {   # $1: dir, $2: firmware bytes
     echo "$2" > "$1/motor_test/motor_test_noparam.bin"
@@ -119,6 +128,32 @@ run --force wl "$t/pkg.tgz" && fail "a failed write must be an error"
 grep -q "systemctl start obot-rtd" "$BOARD_DIR/calls" || fail "the daemon was left stopped after a failed load"
 rm "$BOARD_DIR/fail-download"
 run 206c36793032 "$t/pkg.tgz" || fail "recovery after the failed load"
+
+# The calibration: not saved while it is blank, saved before a load once there is one,
+# again only when it has changed, and written back on request.
+saved() { ls "$t/state"/206c36793032.calibration-*.bin 2>/dev/null | wc -l; }
+[ "$(saved)" = 0 ] || fail "a blank calibration was saved"
+calibrate() { { printf 'OBC1 %s' "$1"; blank; } | head -c 65536 > "$BOARD_DIR/calibration"; }
+calibrate one; cp "$BOARD_DIR/calibration" "$t/one"
+run --force wl "$t/pkg.tgz" || fail "load with a calibration: $(cat "$t/out")"
+[ "$(saved)" = 1 ] && cmp -s "$t/state"/206c36793032.calibration-*.bin "$t/one" || fail "the calibration was not saved"
+cmp -s "$BOARD_DIR/calibration" "$t/one" || fail "the load changed the calibration"
+run --force wl "$t/pkg.tgz" && [ "$(saved)" = 1 ] || fail "the same calibration was saved again"
+sleep 1; calibrate two; cp "$BOARD_DIR/calibration" "$t/two"
+run --force wl "$t/pkg.tgz" && [ "$(saved)" = 2 ] || fail "a changed calibration was not saved"
+blank > "$BOARD_DIR/calibration"; : > "$BOARD_DIR/calls"
+run --restore-calibration wl && cmp -s "$BOARD_DIR/calibration" "$t/two" || fail "restore: $(cat "$t/out")"
+grep -q "0x08000000 -D\|0x08060000 -D" "$BOARD_DIR/calls" && fail "a restore wrote more than the calibration"
+[ -e "$t/state/206c36793032.loaded" ] || fail "a restore lost the record of the loaded firmware"
+sleep 1; first="$(ls "$t/state"/206c36793032.calibration-*.bin | head -1)"
+run --restore-calibration 206c36793032 "$first" && cmp -s "$BOARD_DIR/calibration" "$t/one" || fail "restore of a file: $(cat "$t/out")"
+cp "$first" "$t/state/112233445566.calibration-20260101-000000.bin"
+run --restore-calibration wl "$t/state/112233445566.calibration-20260101-000000.bin" && fail "took another board's calibration"
+grep -q "not of this board" "$t/out" || fail "unhelpful message for another board's calibration"
+touch "$BOARD_DIR/fail-upload"; : > "$BOARD_DIR/calls"
+run --force wl "$t/pkg.tgz" && fail "a calibration that cannot be read must stop the load"
+grep -q -- "-D" "$BOARD_DIR/calls" && fail "written without the calibration saved"
+rm "$BOARD_DIR/fail-upload"; run --force 206c36793032 "$t/pkg.tgz" || fail "load after that"
 
 run nosuchboard "$t/pkg.tgz" && fail "an unknown board must be an error"
 grep -q "no board with that name" "$t/out" || fail "unhelpful message for an unknown board"
