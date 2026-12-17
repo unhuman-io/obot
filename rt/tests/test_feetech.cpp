@@ -228,6 +228,27 @@ TEST_CASE("feetech: torque on, goals, statuses and the torque limit") {
     CHECK_FALSE(s->torque(1));
 }
 
+TEST_CASE("feetech: one wrong temperature is not believed, a lasting one is") {
+    auto s = std::make_shared<FakeServos>();
+    s->add(1, 2048);
+    FeetechBus bus(std::make_unique<FakeLink>(s), {{1, 0.5f}}, manual());
+    const int64_t now = mono_ns();
+    FeetechBus::Snapshot snap;
+    bus.exchange(now);
+    s->servos[1].mem[63] = 90;
+    bus.exchange(now);
+    REQUIRE(bus.snapshot(0, now, snap));
+    CHECK(snap.temperature == 32);
+    s->servos[1].mem[63] = 31;
+    bus.exchange(now);
+    REQUIRE(bus.snapshot(0, now, snap));
+    CHECK(snap.temperature == 31);
+    s->servos[1].mem[63] = 90;
+    for (int i = 0; i < 60; ++i) bus.exchange(now);
+    REQUIRE(bus.snapshot(0, now, snap));
+    CHECK(snap.temperature == 90);
+}
+
 TEST_CASE("feetech: servos without SYNC READ are read one by one") {
     auto s = std::make_shared<FakeServos>();
     s->answer_sync_read = false;

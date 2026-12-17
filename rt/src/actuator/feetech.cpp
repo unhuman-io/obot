@@ -284,7 +284,13 @@ void FeetechBus::take_status(Slot& s, const Reply& r, int64_t now_ns) {
     s.velocity.store(sign_magnitude(u16(2), 15), std::memory_order_relaxed);
     s.load.store(sign_magnitude(u16(4), 10), std::memory_order_relaxed);
     s.voltage.store(r.params[6], std::memory_order_relaxed);
-    s.temperature.store(r.params[7], std::memory_order_relaxed);
+    // Now and then a servo reports a temperature many degrees off, once (39 among 29s at rest, over
+    // the fault limit while moving). A motor does not warm that fast: one degree per reading at most.
+    const int before = s.temperature.load(std::memory_order_relaxed);
+    const int reported = r.params[7];
+    s.temperature.store(
+        s.count.load(std::memory_order_relaxed) == 0 ? reported : std::clamp(reported, before - 1, before + 1),
+        std::memory_order_relaxed);
     s.current.store(static_cast<int32_t>(std::lround(sign_magnitude(u16(13), 15) * 6.5)), std::memory_order_relaxed);
     s.error.store(r.error, std::memory_order_relaxed);
     if (r.error & (err::kOverheat | err::kOvercurrent | err::kOverload)) s.fault.store(true);
