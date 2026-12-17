@@ -77,6 +77,8 @@ sim = { inertia = 0.3, damping = 0.05, current_limit = 20.0 }
 #
 # q_min / q_max: the travel recorded by so101.py range less the zero offset, pulled in by 0.03 rad (the arm
 # rests against its stops: the shoulder lift at its low end, the elbow at its high end).
+# limit_margin: limp and folded by hand a joint may lie beyond that, up to the servo's own ends;
+# enabled there it is brought back inside, and is not a fault.
 # torque_limit: of the servo's stall torque (about 2.9 N m at 12 V), set in the servo.
 
 [[bus]]
@@ -95,6 +97,7 @@ zero_offset = -0.141
 torque_constant = 1.0         # N m / A, VERIFY: only scales the reported torque
 q_min = -1.89                 # the URDF's limits; the servo travels 2.10 either way
 q_max = 1.89
+limit_margin = 0.40
 qd_max = 1.5
 qdd_max = 6.0
 tau_max = 1.5
@@ -112,6 +115,7 @@ zero_offset = -0.017
 torque_constant = 1.0         # VERIFY
 q_min = -1.80                 # folded back onto its rest
 q_max = 1.80
+limit_margin = 0.10
 qd_max = 1.5
 qdd_max = 6.0
 tau_max = 1.5
@@ -129,6 +133,7 @@ zero_offset = 0.133
 torque_constant = 1.0         # VERIFY
 q_min = -1.66
 q_max = 1.54                  # folded
+limit_margin = 0.22
 qd_max = 2.0
 qdd_max = 8.0
 tau_max = 1.5
@@ -146,6 +151,7 @@ zero_offset = 0.026
 torque_constant = 1.0         # VERIFY
 q_min = -1.62                 # the URDF's; the servo travels 1.80 either way
 q_max = 1.62
+limit_margin = 0.25
 qd_max = 2.5
 qdd_max = 10.0
 tau_max = 1.5
@@ -181,6 +187,7 @@ torque_constant = 1.0         # VERIFY
 zero_offset = -0.855          # the jaws touch at about q -0.2
 q_min = -0.23                 # servo -1.115 .. 1.114 rad is q -0.26 .. 1.97
 q_max = 1.93
+limit_margin = 0.10
 qd_max = 3.0
 qdd_max = 12.0
 tau_max = 1.5
