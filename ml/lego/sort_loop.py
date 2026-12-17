@@ -48,6 +48,7 @@ LOOK = [0.9, -1.48, 1.37, 1.17, 0.0]
 WARM, COOL = 52.0, 42.0  # deg C: rest at this, go on below this (arm_run stops at 58)
 FORGET = 900.0  # s before a place where a pick failed is tried again
 GRIP_LEAST = -0.22  # rad
+WEBCAM = "/dev/video1"  # r1: a webcam on the floor in front, looking back at the robot ("" for none)
 PICK_STAGES = ["hover", "down", "feel", "grip", "lift", "carry", "lower", "let_go", "leave"]
 
 stopping = False
@@ -200,6 +201,37 @@ def recover(p: dict, failed: str) -> None:
         goto([over, START], 0.3)
 
 
+def webcam(path: Path) -> bool:
+    """One frame of the webcam on the floor, which sees the hand from the side."""
+    if not WEBCAM:
+        return False
+    # (to a file and then out: streamed to stdout it stayed behind holding the camera when cut short)
+    cmd = (f"rm -f /tmp/web.jpg; timeout 8 v4l2-ctl -d {WEBCAM} --set-fmt-video=width=1280,height=720,pixelformat=MJPG "
+           "--stream-mmap --stream-skip=6 --stream-count=1 --stream-to=/tmp/web.jpg >/dev/null 2>&1; cat /tmp/web.jpg")
+    try:
+        got = subprocess.run(["ssh", "-o", "BatchMode=yes", R1, cmd], capture_output=True, timeout=20).stdout
+    except subprocess.TimeoutExpired:
+        return False
+    if len(got) < 10000:
+        return False
+    path.write_bytes(got)
+    return True
+
+
+def has_webcam() -> bool:
+    """It has dropped off r1's USB now and then: without it there is no going round by the start."""
+    return bool(WEBCAM) and ssh(f"test -e {WEBCAM}", 15)[0] == 0
+
+
+def show_hand(folder: Path, name: str, shut: bool = False) -> None:
+    """The hand at the starting position, where the webcam sees it against the wall, and a frame of
+    it: with what it holds after a lift, or shut on nothing for comparison. Only kept so far."""
+    goto([[*START, GRIP_LEAST]] if shut else [START], 0.4)
+    time.sleep(0.4)
+    if not webcam(folder / name):
+        log("  no frame from the webcam")
+
+
 _seeing = None
 
 
@@ -240,6 +272,9 @@ def one_round(o, n: int, misses: list, last: dict) -> str:
                 log("  the last piece is gone from its place")
                 last["took"] = last.get("took", 0) + 1
                 last["xy"] = None
+            if has_webcam():  # time to spare: the empty hand, for comparison in this light
+                to_start()
+                show_hand(folder, "empty.jpg", shut=True)
             return "none"
         p = json.loads((folder / "plan.json").read_text())
         xy = tuple(p["brick"][:2])
@@ -262,7 +297,14 @@ def one_round(o, n: int, misses: list, last: dict) -> str:
     if subprocess.run(["scp", "-q", str(folder / "plan.json"), f"{R1}:{REMOTE}/plan.json"]).returncode:
         raise RuntimeError("could not copy the plan to r1")
     to_start()
+    over = next(s for s in p["stages"] if s["name"] == "carry")["points"][-1][:5]
+    web = has_webcam()
     for name in PICK_STAGES:
+        if name == "carry" and web:  # by way of the starting position, for the webcam to see what is held
+            show_hand(folder, "held.jpg")
+            goto([over], 0.4)
+            log("  carry: there, shown to the webcam on the way")
+            continue
         ok, r = stage(name)
         log(f"  {name}: {r.get('result', '?')}")
         why = str(r.get("result"))
