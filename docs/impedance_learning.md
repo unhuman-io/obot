@@ -1,0 +1,128 @@
+# A learned impedance controller for the arm
+
+Goal: a network trained in physics simulation that runs on r1's Jetson, reads the arm's
+actuators as they move and sets their impedance (where each joint is pulled to, and how
+stiffly), so that the arm meets the world (the floor, a Lego piece, a pile, a bin's edge)
+softly and reacts in real time instead of following a stiff planned path. obot-rtd keeps
+the fast loop; the policy runs above it at a lower rate. Both a joint-space and a
+task-space version are trained, in MuJoCo first and then Isaac Lab.
+
+Code: `ml/impedance/` (the simulation, training, the runner on the robot), `docker/learn/`
+(the container), and Impedance mode for the Feetech arm in obot-rtd
+(`rt/src/actuator/obot_driver.cpp`, `servo_stiffness` in the configuration).
+
+## The loops and their rates
+
+```
+policy (ONNX, 50 Hz)  ->  joint or task space (arm.py, 200 Hz)  ->  shm RobotCommand, Impedance
+  -> obot-rtd (1 kHz): goal = q_meas + clamp(kp (q* - q) + kd (qd* - qd) + tau, tau_max) / servo_stiffness
+  -> Feetech bus thread (~200 Hz): goals out, positions, speeds, currents back
+  -> each STS3215's own position loop (its P gain, dead band, torque limit)
+```
+
+**Impedance on a position servo.** The SO-101's STS3215s only take goal positions (their
+own loop, gains set in the servo); obot-rtd until now treated Impedance like Position for
+them. With `servo_stiffness` set for a joint (N m/rad: the servo's loop seen as a spring),
+obot-rtd now puts the torque our impedance asks for into the goal: it sets the goal
+`tau / servo_stiffness` away from the measured position. Without the key nothing changes
+(Position and Impedance both go straight to the target), so the Lego loop and every other
+client behave as before. This is the usual way to get compliance from hobby servos; its
+limits are the servo's dead band and friction (small torques do nothing), and a 200 Hz
+bus with a few ms of latency, which bounds how stiff a joint can be made before it rings.
+The simulation models exactly this chain, so the policy learns within those limits.
+
+**Later, true torque.** The STS3215 has an open-loop PWM mode (mode 2: register 33; the
+PWM in register 44). obot-rtd could run a torque loop there from the reported current, at
+the bus rate. Worth trying once the goal-shift version is measured; the same policy
+interface (Impedance commands) stays.
+
+**Rates on the Nano.** The policy is a 34-in, 8-out MLP of two 128-wide layers (about 22k
+weights): well under a millisecond on the Nano's CPU with onnxruntime, so 50 Hz is limited
+by the bus, not the network. The runner (`run_policy.py`) is Python at 200 Hz; if its
+timing proves ragged on the Nano, the task-space coupling moves into obot-rtd (it needs a
+full stiffness matrix in the command: a layout change) or the runner into C++.
+
+## Two action spaces
+
+Both are 8 numbers in [-1, 1] at 50 Hz, for the four joints that move the hand
+(shoulder pan, shoulder lift, elbow, wrist flex; wrist roll and the gripper are held):
+
+- **Joint**: move each joint's target by up to 0.04 rad, and set each joint's stiffness
+  (0.3 to 12 N m/rad, log scale). Damping follows from the stiffness (zeta 0.7).
+- **Task**: move the finger tips' target (x, y, z, pitch) by up to 8 mm / 0.04 rad, and
+  set the stiffness along x, y, z (30 to 1500 N/m) and in pitch (0.2 to 6 N m/rad). Four
+  joints for four coordinates, so the Jacobian is square: the joint target is the inverse
+  kinematics of the task target, the joint stiffness J^T K J. obot-rtd takes one kp per
+  joint, so the runner sends the diagonal as kp and the coupling as a feed-forward torque,
+  recomputed at 200 Hz from the newest position.
+
+The kinematics come from the `[arm]` table of `config/obot1_so101.toml`, the same numbers
+obot-rtd and the teleoperation use; `test_arm.py` checks them against the MuJoCo model
+(within 1 cm over the workspace).
+
+## The simulation
+
+`ml/impedance/sim.py` builds r1 and its arm from `ml/lego/scene.py` (no pieces), with the
+servos as torque motors driven by a model of the chain above: obot-rtd's goal shift with
+the configured stiffness; the bus every 4 to 7 ms with 1 to 6 ms latency; each servo's
+true stiffness (0.5 to 1.6 times the configured one), damping, dead band (0 to 4 encoder
+steps) and torque limit; Coulomb friction in each joint (0.01 to 0.12 N m: the shoulder's
+stiction, the 5 to 17 mrad lag seen on r1 at long reach); positions quantised to 4096
+steps a turn, velocity and current with noise; 0 to 30 g in the hand; and now and then a
+2 N push on the wrist. All drawn per episode.
+
+**First task, "touch"**: bring the finger tips to a goal and, in half the episodes, press
+the floor there with a given force (0.5 to 3 N) and hold it. There is no force sensor: the
+policy has the servo currents and how far each joint is from its goal. A stiff position
+controller cannot do this (it either stops short or pushes to the torque limit), so it
+tests the thing we want before the harder Lego tasks.
+
+**Then, toward the Lego pick** (the project's goal): (1) descend onto a piece and stop at
+first contact with a light force, from the positions `pick.py` plans; (2) close on a piece
+in a pile, pressing into it gently; (3) the whole pick with the scene's pieces (convex
+hulls, 1 ms steps, much slower: this is where GPU simulation earns its keep).
+
+## Training
+
+```
+docker/learn/run.sh python train.py --space joint --steps 5e6 --out /data/impedance/joint1
+docker/learn/run.sh python train.py --space task  --steps 5e6 --out /data/impedance/task1
+```
+
+PPO (`train.py`), the simulation on the CPU in one process per core, the network on the
+GPU if there is one. About 3500 steps a second on this PC's WSL with 11 processes. It
+writes `policy.onnx` (with the observation normalisation inside) and `log.csv`.
+
+**Machines.** This PC (WSL, RTX A4000) and the Linux PC with the RTX 5080 (24 cores) run
+the same container (`docker/learn/Dockerfile`, the repository mounted at `/obot`, data at
+`/data` = `~/obot-data`). For the GPU in the container the host needs the NVIDIA Container
+Toolkit; WSL has it, the 5080 PC does not yet (installing it needs sudo there).
+
+**Isaac Lab.** The same task as an Isaac Lab environment, from the URDF, with the same
+servo model as an actuator class and the same observation and action code (`arm.py`).
+Isaac Lab runs thousands of arms on the GPU, which matters once pieces are in the scene.
+It needs the 5080 PC's GPU in a container (NVIDIA's Isaac Lab image; Isaac Sim 5.1 with
+Isaac Lab 2.3, or Isaac Sim 6 with the Isaac Lab 3 beta). MuJoCo Warp is the other GPU
+route, with this exact MJCF model; it is installed in the container to try.
+
+## Before it runs on r1
+
+1. **Measure the servos** (the arm on its own, the Lego loop paused): step responses at
+   a few poses and loads, the current when held against gravity, and how far a joint gives
+   under a known push. These set `servo_stiffness` per joint and narrow the simulation's
+   ranges (the biggest ones now: stiffness, friction, latency).
+2. Set `servo_stiffness` in `config/obot1_so101.toml` (and `kp_max`, `kd_max`: Impedance
+   gains are clamped to them, and they default to four times `kp`, which is 0 here), build
+   and deploy obot-rtd. Redeploying and restarting obot-rtd on r1 goes through the
+   coordinator.
+3. `run_policy.py --dry-run` on the robot first (reads, runs the network, prints what it
+   would send), then the arm Active, over the floor with nothing around, short runs.
+
+## Open questions
+
+- Whether the goal shift gives usable compliance with the STS3215's dead band, or PWM mode
+  is needed from the start: measured in step 1.
+- Gravity: the policy now learns to hold the arm up through its targets. A gravity model
+  in the runner (masses from the URDF) as a feed-forward would free it to learn only the
+  interaction.
+- The gripper: held shut in the touch task; the Lego tasks need it as a ninth action.

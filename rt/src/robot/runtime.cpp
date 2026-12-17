@@ -53,6 +53,8 @@ Runtime::Runtime(const RobotConfig& config) : config_(config) {
         dc.torque_sensor = jc.torque_sensor;
         dc.damped_kd = jc.damped_kd;
         dc.drive_position = jc.drive_position;
+        dc.drive_stiffness = jc.servo_stiffness;
+        dc.drive_tau_max = jc.tau_max;
         dc.velocity_filter_hz = jc.velocity_filter_hz;
         dc.wrap = jc.wrap;
         j.driver = actuator::ObotDriver(dc);

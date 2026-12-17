@@ -1,5 +1,6 @@
 #include "obot/actuator/obot_driver.h"
 
+#include <algorithm>
 #include <numbers>
 
 namespace obot::actuator {
@@ -29,7 +30,16 @@ void ObotDriver::fill(const DriveCommand& command, uint32_t cycle, MotorCommand&
         case ipc::JointMode::Impedance:
             if (config_.drive_position) {
                 mc.mode_desired = POSITION;
-                mc.position_desired = motor_per_joint * (command.q + t.zero_offset);
+                float goal = command.q;
+                if (command.mode == ipc::JointMode::Impedance && config_.drive_stiffness > 0 && have_raw_) {
+                    // The drive's own position loop is a spring of drive_stiffness: the torque
+                    // our impedance asks for, put out by moving the drive's goal that far from
+                    // where the joint is. Clamped to drive_tau_max.
+                    float tau = command.kp * (command.q - status_.q) + command.kd * (command.qd - status_.qd) + command.tau;
+                    if (config_.drive_tau_max > 0) tau = std::clamp(tau, -config_.drive_tau_max, config_.drive_tau_max);
+                    goal = status_.q + tau / config_.drive_stiffness;
+                }
+                mc.position_desired = motor_per_joint * (goal + t.zero_offset);
                 mc.velocity_desired = motor_per_joint * command.qd;
                 mc.current_desired = t.direction * command.tau * amp_per_nm;
                 break;

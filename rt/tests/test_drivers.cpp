@@ -141,6 +141,43 @@ TEST_CASE("obot driver: position through the drive's own controller, velocity fr
     CHECK(d.status().qd == before);
 }
 
+TEST_CASE("obot driver: impedance through a position servo, by moving its goal") {
+    actuator::ObotDriverConfig cfg;
+    cfg.drive_position = true;
+    cfg.drive_stiffness = 10.0f;  // N m / rad
+    cfg.drive_tau_max = 1.0f;
+    cfg.transmission.zero_offset = 0.1f;
+    ObotDriver d(cfg);
+    MotorCommand mc;
+    DriveCommand c;
+    c.mode = JointMode::Impedance;
+    c.q = 0.5f;
+    c.kp = 2.0f;
+    c.kd = 0.1f;
+    c.tau = 0.05f;
+    d.fill(c, 1, mc);  // no status yet: the goal is the target, as in Position
+    CHECK(mc.mode_desired == POSITION);
+    CHECK(mc.position_desired == doctest::Approx(0.6f));
+
+    MotorStatus ms{};
+    ms.motor_position = 0.4f + 0.1f;  // q = 0.4 after the zero offset
+    ms.motor_velocity = 0.2f;
+    d.on_status(ms, 1'000'000);
+    REQUIRE(d.status().q == doctest::Approx(0.4f));
+    d.fill(c, 2, mc);
+    // tau = kp (q - q_meas) + kd (qd - qd_meas) + tau_ff; goal = q_meas + tau / stiffness
+    const float tau = 2.0f * 0.1f + 0.1f * (0.0f - d.status().qd) + 0.05f;
+    CHECK(mc.position_desired == doctest::Approx(0.4f + tau / 10.0f + 0.1f));
+
+    c.q = 3.0f;  // far away: the torque is clamped to drive_tau_max
+    d.fill(c, 3, mc);
+    CHECK(mc.position_desired == doctest::Approx(0.4f + 0.1f + 0.1f));
+
+    c.mode = JointMode::Position;  // Position is unchanged: straight to the target
+    d.fill(c, 4, mc);
+    CHECK(mc.position_desired == doctest::Approx(3.1f));
+}
+
 TEST_CASE("simulated motors behave like real ones to motor-realtime's manager") {
     sim::ObotDeviceParams p;
     auto a = std::make_shared<sim::SimMotor>("a", p);

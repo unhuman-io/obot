@@ -41,6 +41,8 @@ struct JointConfig {
     bool torque_sensor = false;
     float damped_kd = 0;
     bool drive_position = false;   // position_controller = "drive"
+    float servo_stiffness = 0;     // drive_position: the drive loop as a spring, N m/rad; > 0 makes
+                                   // Impedance mode ours (ObotDriverConfig::drive_stiffness)
     float velocity_filter_hz = 0;  // 0: the drive's own velocity
 
     bool continuous = false;  // no position limits (wheels)

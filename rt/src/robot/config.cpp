@@ -167,6 +167,7 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
                     "torque_sensor",
                     "damped_kd",
                     "position_controller",
+                    "servo_stiffness",
                     "velocity_filter_hz",
                     "continuous",
                     "wrap",
@@ -213,6 +214,7 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
             ctx.fail(where, "'position_controller' must be \"state\" or \"drive\"");
         }
         j.drive_position = position_controller == "drive";
+        get(ctx, *t, where, "servo_stiffness", j.servo_stiffness);
         get(ctx, *t, where, "velocity_filter_hz", j.velocity_filter_hz);
         get(ctx, *t, where, "continuous", j.continuous);
         get(ctx, *t, where, "wrap", j.wrap);
@@ -238,6 +240,10 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
         // Validation.
         if (j.drive_position && j.damped_kd > 0) {
             ctx.fail(where, "damped_kd needs the firmware's STATE controller, not position_controller = \"drive\"");
+        }
+        if (!(j.servo_stiffness >= 0)) ctx.fail(where, "servo_stiffness must not be negative");
+        if (j.servo_stiffness > 0 && !j.drive_position) {
+            ctx.fail(where, "servo_stiffness is for position_controller = \"drive\"");
         }
         if (!(j.velocity_filter_hz >= 0)) ctx.fail(where, "velocity_filter_hz must not be negative");
         j.bus_index = -1;
@@ -285,6 +291,9 @@ RobotConfig from_table(const Ctx& ctx, const toml::table& root) {
             j.kd_max = 4 * j.kd;
         }
         if (j.kp > j.kp_max || j.kd > j.kd_max) ctx.fail(where, "kp / kd exceed kp_max / kd_max");
+        if (j.servo_stiffness > 0 && j.kp_max == 0) {
+            ctx.fail(where, "servo_stiffness needs kp_max (Impedance gains are clamped to it)");
+        }
         j.sim_plant.q_min = j.continuous ? -INFINITY : j.q_min - 2 * j.limit_margin;
         j.sim_plant.q_max = j.continuous ? INFINITY : j.q_max + 2 * j.limit_margin;
 

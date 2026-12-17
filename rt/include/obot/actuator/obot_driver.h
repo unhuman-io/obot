@@ -19,6 +19,12 @@ struct ObotDriverConfig {
     bool drive_position = false;   // Position and Impedance: the firmware's POSITION controller, with
                                    // the gains and current limit set in the drive, in place of its
                                    // STATE controller with ours. For firmware without STATE (obot3).
+    float drive_stiffness = 0;     // drive_position: the drive's position loop as a spring, N m / rad
+                                   // at the joint. Above 0, Impedance mode is ours: the goal is set
+                                   // tau / drive_stiffness away from the measured position, where tau
+                                   // = kp (q - q_meas) + kd (qd - qd_meas) + tau_ff. 0: Impedance is
+                                   // Position (the drive's gains, kp, kd and tau unused).
+    float drive_tau_max = 0;       // that tau is clamped to this, N m (0: not clamped)
     float velocity_filter_hz = 0;  // joint velocity from the change of position, through a low pass
                                    // at this frequency; 0: the velocity the drive reports
     float wrap = 0;                // the drive's position jumps by this much when it wraps, rad at
