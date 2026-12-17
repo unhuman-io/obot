@@ -93,3 +93,16 @@ def test_jaw_tips_are_where_the_jaws_touch():
             low = lowest(b)
             assert abs(t[2] - low[2]) < 0.0015, (qg, t, low)
             assert abs(t[0] - low[0]) < 0.003, (qg, t, low)
+
+
+def test_drawn_robots_differ_from_the_configured_one_and_exact_ones_do_not():
+    for dr, lo, hi in ((sim.DomainRandom.exact(), 0.0, 0.002), (None, 0.004, 0.05)):
+        e = sim.SweepEnv("joint", 3, dr)
+        err = []
+        for _ in range(20):
+            e.reset()
+            q = e.believed_q()
+            err.append(np.linalg.norm((e.true_tips() - arm.jaw_tips(e.arm, q[:4], q[5]))[:, [0, 2]], axis=1).max())
+            p = e.data.geom_xpos[e.floor] + e.data.geom_xmat[e.floor].reshape(3, 3) @ np.array([0.2, 0.1, 0]) - e.origin
+            assert abs(p[2] - e.floor_at(p)) < 1e-4
+        assert lo <= np.median(err) <= hi, np.median(err)

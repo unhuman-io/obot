@@ -77,6 +77,15 @@ stiction, the 5 to 17 mrad lag seen on r1 at long reach); positions quantised to
 steps a turn, velocity and current with noise; 0 to 30 g in the hand; and now and then a
 2 N push on the wrist. All drawn per episode.
 
+So are the things the policy cannot see: each joint's zero (2 degrees either way, what
+r1's are known to), where each link sits on the one before (2 mm, 1 % and half a degree),
+the links' masses (20 %), the servos' torque limit (0.7 to 1.1 times), their current for a
+torque, backlash and gearbox inertia, and the floor: 5 mm up or down, 1 degree of tilt,
+friction 0.15 to 1.0, from hard floor to gym mat. Where the hand is in the plane is judged
+by the kinematics the robot has, since without a camera it cannot know better; contact
+with the floor is judged by the truth. All of this is `DomainRandom` in sim.py; the
+servo ranges are guesses until r1's are measured.
+
 **First task, "touch"**: bring the finger tips to a goal and, in half the episodes, press
 the floor there with a given force (0.5 to 3 N) and hold it. There is no force sensor: the
 policy has the servo currents and how far each joint is from its goal. A stiff position
@@ -89,9 +98,8 @@ pace, each tip pressing with a given force (0.3 to 1.5 N). It is how a hand gets
 plate off a floor. The moving jaw swings on an arc, so the hand has to lean back (pitch
 -1.87 with the gripper 0.9 rad open) and come upright as it closes (-1.53 at 0). The
 gripper's target and stiffness are two more actions (10 in all), and the policy sees how
-far each tip should be above the floor. The floor's height (5 mm either way), the joints'
-zeros (0.015 rad) and the floor's friction are drawn per episode, so it has to feel the
-floor. The wrist roll stays at 0: the jaws open in the arm's plane, away from the robot,
+far each tip should be above the floor, which can be a centimetre off, so it has to feel
+the floor. The wrist roll stays at 0: the jaws open in the arm's plane, away from the robot,
 with the point 0.17 to 0.23 m from the pan axis. Next: other roll angles, and a piece
 between the jaws.
 

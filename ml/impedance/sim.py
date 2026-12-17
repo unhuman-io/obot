@@ -88,6 +88,28 @@ class DomainRandom:
     push_prob: float = 0.01  # per policy step
     qd_noise: float = 0.05  # rad/s
     current_noise: float = 0.03  # A
+    kt_scale: tuple = (0.8, 1.25)  # the current a torque takes
+    tau_scale: tuple = (0.7, 1.1)  # the servo's torque limit: supply voltage, heat
+    backlash: tuple = (0.0, 0.01)  # rad of free play in each gearbox (the encoder is after it)
+    armature: tuple = (0.01, 0.04)  # kg m2
+    # The arm and the floor, against what arm.py and the URDF say. The policy does not see these.
+    zero: float = 0.035  # rad, either way, each joint (r1's are known to 1 to 2 degrees)
+    link: float = 0.002  # m, either way along each axis, where each link sits on the one before
+    link_scale: float = 0.01  # and each link's length, either way
+    link_angle: float = 0.009  # rad, either way: printed parts and screws
+    mass: tuple = (0.8, 1.2)  # each link
+    floor_height: float = 0.005  # m, either way
+    floor_tilt: float = 0.017  # rad, either way, about x and y
+    floor_friction: tuple = (0.15, 1.0)
+    floor_time: tuple = (0.005, 0.02)  # s, contact time constant: hard floor to gym mat
+
+    @classmethod
+    def exact(cls) -> DomainRandom:
+        """The robot as configured, nothing drawn."""
+        return cls(k_scale=(1, 1), d_servo=(0.08, 0.08), deadband=(0, 0), friction=(0.01, 0.01), bus_period=(0.005, 0.005),
+                   latency=(0.002, 0.002), payload=(0, 0), push_prob=0, qd_noise=0, current_noise=0, kt_scale=(1, 1), tau_scale=(1, 1),
+                   backlash=(0, 0), armature=(0.02, 0.02), zero=0, link=0, link_scale=0, link_angle=0, mass=(1, 1), floor_height=0,
+                   floor_tilt=0, floor_friction=(0.6, 0.6), floor_time=(0.01, 0.01))
 
 
 @cache
@@ -106,7 +128,10 @@ class Servos:
         self.k = K_NOMINAL * u(dr.k_scale)
         self.d = u(dr.d_servo)
         self.deadband = u(dr.deadband)
-        self.tau_lim = TORQUE_LIMIT * STALL * np.ones(n)
+        self.tau_lim = TORQUE_LIMIT * STALL * u(dr.tau_scale)
+        self.kt = KT * u(dr.kt_scale)
+        self.backlash = u(dr.backlash)
+        self.play = np.zeros(n)  # where in it the motor's side is
         self.bus_period = float(u(dr.bus_period, None))
         self.latency = float(u(dr.latency, None))
         self.dr = dr
@@ -154,14 +179,16 @@ class Servos:
             self.goal = self.daemon_goal()
             qm = np.round(q / STEP) * STEP
             qdm = qd + self.rng.normal(0, self.dr.qd_noise, q.shape)
-            im = self.tau_out / KT + self.rng.normal(0, self.dr.current_noise, q.shape)
+            im = self.tau_out / self.kt + self.rng.normal(0, self.dr.current_noise, q.shape)
             self.pending.append((t + self.latency, qm, qdm, im))
         while self.pending and self.pending[0][0] <= t:
             _, self.meas_q, self.meas_qd, self.meas_i = self.pending.pop(0)
         err = self.goal - q
         err = np.where(np.abs(err) <= self.deadband, 0.0, err - np.sign(err) * self.deadband)
         self.tau_out = np.clip(self.k * err - self.d * qd, -self.tau_lim, self.tau_lim)
-        return self.tau_out
+        # Through the gears: the motor crosses the free play (at about 4 rad/s) before it pushes.
+        self.play = np.clip(self.play + np.sign(self.tau_out) * 4.0 * TIMESTEP, -self.backlash / 2, self.backlash / 2)
+        return np.where(self.play * np.sign(self.tau_out) >= self.backlash / 2, self.tau_out, 0.0)
 
 
 OBS_DIM = armlib.OBS_DIM
@@ -194,13 +221,18 @@ class TouchEnv:
         self.wrist = m.body("so101_wrist_link").id
         self.tip_bodies = {m.body("so101_gripper_link").id, m.body("so101_moving_jaw_link").id}
         self.floor = m.geom("floor").id
-        self.base_mass = m.body_mass[self.hand]
-        self.base_friction = m.dof_frictionloss.copy()
+        self.links = np.array([m.joint(n).bodyid[0] for n in JOINTS])
+        self.nominal = {k: getattr(m, k).copy() for k in ("body_pos", "body_quat", "body_mass", "body_inertia")}
+        m.geom_friction[np.isin(m.geom_bodyid, list(self.tip_bodies)), 0] = 0.1  # the floor's counts (the larger of two)
         # The task frame's origin in the world (arm.py's fk is relative to it).
         d = mujoco.MjData(m)
         mujoco.mj_kinematics(m, d)
         self.origin = d.site_xpos[self.site] - np.r_[self.arm.fk(np.zeros(4))[:3]]
         self.floor_z = -self.origin[2]  # the floor in the task frame
+        # The jaws' tips (arm.jaw_tips), fixed to the bodies they are part of.
+        self.jaws = [self.hand, m.body("so101_moving_jaw_link").id]
+        self.tips_local = [d.xmat[b].reshape(3, 3).T @ (t + self.origin - d.xpos[b])
+                           for b, t in zip(self.jaws, armlib.jaw_tips(self.arm, np.zeros(4), 0.0), strict=True)]
         start = self._start_q()
         self.start = start
         self.impedance = np.array([True] * 4 + [False] * 2)
@@ -216,19 +248,65 @@ class TouchEnv:
 
     # --- episode --------------------------------------------------------------------
 
+    def draw(self):
+        """This episode's robot and floor."""
+        m, r, dr = self.model, self.rng, self.dr
+        mujoco.mj_resetData(m, self.data)
+        self.servos = Servos(r, dr)
+        for k, v in self.nominal.items():
+            getattr(m, k)[:] = v
+        n = len(JOINTS)
+        m.dof_frictionloss[self.dadr] = r.uniform(*dr.friction, size=n)
+        m.dof_armature[self.dadr] = r.uniform(*dr.armature, size=n)
+        scale = r.uniform(*dr.mass, size=n)
+        m.body_mass[self.links] *= scale
+        m.body_inertia[self.links] *= scale[:, None]
+        m.body_mass[self.hand] += r.uniform(*dr.payload)
+        m.body_pos[self.links] *= 1 + r.uniform(-dr.link_scale, dr.link_scale, size=(n, 1))
+        m.body_pos[self.links] += r.uniform(-dr.link, dr.link, size=(n, 3))
+        for b in self.links:
+            dq, q = np.zeros(4), np.zeros(4)
+            mujoco.mju_euler2Quat(dq, r.uniform(-dr.link_angle, dr.link_angle, size=3), "xyz")
+            mujoco.mju_mulQuat(q, m.body_quat[b], dq)
+            m.body_quat[b] = q
+        # The floor tilts about the point below the pan axis.
+        tilt = r.uniform(-dr.floor_tilt, dr.floor_tilt, size=2)
+        self.floor_slope = np.array([-np.tan(tilt[1]), np.tan(tilt[0])])  # dz/dx, dz/dy, near enough
+        self.floor_true = self.floor_z + r.uniform(-dr.floor_height, dr.floor_height)
+        normal = np.array([-self.floor_slope[0], -self.floor_slope[1], 1.0])
+        quat = np.zeros(4)
+        mujoco.mju_quatZ2Vec(quat, normal / np.linalg.norm(normal))
+        m.geom_quat[self.floor] = quat
+        m.geom_pos[self.floor] = [self.origin[0], self.origin[1], self.floor_true - self.floor_z]
+        m.geom_friction[self.floor, 0] = r.uniform(*dr.floor_friction)
+        m.geom_solref[self.floor, 0] = r.uniform(*dr.floor_time)
+        self.bias = r.uniform(-dr.zero, dr.zero, size=n)
+        self.bias[4] = 0.0
+        mujoco.mj_setConst(m, self.data)
+        mujoco.mj_resetData(m, self.data)
+
+    def floor_at(self, xy) -> float:
+        """The floor's real height at a point, task frame."""
+        return self.floor_true + float(self.floor_slope @ np.asarray(xy)[:2])
+
+    def true_tips(self):
+        """Where the jaws' tips really are, task frame."""
+        d = self.data
+        return np.array([d.xpos[b] + d.xmat[b].reshape(3, 3) @ t for b, t in zip(self.jaws, self.tips_local, strict=True)]) - self.origin
+
+    def believed_q(self):
+        """The joint angles as the robot has them (its zeros are off)."""
+        return self.data.qpos[self.qadr] + self.bias
+
     def reset(self):
         m, d, r = self.model, self.data, self.rng
-        mujoco.mj_resetData(m, d)
-        self.servos = Servos(r, self.dr)
-        m.dof_frictionloss[:] = self.base_friction
-        m.dof_frictionloss[self.dadr] = r.uniform(*self.dr.friction, size=len(JOINTS))
-        m.body_mass[self.hand] = self.base_mass + r.uniform(*self.dr.payload)
+        self.draw()
         q0 = self.arm.clamp_q(self.start + r.normal(0, 0.15, 4))
         d.qpos[self.qadr[:4]] = q0
         d.qpos[self.qadr[4:]] = self.held
         mujoco.mj_forward(m, d)
-        self.servos.reset(d.qpos[self.qadr].copy(), d.time)
-        self.space.reset(q0)
+        self.servos.reset(self.believed_q(), d.time)
+        self.space.reset(self.servos.meas_q[:4])
         # The goal: a reachable tip pose in front of and beside the robot, hand pointing down-ish.
         for _ in range(100):
             qg = np.array([r.uniform(-1.2, 0.4), r.uniform(-0.2, 0.9), r.uniform(-0.6, 0.9), r.uniform(0.3, 1.5)])
@@ -286,7 +364,7 @@ class TouchEnv:
                 zero2 = np.zeros(2)
                 s.command(cq, np.r_[c.qd, zero2], np.r_[c.kp, zero2], np.r_[c.kd, zero2], np.r_[c.tau, zero2], self.impedance)
             d.xfrc_applied[self.wrist, :3] = self.push if self.push_left > 0 else 0
-            tau = s.step(d.time, d.qpos[self.qadr], d.qvel[self.dadr])
+            tau = s.step(d.time, self.believed_q(), d.qvel[self.dadr])
             d.ctrl[:] = tau
             mujoco.mj_step(m, d)
             f, bad = self.tip_force()
@@ -295,11 +373,14 @@ class TouchEnv:
             sat += float(np.mean(np.abs(tau[:4]) >= s.tau_lim[:4] * 0.99))
         self.push_left -= 1
         f = force_sum / SUBSTEPS
-        x = d.site_xpos[self.site] - self.origin
-        pitch = self.arm.fk(d.qpos[self.qadr[:4]])[3]
+        # Where the hand is in the plane and where it points is judged as the robot believes: it
+        # cannot know better without a camera. What touches the floor is judged by the truth.
+        x = self.arm.fk(self.believed_q()[:4])
+        pitch, x = x[3], x[:3]
         if self.press:
             dxy = np.linalg.norm(x[:2] - self.goal[:2])
-            dz = max(0.0, x[2] - self.floor_z - 0.005)
+            tips = self.true_tips()
+            dz = max(0.0, min(t[2] - self.floor_at(t) for t in tips) - 0.002)
             r_pos = closeness(dxy + dz)
             r_force = 0.5 + 0.5 * np.exp(-abs(f - self.force_goal)) if f > 0.05 else 0.0
             r = r_pos + 2 * r_force * r_pos - 0.1 * max(0.0, f - self.force_goal - 1.0)
@@ -325,12 +406,9 @@ class SweepEnv(TouchEnv):
     closes around a point: how a hand picks a thin thing up off a floor. The moving jaw swings
     on an arc, so the hand has to lean back by half a radian with the gripper open and come
     upright and forward as it closes. Wrist roll stays at 0 (the jaws open in the arm's plane).
-    The floor's height and the joints' zeros are only known to a few mm / a degree."""
+    Where the floor is and what the joints' zeros are it only knows roughly (DomainRandom)."""
 
     obs_dim, act_dim = armlib.SWEEP_OBS_DIM, armlib.SWEEP_ACTION_DIM
-    FLOOR_ERROR = 0.005  # m, either way
-    ZERO_ERROR = 0.015  # rad, either way, each joint
-    FLOOR_FRICTION = (0.35, 1.0)
     HOLD_S = 0.4  # after closing
     TIP_SIZE = 0.02  # m: a floor contact farther than this from a jaw's tip is not the tip's
 
@@ -340,20 +418,12 @@ class SweepEnv(TouchEnv):
         self.impedance = np.array([True] * 4 + [False, True])
         j = m.joint("gripper").id
         self.gripper = armlib.Gripper(max(m.jnt_range[j][0], -0.15), m.jnt_range[j][1])
-        self.jaws = [self.hand, m.body("so101_moving_jaw_link").id]
         self.meas = np.array([0, 1, 2, 3, 5])  # arm and gripper among JOINTS
         self.prev_a = np.zeros(self.act_dim)
 
     def reset(self):
         m, d, r = self.model, self.data, self.rng
-        mujoco.mj_resetData(m, d)
-        self.servos = Servos(r, self.dr)
-        m.dof_frictionloss[self.dadr] = r.uniform(*self.dr.friction, size=len(JOINTS))
-        m.body_mass[self.hand] = self.base_mass + r.uniform(*self.dr.payload)
-        m.geom_friction[self.floor, 0] = r.uniform(*self.FLOOR_FRICTION)
-        self.true_floor = self.floor_z + r.uniform(-self.FLOOR_ERROR, self.FLOOR_ERROR)
-        m.geom_pos[self.floor, 2] = self.true_floor - self.floor_z
-        self.bias = np.r_[r.uniform(-self.ZERO_ERROR, self.ZERO_ERROR, 4), 0.0, r.uniform(-self.ZERO_ERROR, self.ZERO_ERROR)]
+        self.draw()
         pan, radius = r.uniform(-1.2, 0.4), r.uniform(0.17, 0.23)
         psi = self.arm.turn_sign * pan
         self.goal = armlib.SweepGoal(xy=radius * np.array([np.cos(psi), np.sin(psi)]), floor_z=self.floor_z, force=r.uniform(0.3, 1.5),
@@ -364,7 +434,7 @@ class SweepEnv(TouchEnv):
         q0 = self.arm.clamp_q(self.arm.ik(above, np.array([pan, 0.6, 0.4, 0.4]), iters=50) + r.normal(0, 0.05, 4))
         d.qpos[self.qadr] = np.r_[q0, 0.0, g.q_open]
         mujoco.mj_forward(m, d)
-        self.servos.reset(d.qpos[self.qadr] + self.bias, d.time)
+        self.servos.reset(self.believed_q(), d.time)
         self.space.reset(self.servos.meas_q[:4])
         self.gripper.reset(self.servos.meas_q[5])
         self.prev_a = np.zeros(self.act_dim)
@@ -396,10 +466,6 @@ class SweepEnv(TouchEnv):
             f[k] += c6[0]
         return f, bad
 
-    def true_tips(self):
-        q = self.data.qpos[self.qadr]
-        return armlib.jaw_tips(self.arm, q[:4], q[5])
-
     def obs(self):
         s, t = self.servos, self.steps / armlib.POLICY_HZ
         i = self.meas
@@ -421,7 +487,7 @@ class SweepEnv(TouchEnv):
                 s.command(np.r_[c.q, 0.0, h.target], np.zeros(6), np.r_[c.kp, 0, h.kp], np.r_[c.kd, 0, h.kd], np.r_[c.tau, 0, 0],
                           self.impedance)
             d.xfrc_applied[self.wrist, :3] = self.push if self.push_left > 0 else 0
-            d.ctrl[:] = s.step(d.time, d.qpos[self.qadr] + self.bias, d.qvel[self.dadr])
+            d.ctrl[:] = s.step(d.time, self.believed_q(), d.qvel[self.dadr])
             mujoco.mj_step(m, d)
             fk, bad = self.jaw_forces()
             f += fk / SUBSTEPS
@@ -431,9 +497,10 @@ class SweepEnv(TouchEnv):
         self.steps += 1
         t = self.steps / armlib.POLICY_HZ
         tips = self.true_tips()
-        mid = float(np.linalg.norm(tips[:, :2].mean(0) - g.xy))
-        high = np.maximum(tips[:, 2] - self.true_floor - 0.002, 0)
-        off = abs(d.qpos[self.qadr[5]] - g.gripper_at(t))
+        q = self.believed_q()  # for the middle, as in the touch task
+        mid = float(np.linalg.norm(armlib.jaw_tips(self.arm, q[:4], q[5])[:, :2].mean(0) - g.xy))
+        high = np.array([max(x[2] - self.floor_at(x) - 0.002, 0) for x in tips])
+        off = abs(q[5] - g.gripper_at(t))
         on = f > 0.05
         # Touching at all earns half: with only the force to go by, policies hovered 1 mm up.
         press = np.where(on, 0.5 + 0.5 * np.exp(-np.abs(f - g.force)), 0.0)
