@@ -108,6 +108,9 @@ class ArmConfig:
     sign: float = 1.0            # -1: the joints count positive from up towards forward
     turn: str | None = None      # the joint that turns the whole arm about the vertical, if it has one
     gripper: str | None = None
+    turn_sign: float = 1.0       # 1: it counts positive to the left
+    turn_ahead: float = 0.0      # m: how far ahead of its axis the first of `joints` is
+    roll_sign: float = 1.0       # 1: positive is right-handed about the direction the tool points in
 
 
 @dataclass
@@ -266,9 +269,11 @@ def load(path: str | None = None) -> ToolsConfig:
     if arm and arm.get("type") == "planar3r":
         config.arm = ArmConfig(list(arm["joints"]), [float(v) for v in arm["lengths"]],
                                [float(v) for v in arm["zero"]], arm.get("roll"), float(arm.get("sign", 1)),
-                               arm.get("turn"), arm.get("gripper"))
-        if config.arm.sign not in (1.0, -1.0):
-            raise ValueError(f"{found}: [arm] sign is 1 or -1")
+                               arm.get("turn"), arm.get("gripper"), float(arm.get("turn_sign", 1)),
+                               float(arm.get("turn_ahead", 0)), float(arm.get("roll_sign", 1)))
+        for key in ("sign", "turn_sign", "roll_sign"):
+            if getattr(config.arm, key) not in (1.0, -1.0):
+                raise ValueError(f"{found}: [arm] {key} is 1 or -1")
     model = doc.get("model", {})
     if "urdf" in model:
         here = os.path.dirname(os.path.abspath(found))

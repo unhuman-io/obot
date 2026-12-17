@@ -204,7 +204,7 @@ Controller layout (Xbox or any controller the browser reports with the standard 
 | **Start** / **B** | enable / disable |
 | **Back** / **Y** | clear faults / emergency stop |
 
-| **X** | switch to Cartesian mode and back: right stick moves the tool forward / back and rolls the wrist, the D-pad raises / lowers and pitches it. Needs `[arm]` in the configuration; moves that would leave the joint limits or the reach are not made. With `turn` and `gripper` named there (the SO-101), right stick left / right turns the arm and the D-pad left / right closes / opens the gripper; **RB** changes between that and roll and pitch. |
+| **X** | switch to Cartesian mode and back: right stick moves the tool forward / back and rolls the wrist, the D-pad raises / lowers and pitches it. Needs `[arm]` in the configuration; moves that would leave the joint limits or the reach are not made. With `turn` and `gripper` named there (the SO-101), the right stick moves the hand along the robot's X (forward / back) and Y (left / right, along the wheels' axis), the wrist keeping the fingers' direction, and the D-pad left / right closes / opens the gripper; **RB** changes left / right to roll and pitch. |
 
 How fast full stick is without the trigger is set in the configuration, as a part of the
 base's limits (`v_max` and `omega_max` in `[base]`, which the daemon holds every command

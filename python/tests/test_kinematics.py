@@ -143,35 +143,58 @@ def test_the_so101_geometry_is_its_urdfs():
 
 
 def test_moving_the_so101s_hand():
+    """Along the robot's X and Y, with the fingers' direction kept, and the gripper; roll and pitch after RB."""
     mapper, info = so101()
-    q = np.array([0, 0, -0.3, 0.4, 0.2, 1.2, 0, 0.4], np.float32)
+    q = np.array([0, 0, -0.3, 0.6, 0.4, 0.52, 0, 0.4], np.float32)      # pointing down, ahead and to the left
+    pan, plane, roll, gripper = 2, [3, 4, 5], 6, 7
 
-    def state(q):
-        s = active_state(q)
-        s["joint_mode"][: len(q)] = 0
-        return s
+    def hand():
+        """x, y (from the axis the arm turns about), z, pitch, and where the fingers close."""
+        out, z, pitch = mapper.kinematics.fk(q[plane])
+        yaw = -q[pan]
+        return np.array([(out + 0.0304) * np.cos(yaw), (out + 0.0304) * np.sin(yaw), z, pitch, yaw + q[roll]])
 
     def follow(p, seconds):
-        nonlocal q
-        for _ in range(int(seconds / 0.02)):
-            out = mapper.step(p, state(q), 0.02)
+        for _ in range(round(seconds / 0.02)):
+            out = mapper.step(p, active_state(q), 0.02)
             q[2:] = out.command["q"][2:8]
         return out
 
-    plane, start = [3, 4, 5], mapper.kinematics.fk(q[3:6])
-    mapper.step(pad(x=1), state(q), 0.02)
-    assert follow(pad(axes=(0, 0, 0, -1), lb=1), 0.4).sideways == "turn and gripper"     # forward, level
-    x, z, pitch = mapper.kinematics.fk(q[plane])
-    assert x - start[0] == pytest.approx(0.06, abs=0.01) and (z, pitch) == pytest.approx(start[1:], abs=1e-3)
-    follow(pad(lb=1, down=1), 0.2)                                                        # lower
-    assert mapper.kinematics.fk(q[plane])[1] < z - 0.02
-    hand = mapper.kinematics.fk(q[plane])
-    follow(pad(axes=(0, 0, 1, 0), lb=1, right=1), 0.3)                                    # turn right, open
-    assert q[2] > -0.3 + 0.1 and q[7] > 0.4 + 0.1 and q[6] == 0
-    assert mapper.kinematics.fk(q[plane]) == pytest.approx(hand, abs=1e-3)
-    turned, opened = q[2], q[7]
-    follow(pad(rb=1), 0.02)
-    assert follow(pad(axes=(0, 0, 1, 0), lb=1), 0.3).sideways == "roll and pitch"
-    assert q[6] > 0.1 and (q[2], q[7]) == (turned, opened)
+    mapper.step(pad(x=1), active_state(q), 0.02)
+    start = hand()
+    assert start[3] == pytest.approx(-np.pi / 2, abs=0.01) and start[1] > 0.05
+    assert follow(pad(axes=(0, 0, 0, -1), lb=1), 0.2).sideways == "Y and gripper"          # up: forward, X
+    assert hand() - start == pytest.approx([0.03, 0, 0, 0, 0], abs=2e-3)
+    before = hand()
+    follow(pad(axes=(0, 0, 1, 0), lb=1), 0.8)                                              # right: -Y
+    assert hand() - before == pytest.approx([0, -0.12, 0, 0, 0], abs=2e-3)
+    assert q[pan] > 0.1                                                                    # past straight ahead
+    before = hand()
+    follow(pad(axes=(0, 0, -1, 0), lb=1), 0.4)                                             # left: +Y
+    assert hand() - before == pytest.approx([0, 0.06, 0, 0, 0], abs=2e-3)
+    before, opened = hand(), q[gripper]
     follow(pad(lb=1, right=1), 0.2)
-    assert mapper.kinematics.fk(q[plane])[2] > hand[2] + 0.1                              # pitched up
+    assert q[gripper] > opened + 0.1 and hand() == pytest.approx(before, abs=1e-4)
+    follow(pad(rb=1), 0.02)
+    assert follow(pad(axes=(0, 0, 1, 0), lb=1), 0.2).sideways == "roll and pitch"
+    assert (hand() - before)[:4] == pytest.approx([0, 0, 0, 0], abs=1e-3) and q[roll] > 0.1
+    before = hand()
+    follow(pad(lb=1, right=1), 0.2)
+    assert (hand() - before)[3] > 0.1 and (hand() - before)[:3] == pytest.approx([0, 0, 0], abs=1e-3)
+
+
+def test_the_so101s_hand_stops_at_its_limits_and_comes_back():
+    mapper, info = so101()
+    q = np.array([0, 0, 0, 0.6, 0.4, 0.52, 0, 0.4], np.float32)
+    mapper.step(pad(x=1), active_state(q), 0.02)
+    for axes in ((0, 0, 1, 0), (0, 0, 1, 1), (0, 0, -1, 0), (0, 0, -1, -1), (0, 0, 0, 1)):
+        last = q.copy()
+        for _ in range(400):
+            q[2:] = mapper.step(pad(axes=axes, lb=1), active_state(q), 0.02).command["q"][2:8]
+            assert np.all(q[2:] >= info.q_min[2:] - 1e-5) and np.all(q[2:] <= info.q_max[2:] + 1e-5)
+            assert np.all(np.abs(q - last)[2:6] <= info.qd_max[2:6] * 0.02 + 1e-5)     # never faster than they are
+            last = q.copy()
+    out = q.copy()
+    for _ in range(60):
+        q[2:] = mapper.step(pad(axes=(0, 0, 0, -1), lb=1), active_state(q), 0.02).command["q"][2:8]
+    assert np.abs(q - out).max() > 0.1

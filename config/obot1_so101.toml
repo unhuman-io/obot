@@ -197,7 +197,10 @@ lengths = [0.1160, 0.1350, 0.1594]
 zero = [1.3270, 0.0385, -0.0496]
 sign = -1
 turn = "shoulder_pan"
+turn_sign = -1                # it counts positive to the right
+turn_ahead = 0.0304           # m: the shoulder lift joint's axis is this far ahead of the pan's
 roll = "wrist_roll"
+roll_sign = -1
 gripper = "gripper"
 
 [base]

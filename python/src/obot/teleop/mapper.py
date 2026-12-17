@@ -14,9 +14,11 @@ for an Xbox controller and what obot.teleop.joystick converts Linux joystick eve
                        raises / lowers it, D-pad left / right pitches it and right stick
                        left / right rolls the wrist. Moves that would leave the joint
                        limits or the arm's reach are not made. On an arm with a joint
-                       that turns it or a gripper ([arm] turn, gripper) right stick left /
-                       right turns it and D-pad left / right closes / opens the gripper
-                       at first; RB changes between that and roll and pitch.
+                       that turns it ([arm] turn) the tool goes along the robot's own
+                       axes: right stick up / down is X (forward / back), left / right is Y
+                       (along the wheels' axis), and the wrist's roll keeps the fingers'
+                       direction. D-pad left / right closes / opens the gripper ([arm]
+                       gripper). RB changes left / right to roll and pitch, and back.
     Start              enable          B   disable
     Back               clear faults    Y   emergency stop
 
@@ -26,6 +28,7 @@ runs further ahead of the measured joint than `max_lead`, so letting go stops th
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -128,6 +131,7 @@ class TeleopMapper:
             )
             self._turn, self._gripper = (info.index(name) if name in info.joint_names else None
                                          for name in (arm.turn, arm.gripper))
+            self._shape = arm
         self.info = info
         self.config = config or TeleopConfig()
         self.base_v_max = base_v_max
@@ -210,15 +214,15 @@ class TeleopMapper:
         sideways = ""
         if self.cartesian:
             forward, right, up, pitch = rates
-            jogged = {self._roll: right}
+            left, jogged = 0.0, {self._roll: right}
             if self._turn is not None or self._gripper is not None:
-                sideways = "turn and gripper" if self.group % 2 == 0 else "roll and pitch"
+                sideways = "Y and gripper" if self.group % 2 == 0 else "roll and pitch"
                 if self.group % 2 == 0:
-                    jogged, pitch = {self._turn: right, self._gripper: pitch}, 0.0
+                    left, jogged, pitch = -right, {self._gripper: pitch}, 0.0
             jogged.pop(None, None)
             selected, rates = [], ()
             if deadman:
-                self._step_cartesian((forward, 0.0, up, pitch), dt)
+                self._step_cartesian((forward, left, up, pitch), dt)
                 selected, rates = list(jogged), tuple(jogged.values())
         for joint in self.arm:
             q = float(state["q"][joint])
@@ -230,7 +234,7 @@ class TeleopMapper:
             target = min(q + self.config.max_lead, max(q - self.config.max_lead, target))
             if not info.continuous[joint]:
                 target = min(float(info.q_max[joint]), max(float(info.q_min[joint]), target))
-            if self.cartesian and target != float(self._targets[joint]) and joint in self._plane:
+            if self.cartesian and target != float(self._targets[joint]) and joint in (*self._plane, self._turn):
                 self._pose = None  # a joint was held back: continue from where the targets really are
             self._targets[joint] = target
             command["joint_mode"][joint] = JointMode.POSITION
@@ -238,24 +242,72 @@ class TeleopMapper:
         return TeleopOutput(command, request, deadman, self.group, self.cartesian, sideways)
 
     def _step_cartesian(self, rates, dt: float) -> None:
-        """Move the Cartesian target and, if the arm can go there, the joint targets."""
-        forward, _, up, pitch_rate = rates
+        """Move the Cartesian target and, if the arm can go there, the joint targets. `rates`:
+        forward, left, up, pitch, each in -1..1."""
         q_now = [float(self._targets[i]) for i in self._plane]
         if self._pose is None:
             self._pose = self.kinematics.fk(q_now)
         c = self.config
-        steps = (forward * c.cartesian_speed * dt, up * c.cartesian_speed * dt, pitch_rate * c.pitch_speed * dt)
+        speeds = (c.cartesian_speed, c.cartesian_speed, c.cartesian_speed, c.pitch_speed)
+        steps = tuple(rate * speed * dt for rate, speed in zip(rates, speeds, strict=True))
         # Whole move first; if that is not possible, each direction on its own, so the tool
-        # slides along a limit instead of sticking to it.
-        candidates = [steps] + [tuple(s if i == k else 0.0 for i, s in enumerate(steps)) for k in range(3)]
-        for dx, dz, dp in candidates:
-            if dx == dz == dp == 0.0:
-                continue
-            pose = (self._pose[0] + dx, self._pose[1] + dz, self._pose[2] + dp)
-            q = self.kinematics.ik(*pose, near=q_now)
-            # No jumping to the other elbow configuration in one tick.
-            if q is not None and max(abs(a - b) for a, b in zip(q, q_now, strict=True)) < 0.2:
-                self._pose = pose
-                for index, value in zip(self._plane, q, strict=True):
-                    self._targets[index] = value
-                return
+        # slides along a limit instead of sticking to it. A move that asks more of a joint than
+        # its speed (the elbow, near full stretch) is made slower, not left out: the tool stays
+        # on its line, and the arm comes back from there.
+        for step in [steps] + [tuple(s if i == k else 0.0 for i, s in enumerate(steps)) for k in range(4)]:
+            part = 1.0
+            while any(step) and part > 1e-3:
+                done = self._try(tuple(part * s for s in step), q_now, dt)
+                if done:
+                    return
+                if done is None:
+                    break
+                part /= 2
+
+    def _try(self, step, q_now, dt: float) -> bool | None:
+        """Make the joint targets take this step of the tool. False: a joint is too slow for it,
+        None: the arm cannot go there."""
+        dx, dy, dz, dp = step
+        along, turned = self._around(dx, dy)
+        if along is None:
+            return None
+        pose = (self._pose[0] + along, self._pose[1] + dz, self._pose[2] + dp)
+        q = self.kinematics.ik(*pose, near=q_now)
+        if q is None:
+            return None
+        moves = [abs(a - b) for a, b in zip(q, q_now, strict=True)] + [abs(turned)]
+        joints = [*self._plane, self._turn]
+        if any(move > 1e-9 and move > float(self.info.qd_max[i]) * dt
+               for move, i in zip(moves, joints, strict=True) if i is not None):
+            return False
+        self._pose = pose
+        for index, value in zip(self._plane, q, strict=True):
+            self._targets[index] = value
+        if turned:
+            self._targets[self._turn] += self._shape.turn_sign * turned
+            if self._roll is not None:
+                # The part of that turn which is about the tool itself, taken back by the wrist:
+                # a hand that points down keeps its fingers' direction.
+                roll = float(self._targets[self._roll]) - self._shape.roll_sign * turned * math.sin(pose[2])
+                self._targets[self._roll] = min(float(self.info.q_max[self._roll]),
+                                                max(float(self.info.q_min[self._roll]), roll))
+        return True
+
+    def _around(self, dx: float, dy: float) -> tuple[float | None, float]:
+        """A step of the tool along the robot's X and Y, for an arm that turns: how much farther
+        out along the arm, and how far the arm turns to the left (rad). (None, 0): it cannot."""
+        if self._turn is None:
+            return dx, 0.0
+        shape, joint = self._shape, self._turn
+        yaw = shape.turn_sign * float(self._targets[joint])
+        out = shape.turn_ahead + self._pose[0]   # from the turning axis to the tool
+        if out < 0.05:                           # (over the axis no turn gets it sideways: out or in only)
+            return (dx, 0.0) if dx else (None, 0.0)
+        x, y = out * math.cos(yaw) + dx, out * math.sin(yaw) + dy
+        farther = math.hypot(x, y)
+        turned = math.remainder(math.atan2(y, x) - yaw, 2 * math.pi)
+        target = float(self._targets[joint]) + shape.turn_sign * turned
+        if farther < 0.05 or not float(self.info.q_min[joint]) <= target <= float(
+                self.info.q_max[joint]):
+            return None, 0.0
+        return farther - out, turned
