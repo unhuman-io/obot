@@ -370,6 +370,70 @@ function buildRobot(model, query, { only = null, paint = null, loaded = () => {}
   return { links, moving, parent, root: model.root ? links[model.root] : null };
 }
 
+// A thing found on the floor: its box, a stalk up from it and its label at the top (always the
+// same size on the screen, so that it can be read from afar). A chosen one gets a ring. The
+// stalks of things side by side are of different heights, so that their labels do not cover each other.
+function objectMark(o, faint, rise) {
+  const group = new THREE.Group();
+  const [x, y, z] = o.at, [l, w, h] = o.size;
+  const colour = new THREE.Color(...o.colour);
+  const opacity = faint ? 0.35 : 1;
+  const box = new THREE.Mesh(new THREE.BoxGeometry(l, w, h),
+                             new THREE.MeshStandardMaterial({ color: colour, roughness: 0.5, transparent: faint, opacity }));
+  box.position.set(x, y, Math.max(z - h / 2, h / 2));   // (at is the middle of its top)
+  box.rotation.z = o.yaw;
+  const stalk = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y, z), new THREE.Vector3(x, y, z + rise)]),
+                               new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.6 * opacity }));
+  group.add(box, stalk);
+  if (o.chosen) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(l, w) * 0.8, Math.max(l, w) * 0.8 + 0.004, 32),
+                                new THREE.MeshBasicMaterial({ color: 0x2f9e44, side: THREE.DoubleSide, transparent: faint, opacity }));
+    ring.position.set(x, y, 0.001);
+    group.add(ring);
+  }
+  if (o.label) {
+    const sprite = labelSprite(o.label, colour, opacity);
+    sprite.position.set(x, y, z + rise);
+    group.add(sprite);
+  }
+  return group;
+}
+
+function labelSprite(text, colour, opacity) {
+  const canvas = document.createElement("canvas");
+  const g = canvas.getContext("2d");
+  const font = "600 28px system-ui, sans-serif";
+  g.font = font;
+  canvas.width = Math.ceil(g.measureText(text).width) + 40;
+  canvas.height = 40;
+  g.font = font;
+  g.fillStyle = "rgba(255, 255, 255, 0.85)";
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.fillStyle = "#" + colour.getHexString();
+  g.fillRect(0, 0, 26, canvas.height);                 // a swatch of its colour
+  g.strokeStyle = "#555";
+  g.strokeRect(0.5, 0.5, 25, canvas.height - 1);
+  g.fillStyle = "#111";
+  g.textBaseline = "middle";
+  g.fillText(text, 32, canvas.height / 2 + 1);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, sizeAttenuation: false, depthTest: false,
+                                                             transparent: true, opacity }));
+  const tall = 0.032;                                 // of the view's height
+  sprite.scale.set(tall * canvas.width / canvas.height, tall, 1);
+  sprite.center.set(0, 0);                             // its lower left corner at the top of the stalk
+  sprite.renderOrder = 1;
+  return sprite;
+}
+
+function disposeTree(object) {
+  object.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
+  });
+}
+
 // The arm up close, twice: solid where the joints are measured to be, and see-through blue where
 // they are told to be. Drawn only when something has moved.
 export async function showArm(container, query, armJoints) {
@@ -427,10 +491,30 @@ export async function showArm(container, query, armJoints) {
     renderer.render(scene, camera);
   });
 
+  const found = new THREE.Group();               // what programs have found (/api/objects)
+  scene.add(found);
+
   const here = new THREE.Vector3(), there = new THREE.Vector3();
   return {
     links,
     get told() { return told.root.visible; },
+    get objects() { return found.children.length; },
+    // {source: {objects: [{at, size, yaw, colour, label, chosen}], age}}, as /api/objects gives it.
+    // Each thing is a box of its size and colour, with its label on a stalk above it (the label's
+    // first word only when there are many: say a number, with the whole list under the view); older than
+    // `stale` seconds, drawn faint.
+    setObjects(sources, stale = 120) {
+      for (const child of [...found.children]) disposeTree(child);
+      found.clear();
+      for (const kept of Object.values(sources || {})) {
+        const faint = kept.age > stale;
+        // Many side by side: their labels' first words (their numbers) only, but the chosen one's whole
+        const short = kept.objects.length > 5;
+        kept.objects.forEach((o, k) => found.add(objectMark(
+          { ...o, label: short && !o.chosen ? o.label.split(" ")[0] : o.label }, faint, 0.04 + 0.03 * (k % 4))));
+      }
+      due = true;
+    },
     // The measured and the commanded angles, and each joint's mode. Returns how far apart they are, in words.
     setJoints(names, q, command, modes) {
       let commanded = false, worst = 0, which = "";

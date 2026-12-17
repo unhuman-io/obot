@@ -106,6 +106,7 @@ class UiServer:
         self._take_up_battery()
         self.labels = None  # what a network on the GPU says the things on it are
         self.collector = None  # keeps the cameras' pictures, for training networks on
+        self.objects: dict[str, dict] = {}  # what a program has found, by who said it (see _objects)
         self._nav_sent = False
         self._nav_enable = 0.0
         self._map_frame: str | None = None
@@ -138,6 +139,8 @@ class UiServer:
         app.router.add_get("/api/battery", self._battery)
         app.router.add_get("/api/collect", self._collect)
         app.router.add_post("/api/collect", self._collect)
+        app.router.add_get("/api/objects", self._objects)
+        app.router.add_post("/api/objects", self._objects)
         app.router.add_get("/model/{path:.*}", self._mesh)
         app.router.add_static("/static", STATIC)
         app.on_startup.append(self._start)
@@ -208,6 +211,52 @@ class UiServer:
                 said = await loop.run_in_executor(None, self.collector.stop)
             return web.json_response(said)
         return web.json_response(await loop.run_in_executor(None, self.collector.describe))
+
+    async def _objects(self, request: web.Request) -> web.Response:
+        """Things a program has found around the robot, to be drawn in the 3D views. POST
+        {"source": "lego", "objects": [{"at": [x, y, z], "size": [l, w, h], "yaw": rad,
+        "colour": [r, g, b] (0..1), "label": "...", "chosen": true}, ...], "note": "..."}
+        replaces what that source said before (an empty list: it sees nothing now). Places are
+        in metres in the robot's frame (its model's root: x forward, y left, z up, on the floor
+        between the wheels) at the time it was posted. GET: every source's latest, with
+        "age" in seconds."""
+        if request.method == "POST":
+            try:
+                body = await request.json()
+                source = str(body.get("source", "objects"))[:40]
+                given = body.get("objects", [])
+                if not isinstance(given, list) or len(given) > 500:
+                    raise ValueError
+                found = [self._object(o) for o in given]
+            except (ValueError, TypeError, AttributeError, KeyError):
+                raise web.HTTPBadRequest(
+                    text='expected {"source": "...", "objects": [{"at": [x, y, z], ...}]}') from None
+            self.objects[source] = {"t": time.time(), "objects": found, "note": str(body.get("note", ""))[:300]}
+            return web.json_response({"source": source, "objects": len(found)})
+        now = time.time()
+        kept = {name: {**said, "age": round(now - said["t"], 1)} for name, said in self.objects.items()}
+        return web.json_response(kept, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def _object(o: dict) -> dict:
+        def numbers(key, n, default=None):
+            value = o.get(key, default)
+            if value is None:
+                return None
+            value = [float(v) for v in value]
+            if len(value) != n or not all(math.isfinite(v) for v in value):
+                raise ValueError(key)
+            return value
+
+        out = {"at": numbers("at", 3, ()), "size": numbers("size", 3, [0.02, 0.02, 0.02])}
+        out["size"] = [min(max(v, 0.002), 2.0) for v in out["size"]]
+        yaw = float(o.get("yaw", 0.0))
+        out["yaw"] = yaw if math.isfinite(yaw) else 0.0
+        colour = numbers("colour", 3, [0.6, 0.6, 0.6])
+        out["colour"] = [min(max(v, 0.0), 1.0) for v in colour]
+        out["label"] = str(o.get("label", ""))[:80]
+        out["chosen"] = bool(o.get("chosen", False))
+        return out
 
     async def _battery(self, request: web.Request) -> web.Response:
         """The battery now, and the readings kept (?since=time of day, s)."""
