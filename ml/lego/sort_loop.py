@@ -173,7 +173,8 @@ def plan(pics: str, out: Path, bins: Path, leave, to) -> bool:
     if to is not None:
         args += ["--to", str(to)]
     # odd shapes (a cone, a hollow piece) fit a box worse than bricks do: tried all the same
-    p = subprocess.run(args, capture_output=True, text=True, cwd=HERE, env={**os.environ, "LEGO_FITS": os.environ.get("LEGO_FITS", "0.68")})
+    p = subprocess.run(args, capture_output=True, text=True, cwd=HERE, env={**os.environ, "LEGO_FITS": os.environ.get("LEGO_FITS", "0.68"),
+                            "LEGO_TRUST": os.environ.get("LEGO_TRUST", "0.4")})
     took = [l for l in p.stdout.splitlines() if "TAKE" in l]
     (out / "pick.log").write_text(p.stdout + p.stderr)
     if p.returncode != 0 or not (out / "plan.json").exists():

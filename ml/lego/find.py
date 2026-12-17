@@ -34,6 +34,7 @@ FLOOR = 125.0  # the floor's grey level once the shading is out
 FINGER = (0.013, 0.010)  # m, what a finger takes of the floor: across, and along the closing direction
 OPEN, OPEN_LEAST = 0.012, 0.026  # m, the fingers open this much wider than the piece, and at least so far
 FITS = float(os.environ.get("LEGO_FITS", 0.78))  # a box that covers less of what is seen than this says little about where to grip
+TRUST = float(os.environ.get("LEGO_TRUST", 2.0))  # detector score from which a piece without a clear outline is tried
 MARGIN = 0.003  # m, how far in from its place a finger may come down
 
 
@@ -143,7 +144,10 @@ class Piece:
         """Which of its two sides the fingers could close across, the narrower first. About as wide
         as deep, the one that is sideways in the picture first: there the camera sees how the
         fingers stand to it; how far away they are it tells only roughly."""
-        ways = [i for i in (0, 1) if self.alone and self.free[i] > 0.95 and 0.004 < self.sides[i] < 0.034]
+        # (a grey piece on the grey floor has no outline: with LEGO_TRUST the detector's own box will do
+        # when it is that sure of the piece, at the price of some tries that miss)
+        known = self.alone or self.score >= TRUST
+        ways = [i for i in (0, 1) if known and self.free[i] > 0.95 and 0.004 < self.sides[i] < 0.034]
         if abs(self.sides[0] - self.sides[1]) < 0.005:
             away = self.at - np.array(real.CAMERA["pos"][:2])
             ways.sort(key=lambda i: abs(self.closing[i] @ away))
