@@ -126,10 +126,41 @@ class Arm:
             J[3, k] = self.sign
         return J
 
+    def ik_exact(self, x, q_near) -> np.ndarray | None:
+        """Closed form (as obot.kinematics.Planar3R): of the elbow's two ways, the one in
+        the limits nearest q_near; None if out of reach or out of the limits."""
+        x = np.asarray(x, float)
+        pan = math.atan2(x[1], x[0]) / self.turn_sign
+        r = math.hypot(x[0], x[1]) - self.turn_ahead
+        l1, l2, l3 = self.lengths
+        wx, wz = r - l3 * math.cos(x[3]), x[2] - l3 * math.sin(x[3])
+        c = (wx * wx + wz * wz - l1 * l1 - l2 * l2) / (2 * l1 * l2)
+        if abs(c) > 1:
+            return None
+        best = None
+        for bend in (math.acos(c), -math.acos(c)):
+            a1 = math.atan2(wz, wx) - math.atan2(l2 * math.sin(bend), l1 + l2 * math.cos(bend))
+            q, total = [pan], 0.0
+            for angle, zero in zip((a1, a1 + bend, x[3]), self.zero, strict=True):
+                qi = self.sign * ((angle - zero - total + math.pi) % (2 * math.pi) - math.pi)
+                q.append(qi)
+                total += self.sign * qi
+            q = np.array(q)
+            if np.any(q < self.q_min) or np.any(q > self.q_max):
+                continue
+            cost = float(np.sum((q - q_near) ** 2))
+            if best is None or cost < best[0]:
+                best = (cost, q)
+        return None if best is None else best[1]
+
     def ik(self, x, q_near, iters: int = 8) -> np.ndarray:
-        """ARM joint angles reaching task pose x, by damped Newton steps from q_near (the
-        target moves a little each step, so a few iterations from the last answer suffice).
-        Clamped to the joint limits."""
+        """ARM joint angles reaching task pose x: closed form if it can, otherwise damped
+        Newton steps from q_near toward the nearest reachable pose (the target moves a
+        little each step, so a few iterations from the last answer suffice). Clamped to
+        the joint limits."""
+        q = self.ik_exact(x, np.asarray(q_near, float))
+        if q is not None:
+            return q
         q = np.array(q_near, float)
         x = np.asarray(x, float)
         for _ in range(iters):
@@ -222,15 +253,20 @@ class TaskSpace:
         self.kx = np.concatenate([log_scale(a[4:7], *KX), log_scale(a[7:8], *KPITCH)])
 
     def command(self, q_meas) -> Command:
+        """The task-space spring's torque J^T K_x (x* - fk(q)) at the measured position (the
+        full nonlinear error, not J dq: the joints may be far from q* on another branch
+        while the hand is where it should be), as kp = diag(J^T K_x J) on q* plus a
+        feed-forward for the rest. Between updates obot-rtd's kp (q* - q) then corrects
+        for how far the joints have moved since."""
         q_meas = np.asarray(q_meas, float)
         J = self.arm.jacobian(q_meas)
-        K = J.T @ np.diag(self.kx) @ J
-        # Keep a little stiffness on every joint: at a singularity J^T K J has a null space
-        # where the joint would be free.
-        K += np.diag(np.full(4, 0.05))
-        kp = np.diag(K).copy()
-        off = K - np.diag(kp)
-        tau = off @ (self.q_target - q_meas)
+        e = self.x_target - self.arm.fk(q_meas)
+        # Keep a little stiffness on every joint toward q*: at a singularity J^T K J has a
+        # null space where the joint would be free.
+        k_null = 0.05
+        tau_task = J.T @ (self.kx * e) + k_null * (self.q_target - q_meas)
+        kp = np.einsum("ik,i,ik->k", J, self.kx, J) + k_null
+        tau = tau_task - kp * (self.q_target - q_meas)
         return Command(self.q_target.copy(), np.zeros(4), kp, damping(kp), tau)
 
     def target_obs(self, q_meas) -> np.ndarray:

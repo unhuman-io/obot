@@ -46,7 +46,7 @@ EPISODE_S = 3.0
 JOINTS = armlib.ARM + armlib.HELD  # model actuator order is scene.ARM_JOINTS, the same
 
 # What obot-rtd is configured with (servo_stiffness); the real servos differ (DomainRandom).
-K_NOMINAL = np.array([20.0, 20.0, 20.0, 10.0, 5.0, 5.0])
+K_NOMINAL = np.array([100.0, 100.0, 100.0, 60.0, 30.0, 30.0])
 TORQUE_LIMIT = 0.5  # of stall, as in the config
 
 

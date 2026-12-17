@@ -61,6 +61,6 @@ def test_task_space_stiffness_is_jt_k_j():
     s.act(np.array([1, 0, -1, 0, 0, 0, 0, 0.0]), q)
     c = s.command(q)
     J = a.jacobian(q)
-    K = J.T @ np.diag(s.kx) @ J + 0.05 * np.eye(4)
-    tau_full = K @ (s.q_target - q)
+    tau_full = J.T @ (s.kx * (s.x_target - a.fk(q))) + 0.05 * (s.q_target - q)
     assert np.allclose(c.kp * (c.q - q) + c.tau, tau_full)
+    assert np.allclose(c.kp, np.diag(J.T @ np.diag(s.kx) @ J) + 0.05)

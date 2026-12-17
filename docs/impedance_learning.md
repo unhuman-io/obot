@@ -92,6 +92,13 @@ docker/learn/run.sh python train.py --space task  --steps 5e6 --out /data/impeda
 PPO (`train.py`), the simulation on the CPU in one process per core, the network on the
 GPU if there is one. About 3500 steps a second on this PC's WSL with 11 processes. It
 writes `policy.onnx` (with the observation normalisation inside) and `log.csv`.
+`evaluate.py DIR` runs the ONNX file as the robot would, in simulation, next to a stiff
+task-space position controller, and prints success rates, distances and force errors.
+
+The servo stiffness configured in the simulation (`K_NOMINAL` in sim.py: 100 N m/rad for
+the three big joints) is a guess from the lag seen on r1 (5 to 17 mrad under the arm's
+own weight at long reach) and scene.py's kp; with 20 the arm sagged 2 to 3 cm under
+gravity even when driven at full stiffness.
 
 **Machines.** This PC (WSL, RTX A4000) and the Linux PC with the RTX 5080 (24 cores) run
 the same container (`docker/learn/Dockerfile`, the repository mounted at `/obot`, data at
