@@ -603,17 +603,36 @@ function drawPlan() {
     context.stroke();
   }
   if (plan.pose) {
-    // the robot: its footprint to scale (0.45 m wide, the wheel axis 0.16 m behind the front), nose forward
+    // the robot, to scale: its model from above with the arm as it is now, over a nose in front
     const [x, y, yaw] = plan.pose, c = Math.cos(yaw), s = Math.sin(yaw);
+    const model = window.obotModel && window.obotModel.top, metre = scale / grid.cell;
+    const drawn = model && model.ready && metre * 0.45 > 12 * ratio;
+    // (without a model, or too small to make it out: the base's outline, 0.45 m wide, the wheel axis
+    // 0.16 m behind the front)
+    const shape = drawn ? [[0.30, 0], [0.23, 0.05], [0.23, -0.05]]
+                        : [[0.22, 0], [0.10, 0.22], [-0.34, 0.22], [-0.34, -0.22], [0.10, -0.22]];
+    plan.model = drawn;
     const corner = (fx, fy) => px(x + c * fx - s * fy, y + s * fx + c * fy);
     context.fillStyle = accent;
     context.beginPath();
-    [[0.22, 0], [0.10, 0.22], [-0.34, 0.22], [-0.34, -0.22], [0.10, -0.22]].forEach(([fx, fy], k) => {
+    shape.forEach(([fx, fy], k) => {
       const [u, v] = corner(fx, fy);
       if (k) context.lineTo(u, v); else context.moveTo(u, v);
     });
     context.closePath();
     context.fill();
+    if (drawn) {
+      context.save();
+      context.translate(...px(x, y));
+      context.rotate(-yaw);
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
+      context.shadowColor = accent;             // an edge, so that it stands out from the map
+      context.shadowBlur = 5 * ratio;
+      const half = model.half * metre;
+      for (let k = 0; k < 2; k++) context.drawImage(model.canvas, -half, -half, 2 * half, 2 * half);
+      context.restore();
+    }
   }
 }
 // Zoom with the wheel (or two fingers) about where the pointer is, drag to move, double click

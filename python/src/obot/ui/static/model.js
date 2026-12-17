@@ -84,6 +84,8 @@ function placeholderRobot() {
 // Layer 1 is what only the simulated cameras see (their props); layer 2 is what only the
 // overview sees (the map, which is not something a camera on the robot would look at).
 const MAP_LAYER = 2;
+// Layer 3 is the robot by itself, for its picture from above.
+const ROBOT_LAYER = 3;
 
 const SRGB_TO_LINEAR = Float32Array.from({ length: 256 }, (_, i) => {
   const c = i / 255;
@@ -290,6 +292,41 @@ function addWorld(scene, query, frustums, fovDegrees) {
   };
 }
 
+// The robot from straight above, as it stands now (arm and all), for the map from above: a
+// square picture `half` metres to each side of the middle of the wheel axis, forward to the
+// right. Drawn again only when a joint that can change its shape has moved.
+function addTop(scene, base, half = 0.75, size = 512) {
+  const camera = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 5);
+  camera.position.z = 3;                        // looks along its -z, its x forward, its y left
+  camera.layers.set(ROBOT_LAYER);
+  base.add(camera);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setSize(size, size, false);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  let due = false;
+  return {
+    canvas,
+    half,
+    ready: false,                               // once there is a picture of the whole robot
+    draws: 0,
+    redraw() {
+      if (due) return;
+      due = true;
+      setTimeout(() => {
+        due = false;
+        base.traverse((o) => o.layers.enable(ROBOT_LAYER));
+        renderer.render(scene, camera);
+        const context = canvas.getContext("2d");
+        context.clearRect(0, 0, size, size);
+        context.drawImage(renderer.domElement, 0, 0);
+        this.ready = true;
+        this.draws++;
+      }, 80);
+    },
+  };
+}
+
 export async function show(container, query, simCameras = [], options = { model: true }) {
   const model = options.model ? await (await fetch("/api/model" + query)).json() : { links: {}, joints: [], root: null };
   const scene = new THREE.Scene();
@@ -306,10 +343,11 @@ export async function show(container, query, simCameras = [], options = { model:
     camera.position.set(1.3, -1.3, 0.9);
     controls.target.set(0, 0, 0.25);
   }
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2));
+  const sky = new THREE.HemisphereLight(0xffffff, 0x445566, 2.2);
   const sun = new THREE.DirectionalLight(0xffffff, 1.5);
   sun.position.set(2, -1, 3);
-  scene.add(sun);
+  for (const light of [sky, sun]) light.layers.enable(ROBOT_LAYER);
+  scene.add(sky, sun);
   const grid = options.world ? new THREE.GridHelper(20, 40, 0x8899aa, 0x8899aa)
                              : new THREE.GridHelper(4, 16, 0x8899aa, 0x8899aa);
   grid.rotation.x = Math.PI / 2;
@@ -318,6 +356,8 @@ export async function show(container, query, simCameras = [], options = { model:
   scene.add(grid);
 
   const links = {};
+  let top = null, loading = 0;
+  const loaded = () => { if (--loading === 0 && top) top.redraw(); };
   const loader = new STLLoader();
   for (const [name, visuals] of Object.entries(model.links)) {
     links[name] = new THREE.Group();
@@ -325,12 +365,14 @@ export async function show(container, query, simCameras = [], options = { model:
       const holder = frame(visual);
       holder.scale.set(...visual.scale);
       links[name].add(holder);
+      loading++;
       loader.load("/model/" + visual.mesh + query, (geometry) => {
         geometry.computeVertexNormals();
         const [r, g, b] = visual.color;
         const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(r, g, b), metalness: 0.2, roughness: 0.6 });
         holder.add(new THREE.Mesh(geometry, material));
-      });
+        loaded();
+      }, undefined, loaded);
     }
   }
   const moving = {};                             // joint name -> { group, axis }
@@ -340,12 +382,15 @@ export async function show(container, query, simCameras = [], options = { model:
     origin.add(turn);
     turn.add(links[joint.child]);
     links[joint.parent].add(origin);
-    if (joint.type !== "fixed") moving[joint.name] = { group: turn, axis: new THREE.Vector3(...joint.axis).normalize() };
+    if (joint.type !== "fixed") moving[joint.name] = { group: turn, axis: new THREE.Vector3(...joint.axis).normalize(),
+                                                     shapes: joint.type !== "continuous", drawn: 0 };
   }
   const base = new THREE.Group();                // moves with the odometry
   if (model.root) base.add(links[model.root]);
   else base.add(placeholderRobot());
   scene.add(base);
+  top = addTop(scene, base);
+  if (!loading) top.redraw();
   const world = options.world ? addWorld(scene, query, options.world, camera.fov) : null;
 
   function resize() {
@@ -398,6 +443,7 @@ export async function show(container, query, simCameras = [], options = { model:
     views: views.length,
     joints: Object.keys(moving),
     world,
+    top,
     onFloorClick(callback) {
       floorClick = callback;
       renderer.domElement.style.cursor = callback ? "crosshair" : "";
@@ -415,7 +461,12 @@ export async function show(container, query, simCameras = [], options = { model:
     setJoints(names, q, odom) {
       names.forEach((name, i) => {
         const joint = moving[name];
-        if (joint && q[i] !== null) joint.group.setRotationFromAxisAngle(joint.axis, q[i]);
+        if (!joint || q[i] === null) return;
+        joint.group.setRotationFromAxisAngle(joint.axis, q[i]);
+        if (joint.shapes && Math.abs(q[i] - joint.drawn) > 0.01) {
+          joint.drawn = q[i];
+          if (top.ready) top.redraw();
+        }
       });
       if (odom) {
         // The view travels with the robot.

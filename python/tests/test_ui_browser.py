@@ -167,6 +167,17 @@ async def test_map_from_above_and_driving_to_a_click(robot, daemon):
             let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
             return n / (d.length / 4); }""")
         assert drawn > 0.02
+        # the robot on it is its own model from above, drawn again when an arm joint moves
+        await page.wait_for_function("window.obotModel && window.obotModel.top && window.obotModel.top.ready "
+                                     "&& window.obotPlan.model !== undefined", timeout=20000)
+        covered = await page.evaluate("""() => {
+            const c = window.obotModel.top.canvas, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+            let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+            return n / (d.length / 4); }""")
+        assert 0.03 < covered < 0.6, covered                                            # a robot, not the floor
+        draws = await page.evaluate("window.obotModel.setJoints(['shoulder_pitch_joint'], [0.7], null), "
+                                    "window.obotModel.top.draws")
+        await page.wait_for_function(f"window.obotModel.top.draws > {draws}")
         # ... and it lies on the floor of the 3D view too
         await page.wait_for_function("window.obotModel && window.obotModel.world && window.obotModel.world.floorPlan")
 
