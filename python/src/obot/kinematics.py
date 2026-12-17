@@ -2,7 +2,8 @@
 
 The tool pose in that plane is (x, z, pitch): x forward and z up from the first joint,
 pitch the tool's direction measured from forward towards up. Link i points along
-`zero[i] + q[0] + ... + q[i]`.
+`zero[i] + sign * (q[0] + ... + q[i])`: sign is -1 for an arm whose joints count positive
+from up towards forward.
 """
 
 from __future__ import annotations
@@ -17,13 +18,14 @@ class Planar3R:
     zero: tuple[float, float, float]
     q_min: tuple[float, float, float]
     q_max: tuple[float, float, float]
+    sign: float = 1.0
 
     def fk(self, q) -> tuple[float, float, float]:
         x = z = 0.0
         total = 0.0
         angle = 0.0
         for length, zero, qi in zip(self.lengths, self.zero, q, strict=True):
-            total += qi
+            total += self.sign * qi
             angle = zero + total
             x += length * math.cos(angle)
             z += length * math.sin(angle)
@@ -49,14 +51,14 @@ class Planar3R:
             q = []
             total = 0.0
             for angle, zero, lo, hi in zip(angles, self.zero, self.q_min, self.q_max, strict=True):
-                qi = _wrap(angle - zero - total)
+                qi = self.sign * _wrap(angle - zero - total)
                 # The same direction a turn away may be the one inside the limits.
                 for candidate in (qi, qi + 2 * math.pi, qi - 2 * math.pi):
                     if lo <= candidate <= hi:
                         qi = candidate
                         break
                 q.append(qi)
-                total += qi
+                total += self.sign * qi
             if not self.within_limits(q):
                 continue
             cost = 0.0 if near is None else sum((a - b) ** 2 for a, b in zip(q, near, strict=True))

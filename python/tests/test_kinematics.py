@@ -114,3 +114,64 @@ def test_cartesian_mode_needs_arm_geometry_and_the_deadman():
     mapper.step(pad(x=1), active_state(q), 0.02)
     moved, _ = follow(mapper, pad(axes=(0, 0, 0, -1)), 1.0, q)        # no deadman
     assert moved == pytest.approx(q)
+
+
+def so101():
+    """r1's SO-101 as its configuration has it: joints that count the other way, an arm that turns, a gripper."""
+    import tomllib
+
+    path = CONFIG.parent / "obot1_so101.toml"
+    joints = [j for j in tomllib.loads(path.read_text())["joint"]]
+    n = len(joints)
+    info = RobotInfo(
+        name="r1", num_joints=n, period_s=0.001, joint_names=tuple(j["name"] for j in joints),
+        q_min=np.array([j.get("q_min", 0) for j in joints], np.float32),
+        q_max=np.array([j.get("q_max", 0) for j in joints], np.float32),
+        qd_max=np.array([j["qd_max"] for j in joints], np.float32), tau_max=np.ones(n, np.float32),
+        continuous=np.array([j.get("continuous", False) for j in joints]), left_wheel=0, right_wheel=1,
+        wheel_radius=0.125, track_width=0.38)
+    tools = load(str(path))
+    return TeleopMapper(info, tools.teleop, arm=tools.arm), info
+
+
+def test_the_so101_geometry_is_its_urdfs():
+    """Where the finger tips are from the shoulder joint, against numbers from the full model."""
+    mapper, _ = so101()
+    for q, x, z in (((0.5, 0.3, 0.4), 0.2266, -0.1591), ((-1.0, 1.2, 0.9), 0.1188, -0.0828)):
+        assert mapper.kinematics.fk(q)[:2] == pytest.approx((x, z), abs=2e-4)
+        assert mapper.kinematics.ik(*mapper.kinematics.fk(q), near=q) == pytest.approx(q, abs=1e-6)
+
+
+def test_moving_the_so101s_hand():
+    mapper, info = so101()
+    q = np.array([0, 0, -0.3, 0.4, 0.2, 1.2, 0, 0.4], np.float32)
+
+    def state(q):
+        s = active_state(q)
+        s["joint_mode"][: len(q)] = 0
+        return s
+
+    def follow(p, seconds):
+        nonlocal q
+        for _ in range(int(seconds / 0.02)):
+            out = mapper.step(p, state(q), 0.02)
+            q[2:] = out.command["q"][2:8]
+        return out
+
+    plane, start = [3, 4, 5], mapper.kinematics.fk(q[3:6])
+    mapper.step(pad(x=1), state(q), 0.02)
+    assert follow(pad(axes=(0, 0, 0, -1), lb=1), 0.4).sideways == "turn and gripper"     # forward, level
+    x, z, pitch = mapper.kinematics.fk(q[plane])
+    assert x - start[0] == pytest.approx(0.06, abs=0.01) and (z, pitch) == pytest.approx(start[1:], abs=1e-3)
+    follow(pad(lb=1, down=1), 0.2)                                                        # lower
+    assert mapper.kinematics.fk(q[plane])[1] < z - 0.02
+    hand = mapper.kinematics.fk(q[plane])
+    follow(pad(axes=(0, 0, 1, 0), lb=1, right=1), 0.3)                                    # turn right, open
+    assert q[2] > -0.3 + 0.1 and q[7] > 0.4 + 0.1 and q[6] == 0
+    assert mapper.kinematics.fk(q[plane]) == pytest.approx(hand, abs=1e-3)
+    turned, opened = q[2], q[7]
+    follow(pad(rb=1), 0.02)
+    assert follow(pad(axes=(0, 0, 1, 0), lb=1), 0.3).sideways == "roll and pitch"
+    assert q[6] > 0.1 and (q[2], q[7]) == (turned, opened)
+    follow(pad(lb=1, right=1), 0.2)
+    assert mapper.kinematics.fk(q[plane])[2] > hand[2] + 0.1                              # pitched up

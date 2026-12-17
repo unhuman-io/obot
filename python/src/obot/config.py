@@ -105,6 +105,9 @@ class ArmConfig:
     lengths: list[float]
     zero: list[float]
     roll: str | None = None
+    sign: float = 1.0            # -1: the joints count positive from up towards forward
+    turn: str | None = None      # the joint that turns the whole arm about the vertical, if it has one
+    gripper: str | None = None
 
 
 @dataclass
@@ -262,7 +265,10 @@ def load(path: str | None = None) -> ToolsConfig:
     arm = doc.get("arm")
     if arm and arm.get("type") == "planar3r":
         config.arm = ArmConfig(list(arm["joints"]), [float(v) for v in arm["lengths"]],
-                               [float(v) for v in arm["zero"]], arm.get("roll"))
+                               [float(v) for v in arm["zero"]], arm.get("roll"), float(arm.get("sign", 1)),
+                               arm.get("turn"), arm.get("gripper"))
+        if config.arm.sign not in (1.0, -1.0):
+            raise ValueError(f"{found}: [arm] sign is 1 or -1")
     model = doc.get("model", {})
     if "urdf" in model:
         here = os.path.dirname(os.path.abspath(found))

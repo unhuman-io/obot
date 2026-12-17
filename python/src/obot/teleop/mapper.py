@@ -13,7 +13,10 @@ for an Xbox controller and what obot.teleop.joystick converts Linux joystick eve
                        right stick up / down moves the tool forward / back, D-pad up / down
                        raises / lowers it, D-pad left / right pitches it and right stick
                        left / right rolls the wrist. Moves that would leave the joint
-                       limits or the arm's reach are not made.
+                       limits or the arm's reach are not made. On an arm with a joint
+                       that turns it or a gripper ([arm] turn, gripper) right stick left /
+                       right turns it and D-pad left / right closes / opens the gripper
+                       at first; RB changes between that and roll and pitch.
     Start              enable          B   disable
     Back               clear faults    Y   emergency stop
 
@@ -106,6 +109,7 @@ class TeleopOutput:
     moving: bool  # the deadman is held and the robot is active
     group: int  # selected arm joint group
     cartesian: bool = False  # Cartesian mode is selected
+    sideways: str = ""       # in it: what right stick and D-pad left / right do, if that can be changed
 
 
 class TeleopMapper:
@@ -120,7 +124,10 @@ class TeleopMapper:
             self.kinematics = Planar3R(
                 tuple(arm.lengths), tuple(arm.zero),
                 tuple(float(info.q_min[i]) for i in self._plane), tuple(float(info.q_max[i]) for i in self._plane),
+                arm.sign,
             )
+            self._turn, self._gripper = (info.index(name) if name in info.joint_names else None
+                                         for name in (arm.turn, arm.gripper))
         self.info = info
         self.config = config or TeleopConfig()
         self.base_v_max = base_v_max
@@ -200,12 +207,19 @@ class TeleopMapper:
             pad.buttons[BTN_RIGHT] - pad.buttons[BTN_LEFT],
         )
         selected = self.arm[self.group * 4 : self.group * 4 + 4]
+        sideways = ""
         if self.cartesian:
-            selected = []
+            forward, right, up, pitch = rates
+            jogged = {self._roll: right}
+            if self._turn is not None or self._gripper is not None:
+                sideways = "turn and gripper" if self.group % 2 == 0 else "roll and pitch"
+                if self.group % 2 == 0:
+                    jogged, pitch = {self._turn: right, self._gripper: pitch}, 0.0
+            jogged.pop(None, None)
+            selected, rates = [], ()
             if deadman:
-                self._step_cartesian(rates, dt)
-                if self._roll is not None:
-                    selected, rates = [self._roll], (rates[1],)
+                self._step_cartesian((forward, 0.0, up, pitch), dt)
+                selected, rates = list(jogged), tuple(jogged.values())
         for joint in self.arm:
             q = float(state["q"][joint])
             target = float(self._targets[joint])
@@ -221,7 +235,7 @@ class TeleopMapper:
             self._targets[joint] = target
             command["joint_mode"][joint] = JointMode.POSITION
             command["q"][joint] = target
-        return TeleopOutput(command, request, deadman, self.group, self.cartesian)
+        return TeleopOutput(command, request, deadman, self.group, self.cartesian, sideways)
 
     def _step_cartesian(self, rates, dt: float) -> None:
         """Move the Cartesian target and, if the arm can go there, the joint targets."""

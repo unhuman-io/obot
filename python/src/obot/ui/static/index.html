@@ -179,7 +179,7 @@
         <b>right stick, D-pad</b><span>move the selected arm joints; RB selects the next group</span>
         <b>Start / B</b><span>enable / disable</span>
         <b>Back / Y</b><span>clear faults / emergency stop</span>
-        <b>X</b><span>Cartesian mode: right stick forward / back and roll, D-pad up / down and pitch</span>
+        <b>X</b><span>move the hand instead of the joints, and back: right stick up / down is forward / back, D-pad up / down raises / lowers; sideways the right stick turns the arm and the D-pad works the gripper, after RB they roll and pitch the hand (always, on an arm without those joints)</span>
         <b>keyboard</b><span>hold Shift as the deadman; W A S D drive, arrow keys move the arm, Space stops</span>
       </div>
     </section>
@@ -423,7 +423,8 @@ function showState(s) {
   if (s.nav !== undefined) showNav(s.nav);
   if (s.odom) { plan.pose = inMap(s.odom); drawPlan(); }
   if (s.status) {
-    text("operator", (s.status.cartesian ? "Cartesian mode  " : "") +
+    text("operator", (s.status.cartesian ? "moving the hand (X: joints)" +
+                      (s.status.sideways ? ", sideways: " + s.status.sideways + " (RB changes)" : "") + "  " : "") +
          (s.status.operator ? "operator: " + s.status.operator + (s.status.moving ? " (moving)" : "") : ""));
     const banner = $("banner");
     const problem = s.status.robot !== "connected" ? "Robot daemon: " + s.status.robot : "";
@@ -438,7 +439,7 @@ function showState(s) {
   text("faults", s.faults.join(", "));
   text("warnings", s.warnings.join(", "));
   const group = s.status ? s.status.group : 0;
-  const selected = info.arm_joints.slice(group * 4, group * 4 + 4);
+  const selected = s.status && s.status.cartesian ? [] : info.arm_joints.slice(group * 4, group * 4 + 4);
   s.q.forEach((q, i) => {
     const row = $("joint-" + i);
     if (!row) return;

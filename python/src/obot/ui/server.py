@@ -795,7 +795,7 @@ class UiServer:
             if operator is not None or request != Request.NONE or driving:
                 self.robot.send(out.command, request)
             self.status.update(operator=operator.label if operator else None, group=out.group, moving=out.moving,
-                               cartesian=out.cartesian)
+                               cartesian=out.cartesian, sideways=out.sideways)
 
             if tick % (TICK_HZ // PLOT_BATCH_HZ) == 0:
                 await self._send_plots()
