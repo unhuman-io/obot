@@ -301,8 +301,8 @@ class TouchEnv:
             dxy = np.linalg.norm(x[:2] - self.goal[:2])
             dz = max(0.0, x[2] - self.floor_z - 0.005)
             r_pos = closeness(dxy + dz)
-            r_force = np.exp(-abs(f - self.force_goal) / 1.0) if f > 0.05 else 0.0
-            r = r_pos + r_force * r_pos - 0.1 * max(0.0, f - self.force_goal - 1.0)
+            r_force = 0.5 + 0.5 * np.exp(-abs(f - self.force_goal)) if f > 0.05 else 0.0
+            r = r_pos + 2 * r_force * r_pos - 0.1 * max(0.0, f - self.force_goal - 1.0)
         else:
             r_pos = closeness(np.linalg.norm(x - self.goal[:3]))
             r = 2 * r_pos - 0.2 * f
