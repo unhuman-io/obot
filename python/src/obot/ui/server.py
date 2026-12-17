@@ -21,6 +21,7 @@ import math
 import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -437,7 +438,7 @@ class UiServer:
                 from .collect import Collector
 
                 self.collector = Collector(self.config, self.cameras, self.world, self.labels)
-        self._task = asyncio.create_task(self._loop())
+        self._task = asyncio.create_task(self._keep_looping())
 
     def _start_labels(self) -> None:
         """The network that says what things are, if one is configured and can run here."""
@@ -715,6 +716,21 @@ class UiServer:
                 with contextlib.suppress(ConnectionError, RuntimeError):
                     await ws.send_str(json.dumps(message))
 
+    async def _keep_looping(self) -> None:
+        """The control loop, begun again if something in it fails: without it the page gets no
+        state and no controller reaches the robot, and nothing would say so."""
+        while True:
+            try:
+                await self._loop()
+            except Exception:
+                traceback.print_exc()
+                print("obot ui: the control loop failed (above); it starts again", file=sys.stderr, flush=True)
+                if self.robot is not None:
+                    self.robot.close()
+                self.robot = self.mapper = None
+                self.pending_requests.clear()
+                await asyncio.sleep(1.0)
+
     async def _loop(self) -> None:
         dt = 1.0 / TICK_HZ
         tick = 0
@@ -743,7 +759,9 @@ class UiServer:
 
             self._poll_joystick()
             state = self.robot.state()
-            if self.joystick is not None and state is not None:
+            if state is None:      # obot-rtd has just started: its first cycle is still to come
+                continue
+            if self.joystick is not None:
                 self.joystick.robot_active = int(state["mode"]) == RobotMode.ACTIVE
             if state is not None and self._map_frame is None:
                 self._take_up_map(state)

@@ -66,6 +66,36 @@ async def test_page_info_and_camera(robot, daemon):
         stream.close()
 
 
+async def test_a_daemon_without_a_first_cycle_does_not_end_the_control_loop(robot, daemon):
+    """Attached between obot-rtd making its memory and its first cycle, there is no state yet."""
+    from types import SimpleNamespace
+
+    ui = make_server(daemon)
+    async with TestClient(TestServer(ui.app())) as client:
+        ws = await client.ws_connect("/ws")
+        await next_state(ws, lambda s: True)
+        ui.nav = SimpleNamespace(active=False, describe=lambda: None)
+        ui.robot.state = lambda: None
+        await asyncio.sleep(0.3)
+        assert not ui._task.done()
+        del ui.robot.state
+        await next_state(ws, lambda s: True)
+
+
+async def test_the_control_loop_starts_again_after_an_error(robot, daemon, capsys):
+    ui = make_server(daemon)
+    async with TestClient(TestServer(ui.app())) as client:
+        ws = await client.ws_connect("/ws")
+        await next_state(ws, lambda s: True)
+        ui._poll_joystick = lambda: 1 / 0
+        await asyncio.sleep(0.3)
+        del ui._poll_joystick
+        while not ws.closed and not (await next_state(ws, lambda s: True, timeout=6)):
+            pass
+        assert "ZeroDivisionError" in capsys.readouterr().err
+        assert ui.status["robot"] == "connected"
+
+
 async def test_driving_from_the_browser(robot, daemon):
     async with TestClient(TestServer(make_server(daemon).app())) as client:
         ws = await client.ws_connect("/ws")
