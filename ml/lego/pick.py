@@ -33,6 +33,8 @@ def main() -> None:
     a.add_argument("bins", type=Path)
     a.add_argument("--not", dest="leave", type=brick_test.pixels, default=np.empty((0, 2)))
     a.add_argument("--to", type=int)
+    a.add_argument("--pile", action="store_true",
+                   help="with nothing lying free, reach into a pile: down until something is felt, and shut there")
     a.add_argument("--show", default=os.environ.get("OBOT_SHOW", "http://r1:8080/api/objects"),
                    help='where to send what was found (the robot page\'s /api/objects); "": nowhere')
     a.add_argument("--net", default=Path.home() / "obot-data/lego/detect3/detect_net.pt")
@@ -73,11 +75,14 @@ def main() -> None:
         whys[next(k for k, q in enumerate(pieces) if q is p)] = why
         if made:
             break
+    if not made and o.pile:
+        made = from_pile(o, cam, arm, pieces, bins, whys) or into_pile(o, cam, arm, mask, lens, bins)
     tell(o, pieces, view, mask, lens, whys, made[1] if made else None, made[2] if made else None)
     if not made:
         raise SystemExit("nothing here that can be picked up")
     plan, p, k, i = made
     plan["height"] = p.top
+    plan["pile"] = bool(o.pile and not p.ways())
     (o.out / "plan.json").write_text(json.dumps(plan, indent=1))
     turn = np.arctan2(p.closing[0][1], p.closing[0][0])
     c, s = np.cos(turn), np.sin(turn)
@@ -85,6 +90,64 @@ def main() -> None:
            for u, v in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
     brick_test.draw(bgr, o.out / "plan.jpg", cam, arm, plan, cam.project(top), bins, k)
     print(f"gripped across {p.sides[i] * 1000:.0f} mm; written to {o.out}")
+
+
+def from_pile(o, cam, arm, pieces, bins, whys):
+    """The piece among others the detector is surest of that the arm can come down over. Where its
+    neighbours are is not known: the fingers feel their way down (brick_test.plan_at, pile)."""
+    for p in sorted(pieces, key=lambda p: -p.score):
+        name = f"{p.sides[0] * 1000:.0f} x {p.sides[1] * 1000:.0f} mm at x {p.at[0]:.3f} y {p.at[1]:+.3f}"
+        if p.ways() or p.score < 0.4 or any(np.linalg.norm(p.at - q) < 0.015 for q in o.leave):
+            continue
+        if any(b.holds([p.at], 0.01)[0] for b in bins):
+            continue
+        why = "no side the gripper is meant for"
+        for i in sorted((i for i in (0, 1) if 0.004 < p.sides[i] < 0.030), key=lambda i: p.sides[i]):
+            for k in [o.to] if o.to is not None else np.argsort([np.linalg.norm(b.drop - real.SHOULDER) for b in bins])[:2]:
+                try:
+                    made = brick_test.plan_at(cam, arm, p.at, p.closing[i], p.sides[i], bins, int(k), pile=True), p, int(k), i
+                except SystemExit as e:
+                    why = str(e)
+                    continue
+                print(f"{name}: TAKE from the pile, into bin {k}")
+                whys[next(n for n, q in enumerate(pieces) if q is p)] = ""
+                return made
+        print(f"{name}: not from the pile either: {why}")
+    return None
+
+
+def into_pile(o, cam, arm, mask, lens, bins):
+    """With no piece made out: the hand goes into the thick of what is not floor, where the arm
+    reaches, and takes what it gets hold of. Thickest first, a place tried before not again."""
+    import cv2
+
+    thick = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
+    tried = [np.asarray(q, float) for q in o.leave]
+    tries = 0
+    for _ in range(400):
+        if tries >= 8:
+            break
+        v, u = np.unravel_index(np.argmax(thick), thick.shape)
+        if thick[v, u] < 12:  # px: less than that is a single small piece, or the floor's shine
+            break
+        cv2.circle(thick, (int(u), int(v)), 45, 0, -1)
+        at = lens.on_plane([(u + 0.5, v + 0.5)], 0.015)[0][:2]
+        if not (0.15 < at[0] < 0.36 and -0.13 < at[1] < 0.15) or any(np.linalg.norm(at - q) < 0.02 for q in tried):
+            continue
+        if any(b.holds([at], 0.03)[0] for b in bins):
+            continue
+        tries += 1
+        out = (at - real.SHOULDER) / np.linalg.norm(at - real.SHOULDER)
+        closing = [np.array([-out[1], out[0]]), out]
+        for i in (0, 1):
+            for k in [o.to] if o.to is not None else np.argsort([np.linalg.norm(b.drop - real.SHOULDER) for b in bins])[:2]:
+                try:
+                    plan = brick_test.plan_at(cam, arm, at, closing[i], 0.020, bins, int(k), pile=True)
+                except SystemExit:
+                    continue
+                print(f"into the pile at x {at[0]:.3f} y {at[1]:+.3f}: TAKE what is there, into bin {k}")
+                return plan, find.Piece(at, 0.02, 0.0, (0.020, 0.020), closing, False, free=[0.0, 0.0]), int(k), i
+    return None
 
 
 def tell(o, pieces, view, mask, lens, whys, chosen, k) -> None:

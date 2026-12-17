@@ -167,7 +167,7 @@ def pictures(folder: Path, n=6) -> str:
 
 
 def plan(pics: str, out: Path, bins: Path, leave, to) -> bool:
-    args = [sys.executable, str(HERE / "pick.py"), pics, str(out), str(bins)]
+    args = [sys.executable, str(HERE / "pick.py"), pics, str(out), str(bins), "--pile"]
     if leave:
         args += ["--not", " ".join(f"{x:.4f},{y:.4f}" for x, y in leave)]
     if to is not None:

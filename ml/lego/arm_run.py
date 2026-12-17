@@ -141,7 +141,9 @@ class Runner:
             self.go(p, stage["speed"])
             self.wait(0.3)
             sag = self.sag()
-            air = sag if air is None else air
+            if air is None or k <= stage.get("skip", 0):  # (setting off, a joint's friction turns round: not a touch)
+                air = sag
+                continue
             if np.abs(sag - air).max() > TOUCH:
                 self.go(stage["points"][max(0, k - BACK_OFF)], stage["speed"])
                 self.wait(0.3)

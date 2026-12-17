@@ -30,6 +30,7 @@ BIN_DEPTH, BIN_HEIGHT, BIN_WALL = 0.110, 0.076, 0.006  # m, the yellow bins as t
 OVER = 0.125  # m, finger tips this high on the way
 DROP = 0.055  # m, and this high over the floor when they let go in the bin
 CLEAR = 0.012  # m, between the arm and anything it passes
+PILE_TOP, PILE_STEP = 0.055, 0.0015  # m: a pile is felt for from this high, in steps of this
 
 
 def pixels(text: str) -> np.ndarray:
@@ -120,8 +121,10 @@ def plan(cam, arm, top_px, bins, to, height, longways=False):
     return plan_at(cam, arm, at, across[:2], width, bins, to)
 
 
-def plan_at(cam, arm, at, across, width, bins, to):
-    """A plan for something at `at` (x, y in m), gripped across `across` where it is `width` wide."""
+def plan_at(cam, arm, at, across, width, bins, to, pile=False):
+    """A plan for something at `at` (x, y in m), gripped across `across` where it is `width` wide.
+    pile: it lies on or among others, nobody knows how high: the fingers come down slowly from
+    PILE_TOP until they feel something, and shut there on what is between them."""
     at, across = np.asarray(at, float), np.asarray(across, float) / np.linalg.norm(across)
     if not 0.004 < width < 0.034:
         raise SystemExit("no plan: that is not a width the gripper is meant for (4 to 34 mm)")
@@ -134,9 +137,16 @@ def plan_at(cam, arm, at, across, width, bins, to):
         if miss > 0.0015:
             reasons.append("cannot point down over the brick")
             continue
-        down = follow(arm, at, at, c, wide, 0.08, 0.010, hover, 5)
-        feel = down and follow(arm, at, at, c, wide, 0.009, -0.007, down[-1], 16)
-        up = down and follow(arm, at, at, c, wide, 0.012, OVER, down[-1], 6)
+        if pile:
+            down = follow(arm, at, at, c, wide, 0.08, PILE_TOP, hover, 3)
+            feel = down and follow(arm, at, at, c, wide, PILE_TOP - PILE_STEP, -0.006, down[-1],
+                                   round((PILE_TOP + 0.006) / PILE_STEP) - 1)
+            top = feel and arm.reach(at, c, wide, OVER, q0=hover)
+            up = feel and top[1] <= 0.0015 and [hover, top[0]]  # straight up again from wherever it stopped
+        else:
+            down = follow(arm, at, at, c, wide, 0.08, 0.010, hover, 5)
+            feel = down and follow(arm, at, at, c, wide, 0.009, -0.007, down[-1], 16)
+            up = down and follow(arm, at, at, c, wide, 0.012, OVER, down[-1], 6)
         if not (down and feel and up):
             reasons.append("cannot go straight down to the brick")
             continue
@@ -158,23 +168,25 @@ def plan_at(cam, arm, at, across, width, bins, to):
         start = np.r_[START, wide]
         try:
             check.way("hover", [start, hover])
-            check.way("down", [hover, *down, *feel[:10]])
-            check.way("lift", [down[-1], *up])
+            check.way("down", [hover, *down, *(feel if pile else feel[:10])])
+            check.way("lift", [feel[-1] if pile else down[-1], *up])
             check.way("carry", [up[-1], over])
             check.way("into the bin", [over, *into], to)
             check.way("leave", [over, start])
         except SystemExit as e:
             reasons.append(str(e))
             continue
+        mid, loose = (feel[len(feel) // 2], 1.0) if pile else (feel[9], 0.15)
         def hold(qs):
             return [[*q[:5].tolist(), None] for q in qs]  # None: the gripper stays as it is
         return dict(joints=JOINTS, brick=at.tolist(), width=float(width), bin=target.drop.tolist(), stages=[
             dict(name="hover", kind="path", start=START.tolist(), points=[[*START.tolist(), wide], hover.tolist()], speed=0.4),
             dict(name="down", kind="path", start=hover[:5].tolist(), points=[q.tolist() for q in down], speed=0.25),
-            dict(name="feel", kind="feel", start=down[-1][:5].tolist(), points=[q.tolist() for q in feel], speed=0.15),
-            dict(name="grip", kind="grip", start=feel[9][:5].tolist(), loose=0.15, touch=float(touch),
+            dict(name="feel", kind="feel", start=down[-1][:5].tolist(), points=[q.tolist() for q in feel], speed=0.15,
+                 skip=3 if pile else 0),
+            dict(name="grip", kind="grip", start=mid[:5].tolist(), loose=loose, touch=float(touch),
                  least=float(max(arm.lo[5], touch - 0.40)), speed=0.4),
-            dict(name="lift", kind="path", start=feel[9][:5].tolist(), loose=0.15, points=hold(up), speed=0.25),
+            dict(name="lift", kind="path", start=mid[:5].tolist(), loose=loose, points=hold(up), speed=0.25),
             dict(name="carry", kind="path", start=up[-1][:5].tolist(), points=hold([over]), speed=0.4),
             dict(name="lower", kind="path", start=over[:5].tolist(), points=hold(into), speed=0.25),
             dict(name="let_go", kind="open", start=into[-1][:5].tolist(), to=float(wide), speed=0.6),
