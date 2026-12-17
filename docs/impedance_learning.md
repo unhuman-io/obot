@@ -138,12 +138,26 @@ the same container (`docker/learn/Dockerfile`, the repository mounted at `/obot`
 `/data` = `~/obot-data`). For the GPU in the container the host needs the NVIDIA Container
 Toolkit; WSL has it, the 5080 PC does not yet (installing it needs sudo there).
 
-**Isaac Lab.** The same task as an Isaac Lab environment, from the URDF, with the same
-servo model as an actuator class and the same observation and action code (`arm.py`).
-Isaac Lab runs thousands of arms on the GPU, which matters once pieces are in the scene.
-It needs the 5080 PC's GPU in a container (NVIDIA's Isaac Lab image; Isaac Sim 5.1 with
-Isaac Lab 2.3, or Isaac Sim 6 with the Isaac Lab 3 beta). MuJoCo Warp is the other GPU
-route, with this exact MJCF model; it is installed in the container to try.
+**Isaac Lab** (`ml/impedance/isaac/`, Isaac Lab 3.0.0 in NVIDIA's container): the same sweep
+for thousands of arms on the GPU, on MuJoCo Warp or PhysX (`--engine`), with the same
+controller, servo and bus model (`batch.py`, held to the numpy originals by
+`test_batch.py`), observations, reward and network. So a policy trained in any of the three
+simulators runs in the others and on the robot, and how it does in one it was not trained
+in says something about how it will do on the real arm. On the 5080 with 4096 arms, beside
+a CPU training run: 41000 steps a second on MuJoCo Warp, 27000 on PhysX.
+
+```
+docker/learn/run.sh python isaac/make_asset.py /data/impedance/so101_isaac       # the arm, once
+export ACCEPT_EULA=Y        # NVIDIA's license for Isaac Sim, see run.sh
+ml/impedance/isaac/run.sh convert /data/impedance/so101_isaac                    # to USD, once
+ml/impedance/isaac/run.sh check.py --engine isaacsim_physx                       # is it the same arm?
+ml/impedance/isaac/run.sh train.py --space task --engine newton_mjwarp --out /data/impedance/NAME
+ml/impedance/isaac/run.sh train.py --space task --engine isaacsim_physx --play /data/impedance/NAME
+```
+
+What it leaves out against `sim.py`: links' lengths and angles are as configured (the joints'
+zeros still vary), and friction, masses and armature are drawn once for each arm, not per
+episode.
 
 ## Before it runs on r1
 

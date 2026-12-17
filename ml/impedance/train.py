@@ -22,13 +22,13 @@ import numpy as np
 import torch
 from torch import nn
 
-import sim
-
 
 # --- environments in worker processes -------------------------------------------------------
 
 
 def _worker(conn, n, space, seed, task):
+    import sim
+
     env = sim.VecEnv(n, space, seed, task=task)
     while True:
         cmd, arg = conn.recv()
@@ -41,7 +41,11 @@ def _worker(conn, n, space, seed, task):
 
 
 class ProcVecEnv:
-    def __init__(self, workers: int, per: int, space: str, seed: int, task: str = "touch"):
+    """What ppo() trains on: n environments, reset() gives their observations, step(actions)
+    observations, rewards, whether an episode ended, and {figure: [one for each that ended]}."""
+
+    def __init__(self, workers: int, per: int, space: str, seed: int, task: str, device: str):
+        self.device = device
         ctx = mp.get_context("spawn")
         self.conns, self.procs, self.per = [], [], per
         for w in range(workers):
@@ -55,14 +59,19 @@ class ProcVecEnv:
     def reset(self):
         for c in self.conns:
             c.send(("reset", None))
-        return np.concatenate([c.recv() for c in self.conns])
+        return torch.tensor(np.concatenate([c.recv() for c in self.conns]), device=self.device)
 
     def step(self, actions):
+        actions = actions.cpu().numpy()
         for i, c in enumerate(self.conns):
             c.send(("step", actions[i * self.per:(i + 1) * self.per]))
         out = [c.recv() for c in self.conns]
-        return (np.concatenate([o[0] for o in out]), np.concatenate([o[1] for o in out]),
-                np.concatenate([o[2] for o in out]), sum((o[3] for o in out), []))
+        logs = {}
+        for o in out:
+            for info in o[3]:
+                for k, x in info.get("log", {}).items():
+                    logs.setdefault(k, []).append(x)
+        return *(torch.tensor(np.concatenate([o[i] for o in out]), device=self.device) for i in range(3)), logs
 
     def close(self):
         for c in self.conns:
@@ -138,42 +147,36 @@ def export_onnx(agent: Agent, path: Path):
 # --- PPO -----------------------------------------------------------------------------------
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--space", choices=["joint", "task"], default="joint")
-    ap.add_argument("--task", choices=list(sim.TASKS), default="touch")
-    ap.add_argument("--steps", type=float, default=5e6)
-    ap.add_argument("--workers", type=int, default=max(1, mp.cpu_count() - 1))
-    ap.add_argument("--envs-per-worker", type=int, default=8)
-    ap.add_argument("--horizon", type=int, default=64)
-    ap.add_argument("--epochs", type=int, default=5)
-    ap.add_argument("--minibatches", type=int, default=4)
+def add_ppo_args(ap, steps: float, horizon: int, epochs: int, minibatches: int):
+    ap.add_argument("--steps", type=float, default=steps)
+    ap.add_argument("--horizon", type=int, default=horizon)
+    ap.add_argument("--epochs", type=int, default=epochs)
+    ap.add_argument("--minibatches", type=int, default=minibatches)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--gamma", type=float, default=0.98)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--ent", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    ap.add_argument("--out", type=Path, required=True)
-    args = ap.parse_args()
-    args.out = args.out.expanduser()
-    args.out.mkdir(parents=True, exist_ok=True)
-    torch.manual_seed(args.seed)
+    ap.add_argument("--out", type=Path)
 
-    env = ProcVecEnv(args.workers, args.envs_per_worker, args.space, args.seed, args.task)
-    Task = sim.TASKS[args.task]
-    N, T, dev = env.n, args.horizon, args.device
-    agent = Agent(Task.obs_dim, Task.act_dim, Task.priv_dim).to(dev)
+
+def ppo(env, agent: Agent, args, about: dict, device: str):
+    """Trains agent on env and writes the best policy to args.out: policy.pt, policy.onnx, log.csv
+    and `about` as <key>.txt files (space, task), which is all the other programs need."""
+    out = args.out.expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    N, T, dev = env.n, args.horizon, device
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
-    obs = torch.tensor(env.reset(), device=dev)
+    obs = env.reset()
+    act_dim = agent.log_std.shape[0]
     buf = {k: torch.zeros((T, N) + s, device=dev) for k, s in
-           [("obs", (Task.obs_dim + Task.priv_dim,)), ("act", (Task.act_dim,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ())]}
-    log = open(args.out / "log.csv", "w", newline="")
+           [("obs", (obs.shape[1],)), ("act", (act_dim,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ())]}
+    log = open(out / "log.csv", "w", newline="")
     w = csv.writer(log)
-    ep_ret, ret_hist, hist = np.zeros(N), [], {}
-    step, t0, it = 0, time.time(), 0
-    best = -1e9
+    ep_ret, ret_hist, hist = torch.zeros(N, device=dev), [], {}
+    recent = max(200, N)  # episodes the figures are averaged over
+    step, t0, it, best, said = 0, time.time(), 0, -1e9, 0.0
     while step < args.steps:
         with torch.no_grad():
             agent.see(obs)
@@ -181,16 +184,14 @@ def main():
                 d, v = agent.dist(obs)
                 a = d.sample()
                 buf["obs"][t], buf["act"][t], buf["logp"][t], buf["val"][t] = obs, a, d.log_prob(a).sum(-1), v
-                o, r, dn, infos = env.step(a.cpu().numpy())
-                ep_ret += r
-                for i in np.flatnonzero(dn):
-                    ret_hist.append(ep_ret[i])
-                    ep_ret[i] = 0
-                    for k, x in infos[i].get("log", {}).items():
-                        hist.setdefault(k, []).append(x)
-                buf["rew"][t] = torch.tensor(r, device=dev)
-                buf["done"][t] = torch.tensor(dn, device=dev, dtype=torch.float32)
-                obs = torch.tensor(o, device=dev)
+                obs, rew, dn, logs = env.step(a)
+                ep_ret += rew
+                if logs:
+                    ret_hist = (ret_hist + ep_ret[dn].tolist())[-recent:]
+                    ep_ret[dn] = 0
+                    for k, x in logs.items():
+                        hist[k] = (hist.get(k, []) + x)[-recent:]
+                buf["rew"][t], buf["done"][t] = rew, dn.float()
             _, last_v = agent.dist(obs)
             adv = torch.zeros_like(buf["rew"])
             gae = torch.zeros(N, device=dev)
@@ -203,12 +204,11 @@ def main():
             ret = adv + buf["val"]
         b = {k: v.reshape((T * N,) + v.shape[2:]) for k, v in buf.items()}
         b_adv, b_ret = adv.reshape(-1), ret.reshape(-1)
-        idx = np.arange(T * N)
         mb = T * N // args.minibatches
         for _ in range(args.epochs):
-            np.random.shuffle(idx)
+            idx = torch.randperm(T * N, device=dev)
             for s in range(0, T * N, mb):
-                j = torch.tensor(idx[s:s + mb], device=dev)
+                j = idx[s:s + mb]
                 d, v = agent.dist(b["obs"][j])
                 logp = d.log_prob(b["act"][j]).sum(-1)
                 ratio = (logp - b["logp"][j]).exp()
@@ -226,23 +226,45 @@ def main():
             p["lr"] = args.lr * max(0.1, 1 - step / args.steps)
         it += 1
         if it % 5 == 0 and ret_hist:
-            R = float(np.mean(ret_hist[-200:]))
-            row = {"step": step, "return": R, **{k: float(np.mean(v[-200:])) for k, v in sorted(hist.items())}, "fps": step / (time.time() - t0)}
+            R = float(np.mean(ret_hist))
+            row = {"step": step, "return": R, **{k: float(np.mean(v)) for k, v in sorted(hist.items())}, "fps": step / (time.time() - t0)}
             if log.tell() == 0:
                 w.writerow(row)
             w.writerow([f"{x:.4g}" for x in row.values()])
             log.flush()
-            print(" ".join(f"{h}={x:.4g}" for h, x in row.items()), flush=True)
+            if time.time() - said > 10:
+                said = time.time()
+                print(" ".join(f"{h}={x:.4g}" for h, x in row.items()), flush=True)
             if R > best:
                 best = R
-                torch.save(agent.state_dict(), args.out / "policy.pt")
-    torch.save(agent.state_dict(), args.out / "last.pt")
-    agent.load_state_dict(torch.load(args.out / "policy.pt"))
-    export_onnx(agent, args.out / "policy.onnx")
-    (args.out / "space.txt").write_text(args.space + "\n")
-    (args.out / "task.txt").write_text(args.task + "\n")
+                torch.save(agent.state_dict(), out / "policy.pt")
+    torch.save(agent.state_dict(), out / "last.pt")
+    for k, v in about.items():
+        (out / f"{k}.txt").write_text(v + "\n")
+    agent.load_state_dict(torch.load(out / "policy.pt"))
+    export_onnx(agent, out / "policy.onnx")
+    print("wrote", out / "policy.onnx", flush=True)
+
+
+def main():
+    import sim
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--space", choices=["joint", "task"], default="joint")
+    ap.add_argument("--task", choices=list(sim.TASKS), default="touch")
+    ap.add_argument("--workers", type=int, default=max(1, mp.cpu_count() - 1))
+    ap.add_argument("--envs-per-worker", type=int, default=8)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    add_ppo_args(ap, steps=5e6, horizon=64, epochs=5, minibatches=4)
+    args = ap.parse_args()
+    if args.out is None:
+        ap.error("--out is needed")
+    torch.manual_seed(args.seed)
+    Task = sim.TASKS[args.task]
+    env = ProcVecEnv(args.workers, args.envs_per_worker, args.space, args.seed, args.task, args.device)
+    agent = Agent(Task.obs_dim, Task.act_dim, Task.priv_dim).to(args.device)
+    ppo(env, agent, args, {"space": args.space, "task": args.task}, args.device)
     env.close()
-    print("wrote", args.out / "policy.onnx")
 
 
 if __name__ == "__main__":
