@@ -118,7 +118,7 @@ def test_cartesian_mode_needs_arm_geometry_and_the_deadman():
 
 def so101():
     """r1's SO-101 as its configuration has it: joints that count the other way, an arm that turns, a gripper."""
-    import tomllib
+    from obot.config import tomllib  # (tomli, before Python 3.11)
 
     path = CONFIG.parent / "obot1_so101.toml"
     joints = [j for j in tomllib.loads(path.read_text())["joint"]]
