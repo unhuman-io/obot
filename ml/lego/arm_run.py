@@ -27,8 +27,8 @@ DT = 0.02  # s
 LAG, LAG_S = 0.20, 0.30  # rad, for s: something is in the way
 WARM = 58.0  # deg C (obot-rtd faults at 65)
 AT_START = 0.06  # rad
-TOUCH = 0.006  # rad, change of a joint's sag when the fingers stand on the floor
-BACK_OFF = 2  # steps of 1 mm up again from the touch
+TOUCH = 0.003  # rad, least change of a joint's sag that counts as standing on the floor
+BACK_OFF = 3  # steps up again from the touch (it is felt two or three steps late)
 SQUEEZE_LAG = 0.05  # rad the gripper stays behind: it has hold of something, or is shut
 SQUEEZE = 0.12  # rad further, for the fingers are flexible
 
@@ -136,18 +136,32 @@ class Runner:
         return "there"
 
     def feel(self, stage):
-        air = None
+        """Down a step at a time until a joint's sag is no longer what it was in the air.
+
+        Measured on r1 on 2026-12-17, 33 cm out, 1.5 mm steps: in the air the shoulder lift's sag goes
+        to and fro between 0.005 and 0.017 rad (the servo does not follow a small step at once), the
+        elbow's stays put to 0.0001 and the wrist's within 0.002 to 0.007. Standing on the floor the
+        wrist's rises 0.0018 a step from the first step on, the elbow's falls after three. So a joint
+        has touched when its sag is further from its middle value in the air than it ever strayed
+        there (and than 0.003), two steps running: closer in, where the elbow's sag goes to and fro
+        as well, a joint strays that far for one step. The air is all steps but the last three,
+        which may be on the floor."""
+        seen, before = [], np.zeros(3)
         for k, p in enumerate(stage["points"]):
             self.go(p, stage["speed"])
             self.wait(0.3)
             sag = self.sag()
-            if air is None or k <= stage.get("skip", 0):  # (setting off, a joint's friction turns round: not a touch)
-                air = sag
-                continue
-            if np.abs(sag - air).max() > TOUCH:
-                self.go(stage["points"][max(0, k - BACK_OFF)], stage["speed"])
-                self.wait(0.3)
-                return f"floor felt at step {k}, {BACK_OFF} mm up again"
+            air = np.array(seen[:-3] if len(seen) > 3 else seen[:1])
+            if len(air) and k > stage.get("skip", 0):
+                spread = air.max(0) - air.min(0)
+                off = sag - np.median(air, 0)
+                far = np.sign(off) * (np.abs(off) > np.maximum(TOUCH, spread * 0.75))
+                if np.any((far != 0) & (far == before)):  # twice running: in the air a joint strays for one step only
+                    self.go(stage["points"][max(0, k - BACK_OFF)], stage["speed"])
+                    self.wait(0.3)
+                    return f"floor felt at step {k}, {BACK_OFF} steps up again"
+                before = far
+            seen.append(sag)
         self.go(stage["points"][0], stage["speed"])
         raise Stopped("no floor felt where it should be: back up, nothing gripped")
 

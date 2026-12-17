@@ -183,7 +183,7 @@ def plan_at(cam, arm, at, across, width, bins, to, pile=False):
             dict(name="hover", kind="path", start=START.tolist(), points=[[*START.tolist(), wide], hover.tolist()], speed=0.4),
             dict(name="down", kind="path", start=hover[:5].tolist(), points=[q.tolist() for q in down], speed=0.25),
             dict(name="feel", kind="feel", start=down[-1][:5].tolist(), points=[q.tolist() for q in feel], speed=0.15,
-                 skip=3 if pile else 0),
+                 skip=6),
             dict(name="grip", kind="grip", start=mid[:5].tolist(), loose=loose, touch=float(touch),
                  least=float(max(arm.lo[5], touch - 0.40)), speed=0.4),
             dict(name="lift", kind="path", start=mid[:5].tolist(), loose=loose, points=hold(up), speed=0.25),

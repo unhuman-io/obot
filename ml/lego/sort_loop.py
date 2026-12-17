@@ -200,6 +200,31 @@ def recover(p: dict, failed: str) -> None:
         goto([over, START], 0.3)
 
 
+_seeing = None
+
+
+def seen_off(folder: Path, pics: str, r: dict) -> None:
+    """Where the camera sees the finger tips against where the joint angles put them, 1 cm over the
+    piece. Only written down so far: to see how far off the arm is from place to place."""
+    global _seeing
+    try:
+        import cv2
+        if _seeing is None:
+            import find
+            import real
+            import tips
+            _seeing = find, tips, real.camera(), real.Arm()
+        find, tips, cam, arm = _seeing
+        subprocess.run(["curl", "-s", "-m", "6", "-o", str(folder / "down.jpg"), CAMERA], check=False)
+        got = tips.off(find.load(pics), cv2.imread(str(folder / "down.jpg")), cam, arm, np.array(r["q"], float))
+        if got is None:
+            log("  fingers not made out in the picture")
+        else:
+            log(f"  hand seen {got[0][0] * 1000:+.1f}, {got[0][1] * 1000:+.1f} mm (x, y) from where the joints put it, by {got[1]} finger(s)")
+    except Exception as e:  # noqa: BLE001
+        log("  could not look at the fingers:", e)
+
+
 def one_round(o, n: int, misses: list, last: dict) -> str:
     """One look and one try. Whether the try before took its piece away is seen in this look:
     the gripper does not always feel a small piece, so the whole way to the bin is gone every time."""
@@ -241,6 +266,8 @@ def one_round(o, n: int, misses: list, last: dict) -> str:
         ok, r = stage(name)
         log(f"  {name}: {r.get('result', '?')}")
         why = str(r.get("result"))
+        if ok and name == "down" and not p.get("pile"):
+            seen_off(folder, pics, r)
         if not ok and name == "grip" and "without meeting" in why:
             continue  # it may hold a small piece all the same: on to the bin
         if not ok:
