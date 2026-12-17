@@ -99,6 +99,34 @@ def not_floor(view) -> np.ndarray:
     return m | np.r_[False, stats[1:, cv2.CC_STAT_AREA] < 1500][label]
 
 
+def moved(before, now, lens: Lens):
+    """How floor points of the picture `before` are to be turned and shifted to be where they are in
+    `now` (robot frame: the base has moved the other way): a 2 x 3 matrix, and how many of the
+    floor's flecks say so. None if too few do."""
+    sift = cv2.SIFT_create(6000, contrastThreshold=0.02)
+    seen = []
+    for bgr in (before, now):
+        view = even(bgr)
+        k, d = sift.detectAndCompute(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY), None)
+        px = np.array([q.pt for q in k]) + 0.5
+        p = lens.cam.on_plane(px, 0.0)[:, :2]
+        ok = (np.linalg.norm(p - lens.cam.pos[:2], axis=1) < 0.7) & (lens.cam.ray(px)[:, 2] < -0.1)
+        seen.append((p[ok], d[ok]))
+    (pa, da), (pb, db) = seen
+    pairs = [a for a, b in cv2.BFMatcher().knnMatch(da, db, k=2) if a.distance < 0.75 * b.distance]
+    if len(pairs) < 20:
+        return None
+    a, b = pa[[m.queryIdx for m in pairs]], pb[[m.trainIdx for m in pairs]]
+    m, good = cv2.estimateAffinePartial2D(a, b, method=cv2.RANSAC, ransacReprojThreshold=0.004, maxIters=5000)
+    if m is None or good.sum() < 20 or abs(np.hypot(m[0, 0], m[1, 0]) - 1) > 0.02:
+        return None
+    good = good.ravel().astype(bool)
+    ca, cb = a[good].mean(0), b[good].mean(0)  # the same without a change of size
+    u, _, vt = np.linalg.svd((a[good] - ca).T @ (b[good] - cb))
+    r = vt.T @ np.diag([1, np.sign(np.linalg.det(vt.T @ u.T))]) @ u.T
+    return np.column_stack([r, cb - r @ ca]), int(good.sum())
+
+
 @dataclass
 class Piece:
     at: np.ndarray  # x, y, m

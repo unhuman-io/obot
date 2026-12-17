@@ -39,3 +39,22 @@ def test_no_finger_comes_down_on_another_piece():
     beside = [0.252, -0.04, 0.010, 0.010, 0.0, 0.0096]  # 4 mm off its long side, toward the camera
     (p,), _, _ = find.find(scene((b, (40, 40, 200)), (beside, (200, 60, 40))), seen_at(b), LENS)
     assert 0 not in p.ways()
+
+
+def test_the_floor_tells_how_the_base_moved():
+    rng = np.random.default_rng(0)
+    flecks = np.column_stack([rng.uniform(0.15, 0.7, 500), rng.uniform(-0.35, 0.45, 500)])
+    size, turn = rng.uniform(0.001, 0.004, (500, 2)), rng.uniform(0, 180, 500)
+    a = np.radians(12)
+    m = np.array([[np.cos(a), -np.sin(a), 0.03], [np.sin(a), np.cos(a), -0.05]])
+
+    def picture(p, more):
+        im = np.full((find.H, find.W, 3), 125, np.uint8)
+        for (x, y), (u, v), t in zip(p, size, turn + more, strict=True):
+            c, s = np.cos(np.radians(t)), np.sin(np.radians(t))
+            q = [[x + i * u * c - j * v * s, y + i * u * s + j * v * c, 0] for i, j in ((1, 1), (1, -1), (-1, -1), (-1, 0.3))]
+            cv2.fillConvexPoly(im, np.round(real.camera().project(q) * 16).astype(np.int32), (200, 200, 200), cv2.LINE_AA, 4)
+        return im
+
+    got, n = find.moved(picture(flecks, 0), picture(flecks @ m[:, :2].T + m[:, 2], 12), LENS)
+    assert n > 50 and np.allclose(got, m, atol=2e-3)
