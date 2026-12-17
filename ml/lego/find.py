@@ -140,8 +140,14 @@ class Piece:
     fits: float = 0.0  # how well its box covers what is seen of it
 
     def ways(self) -> list[int]:
-        """Which of its two sides the fingers could close across, the narrower first."""
-        return [i for i in (0, 1) if self.alone and self.free[i] > 0.95 and 0.004 < self.sides[i] < 0.034]
+        """Which of its two sides the fingers could close across, the narrower first. About as wide
+        as deep, the one that is sideways in the picture first: there the camera sees how the
+        fingers stand to it; how far away they are it tells only roughly."""
+        ways = [i for i in (0, 1) if self.alone and self.free[i] > 0.95 and 0.004 < self.sides[i] < 0.034]
+        if abs(self.sides[0] - self.sides[1]) < 0.005:
+            away = self.at - np.array(real.CAMERA["pos"][:2])
+            ways.sort(key=lambda i: abs(self.closing[i] @ away))
+        return ways
 
 
 def _grown(mask, size) -> np.ndarray:
