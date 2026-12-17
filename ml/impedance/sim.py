@@ -147,6 +147,13 @@ class Servos:
 OBS_DIM = armlib.OBS_DIM
 
 
+def closeness(d: float) -> float:
+    """1 at the goal. The wide part leads there from across the workspace, the narrow one
+    pays for the last millimetres (the narrow one alone is flat from 10 cm away: the first
+    policies trained on it never found the goals on the floor)."""
+    return float(0.5 * np.exp(-d / 0.1) + 0.5 * np.exp(-d / 0.01))
+
+
 class TouchEnv:
     """One arm, the touch task. step() takes a policy action in [-1, 1]^8."""
 
@@ -273,11 +280,11 @@ class TouchEnv:
         if self.press:
             dxy = np.linalg.norm(x[:2] - self.goal[:2])
             dz = max(0.0, x[2] - self.floor_z - 0.005)
-            r_pos = np.exp(-(dxy + dz) / 0.02)
-            r_force = np.exp(-abs(f - self.force_goal) / 0.5) if f > 0.05 else 0.0
-            r = r_pos + r_force * r_pos
+            r_pos = closeness(dxy + dz)
+            r_force = np.exp(-abs(f - self.force_goal) / 1.0) if f > 0.05 else 0.0
+            r = r_pos + r_force * r_pos - 0.1 * max(0.0, f - self.force_goal - 1.0)
         else:
-            r_pos = np.exp(-np.linalg.norm(x - self.goal[:3]) / 0.02)
+            r_pos = closeness(np.linalg.norm(x - self.goal[:3]))
             r = 2 * r_pos - 0.2 * f
         r += 0.1 * np.exp(-abs(pitch - self.goal[3]) / 0.2)
         r -= 0.05 * float(np.sum((a - self.prev_a) ** 2))
