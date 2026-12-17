@@ -191,7 +191,6 @@ class Servos:
         return np.where(self.play * np.sign(self.tau_out) >= self.backlash / 2, self.tau_out, 0.0)
 
 
-OBS_DIM = armlib.OBS_DIM
 
 
 def closeness(d: float) -> float:
@@ -204,7 +203,9 @@ def closeness(d: float) -> float:
 class TouchEnv:
     """One arm, the touch task. step() takes a policy action in [-1, 1]^8."""
 
-    obs_dim, act_dim = armlib.OBS_DIM, armlib.ACTION_DIM
+    act_dim = armlib.ACTION_DIM
+    obs_dim = armlib.with_history(armlib.OBS_DIM, 4, act_dim)
+    priv_dim = 42
 
     def __init__(self, space: str = "joint", seed: int = 0, dr: DomainRandom | None = None, base_model=None):
         self.model = copy.deepcopy(base_model) if base_model is not None else arm_model()
@@ -235,6 +236,8 @@ class TouchEnv:
                            for b, t in zip(self.jaws, armlib.jaw_tips(self.arm, np.zeros(4), 0.0), strict=True)]
         start = self._start_q()
         self.start = start
+        self.history = armlib.History()
+        self.forces = np.zeros(2)  # on the floor, each jaw's tip, in the last policy step
         self.impedance = np.array([True] * 4 + [False] * 2)
         self.held = np.array([0.0, 0.0])  # wrist roll, gripper (closed)
         self.prev_a = np.zeros(armlib.ACTION_DIM)
@@ -282,6 +285,8 @@ class TouchEnv:
         m.geom_solref[self.floor, 0] = r.uniform(*dr.floor_time)
         self.bias = r.uniform(-dr.zero, dr.zero, size=n)
         self.bias[4] = 0.0
+        self.history.reset()
+        self.forces = np.zeros(2)
         mujoco.mj_setConst(m, self.data)
         mujoco.mj_resetData(m, self.data)
 
@@ -345,8 +350,21 @@ class TouchEnv:
 
     def obs(self):
         s = self.servos
-        return armlib.observe(self.arm, self.space, s.meas_q[:4], s.meas_qd[:4], s.meas_i[:4], self.goal, self.press,
-                              self.force_goal, self.prev_a)
+        now = s.meas_q[:4], s.meas_qd[:4], s.meas_i[:4]
+        return np.concatenate([armlib.observe(self.arm, self.space, *now, self.goal, self.press, self.force_goal, self.prev_a),
+                               self.history.add(*now, self.prev_a)])
+
+    def privileged(self) -> np.ndarray:
+        """What only the simulation knows: for the critic while training, never for the policy."""
+        s, d, m = self.servos, self.data, self.model
+        tips = self.true_tips()
+        high = np.array([t[2] - self.floor_at(t) for t in tips])
+        return np.concatenate([
+            high / 0.02, np.exp(-np.maximum(high, 0) / 0.003), self.forces / 3.0,
+            d.qvel[self.dadr] * 0.5, self.bias / 0.03, np.log(s.k / K_NOMINAL), m.dof_frictionloss[self.dadr] * 10,
+            (s.goal - s.meas_q) * 20, [(self.floor_true - self.floor_z) / 0.005], self.floor_slope / 0.02,
+            [m.geom_friction[self.floor, 0], m.geom_solref[self.floor, 0] * 100, self.steps / self.max_steps],
+        ]).astype(np.float32)
 
     def step(self, a):
         m, d, s = self.model, self.data, self.servos
@@ -380,6 +398,7 @@ class TouchEnv:
         if self.press:
             dxy = np.linalg.norm(x[:2] - self.goal[:2])
             tips = self.true_tips()
+            self.forces[:] = f / 2
             dz = max(0.0, min(t[2] - self.floor_at(t) for t in tips) - 0.002)
             r_pos = closeness(dxy + dz)
             r_force = 0.5 + 0.5 * np.exp(-abs(f - self.force_goal)) if f > 0.05 else 0.0
@@ -408,7 +427,8 @@ class SweepEnv(TouchEnv):
     upright and forward as it closes. Wrist roll stays at 0 (the jaws open in the arm's plane).
     Where the floor is and what the joints' zeros are it only knows roughly (DomainRandom)."""
 
-    obs_dim, act_dim = armlib.SWEEP_OBS_DIM, armlib.SWEEP_ACTION_DIM
+    act_dim = armlib.SWEEP_ACTION_DIM
+    obs_dim = armlib.with_history(armlib.SWEEP_OBS_DIM, 5, act_dim)
     HOLD_S = 0.4  # after closing
     TIP_SIZE = 0.02  # m: a floor contact farther than this from a jaw's tip is not the tip's
 
@@ -469,7 +489,9 @@ class SweepEnv(TouchEnv):
     def obs(self):
         s, t = self.servos, self.steps / armlib.POLICY_HZ
         i = self.meas
-        return armlib.observe_sweep(self.arm, self.space, self.gripper, s.meas_q[i], s.meas_qd[i], s.meas_i[i], self.goal, t, self.prev_a)
+        now = s.meas_q[i], s.meas_qd[i], s.meas_i[i]
+        return np.concatenate([armlib.observe_sweep(self.arm, self.space, self.gripper, *now, self.goal, t, self.prev_a),
+                               self.history.add(*now, self.prev_a)])
 
     def step(self, a):
         m, d, s, g = self.model, self.data, self.servos, self.goal
@@ -502,6 +524,7 @@ class SweepEnv(TouchEnv):
         high = np.array([max(x[2] - self.floor_at(x) - 0.002, 0) for x in tips])
         off = abs(q[5] - g.gripper_at(t))
         on = f > 0.05
+        self.forces = f
         # Touching at all earns half: with only the force to go by, policies hovered 1 mm up.
         press = np.where(on, 0.5 + 0.5 * np.exp(-np.abs(f - g.force)), 0.0)
         follow = np.exp(-off / 0.1)
@@ -524,23 +547,23 @@ class SweepEnv(TouchEnv):
 
 
 class VecEnv:
-    """N environments stepped one after another, each reset when its episode ends."""
+    """N environments stepped one after another, each reset when its episode ends. What it
+    hands out is the policy's observation followed by the critic's privileged one."""
 
     def __init__(self, n: int, space: str, seed: int = 0, dr: DomainRandom | None = None, task: str = "touch"):
         base = arm_model()
         self.envs = [TASKS[task](space, seed + i, dr, base) for i in range(n)]
 
     def reset(self):
-        return np.stack([e.reset() for e in self.envs])
+        return np.stack([np.r_[e.reset(), e.privileged()] for e in self.envs])
 
     def step(self, actions):
         obs, rew, done, infos = [], [], [], []
         for e, a in zip(self.envs, actions, strict=True):
             o, r, dn, info = e.step(a)
             if dn:
-                info["final_obs"] = o
                 o = e.reset()
-            obs.append(o)
+            obs.append(np.r_[o, e.privileged()])
             rew.append(r)
             done.append(dn)
             infos.append(info)

@@ -4,7 +4,7 @@
     python train.py --space task  --steps 5e6 --out ~/obot-data/impedance/task1
 
 The simulator runs on the CPU, in --workers processes of --envs-per-worker arms each; the
-network is small (two layers of 128) so it trains on the CPU or a GPU alike. Writes
+network is small (two layers of 256) so it trains on the CPU or a GPU alike. Writes
 policy.pt and policy.onnx (observation normalisation inside the graph: obs in, action
 mean out, no sampling) and a log of returns in log.csv. A small MLP like this one takes
 well under a millisecond on the Nano's CPU with onnxruntime.
@@ -91,24 +91,31 @@ class Normalizer(nn.Module):
         return torch.clamp((x - self.mean) / torch.sqrt(self.var + 1e-8), -10, 10)
 
 
-def mlp(i, o, h=128):
+def mlp(i, o, h=256):
     return nn.Sequential(nn.Linear(i, h), nn.ELU(), nn.Linear(h, h), nn.ELU(), nn.Linear(h, o))
 
 
 class Agent(nn.Module):
-    def __init__(self, obs_dim, act_dim):
+    """The policy sees the first obs_dim numbers, the critic also the priv_dim after them."""
+
+    def __init__(self, obs_dim, act_dim, priv_dim):
         super().__init__()
-        self.norm = Normalizer(obs_dim)
+        self.obs_dim = obs_dim
+        self.norm, self.norm_v = Normalizer(obs_dim), Normalizer(obs_dim + priv_dim)
         self.pi = mlp(obs_dim, act_dim)
-        self.v = mlp(obs_dim, 1)
+        self.v = mlp(obs_dim + priv_dim, 1)
         self.log_std = nn.Parameter(torch.full((act_dim,), -0.7))
         with torch.no_grad():
             self.pi[-1].weight.mul_(0.01)
             self.pi[-1].bias.zero_()
 
     def dist(self, obs):
-        x = self.norm(obs)
-        return torch.distributions.Normal(self.pi(x), self.log_std.exp()), self.v(x).squeeze(-1)
+        mean = self.pi(self.norm(obs[..., :self.obs_dim]))
+        return torch.distributions.Normal(mean, self.log_std.exp()), self.v(self.norm_v(obs)).squeeze(-1)
+
+    def see(self, obs):
+        self.norm.update(obs[:, :self.obs_dim])
+        self.norm_v.update(obs)
 
 
 class Deployed(nn.Module):
@@ -124,7 +131,7 @@ class Deployed(nn.Module):
 
 def export_onnx(agent: Agent, path: Path):
     m = Deployed(agent).cpu().eval()
-    torch.onnx.export(m, torch.zeros(1, agent.norm.mean.shape[0]), str(path), input_names=["obs"], output_names=["action"],
+    torch.onnx.export(m, torch.zeros(1, agent.obs_dim), str(path), input_names=["obs"], output_names=["action"],
                       dynamic_axes={"obs": {0: "n"}, "action": {0: "n"}}, opset_version=17, dynamo=False)
 
 
@@ -155,13 +162,13 @@ def main():
     torch.manual_seed(args.seed)
 
     env = ProcVecEnv(args.workers, args.envs_per_worker, args.space, args.seed, args.task)
-    obs_dim, act_dim = sim.TASKS[args.task].obs_dim, sim.TASKS[args.task].act_dim
+    Task = sim.TASKS[args.task]
     N, T, dev = env.n, args.horizon, args.device
-    agent = Agent(obs_dim, act_dim).to(dev)
+    agent = Agent(Task.obs_dim, Task.act_dim, Task.priv_dim).to(dev)
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
     obs = torch.tensor(env.reset(), device=dev)
     buf = {k: torch.zeros((T, N) + s, device=dev) for k, s in
-           [("obs", (obs_dim,)), ("act", (act_dim,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ())]}
+           [("obs", (Task.obs_dim + Task.priv_dim,)), ("act", (Task.act_dim,)), ("logp", ()), ("rew", ()), ("done", ()), ("val", ())]}
     log = open(args.out / "log.csv", "w", newline="")
     w = csv.writer(log)
     ep_ret, ret_hist, hist = np.zeros(N), [], {}
@@ -169,7 +176,7 @@ def main():
     best = -1e9
     while step < args.steps:
         with torch.no_grad():
-            agent.norm.update(obs)
+            agent.see(obs)
             for t in range(T):
                 d, v = agent.dist(obs)
                 a = d.sample()
@@ -215,6 +222,8 @@ def main():
                 nn.utils.clip_grad_norm_(agent.parameters(), 1.0)
                 opt.step()
         step += T * N
+        for p in opt.param_groups:
+            p["lr"] = args.lr * max(0.1, 1 - step / args.steps)
         it += 1
         if it % 5 == 0 and ret_hist:
             R = float(np.mean(ret_hist[-200:]))

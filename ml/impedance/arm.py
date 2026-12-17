@@ -405,3 +405,33 @@ def observe_sweep(arm: Arm, space, gripper: Gripper, q, qd, current, goal: Sweep
         [ref, (ref - qg) * 5, goal.force / 3.0, float(goal.closing(t))],
         prev_a,
     ]).astype(np.float32)
+
+
+# --- memory ---------------------------------------------------------------------------------
+
+HISTORY_FRAMES, HISTORY_STRIDE = 12, 3  # 0.72 s at the policy rate
+
+
+class History:
+    """The last 0.72 s of what was measured and done, every third policy step, newest first,
+    behind the observation. One moment does not tell where the floor is or how far off the
+    joints' zeros are; how the arm answered over the last moments does. Until there is that much
+    to look back on, the oldest frame is repeated."""
+
+    def __init__(self):
+        self.frames: list[np.ndarray] = []
+
+    def reset(self):
+        self.frames.clear()
+
+    def add(self, q, qd, current, action) -> np.ndarray:
+        """At every policy step, before the network runs. Returns the history's part of the input."""
+        f = np.concatenate([q, np.asarray(qd) * 0.5, np.asarray(current) * 0.5, action]).astype(np.float32)
+        self.frames.insert(0, f)
+        del self.frames[HISTORY_FRAMES * HISTORY_STRIDE + 1:]
+        last = len(self.frames) - 1
+        return np.concatenate([self.frames[min((i + 1) * HISTORY_STRIDE, last)] for i in range(HISTORY_FRAMES)])
+
+
+def with_history(obs_dim: int, joints: int, action_dim: int) -> int:
+    return obs_dim + HISTORY_FRAMES * (3 * joints + action_dim)

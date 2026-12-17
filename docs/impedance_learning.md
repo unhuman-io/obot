@@ -42,11 +42,18 @@ PWM in register 44). obot-rtd could run a torque loop there from the reported cu
 the bus rate. Worth trying once the goal-shift version is measured; the same policy
 interface (Impedance commands) stays.
 
-**Rates on the Nano.** The policy is a 34-in, 8-out MLP of two 128-wide layers (about 22k
-weights): well under a millisecond on the Nano's CPU with onnxruntime, so 50 Hz is limited
-by the bus, not the network. The runner (`run_policy.py`) is Python at 200 Hz; if its
-timing proves ragged on the Nano, the task-space coupling moves into obot-rtd (it needs a
-full stiffness matrix in the command: a layout change) or the runner into C++.
+**Rates on the Nano.** The policy is an MLP of two 256-wide layers on the present moment
+and the last 0.72 s. The first, smaller one (34 inputs, 128 wide) took 0.1 ms on the Nano's
+CPU with onnxruntime, so 50 Hz is limited by the bus, not the network. The runner
+(`run_policy.py`) is Python at 200 Hz; if its timing proves ragged on the Nano, it moves
+into C++, or its task-space part into obot-rtd.
+
+**Memory.** With the floor up to a centimetre from where the robot believes it is, one
+moment's measurements do not say whether the tips touch. Without memory the sweep kept both
+tips down for 72 % of the closing when the uncertainty was small and 31 % when it was as
+wide as it is now. So the policy also gets what it measured and did over the last 0.72 s
+(`arm.History`), and in training the critic, which never leaves the simulation, is told the
+truth (tip heights, forces, floor, errors).
 
 ## Two action spaces
 

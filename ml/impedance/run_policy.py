@@ -95,6 +95,7 @@ def main():
         gripper.reset(float(s["q"][g]))
     prev_a = np.zeros(armlib.SWEEP_ACTION_DIM if sweep else armlib.ACTION_DIM, np.float32)
 
+    history = armlib.History()
     every = int(round(armlib.IMPEDANCE_HZ / armlib.POLICY_HZ))
     period = 1.0 / armlib.IMPEDANCE_HZ
     t_next = time.monotonic()
@@ -113,6 +114,7 @@ def main():
                     obs = armlib.observe_sweep(arm, space, gripper, q5, qd, cur, goal, tick * period, prev_a)
                 else:
                     obs = armlib.observe(arm, space, q, qd, cur, goal, press, args.press, prev_a)
+                obs = np.concatenate([obs, history.add(q5, qd, cur, prev_a)])
                 t0 = time.perf_counter()
                 a = sess.run(None, {"obs": obs[None]})[0][0]
                 infer_ms.append(1000 * (time.perf_counter() - t0))

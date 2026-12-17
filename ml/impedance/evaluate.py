@@ -70,11 +70,14 @@ def stiff_sweep(env: sim.SweepEnv, _obs):
 
 
 def summary_sweep(name, res):
-    k = {n: np.array([r[n] for r in res]) for n in res[0]}
-    ok = (k["both_down"] > 0.9) & (k["middle_m"] < 0.015) & (k["grip_err"] < 0.1)
+    # An episode that faults before the closing begins has no figures but is a failure.
+    none = {"both_down": 0.0, "force_err_N": np.nan, "peak_N": np.nan, "middle_m": np.nan, "grip_err": np.nan, "fault": 1.0}
+    k = {n: np.array([r.get(n, v) for r in res]) for n, v in none.items()}
+    ok = (k["both_down"] > 0.9) & (k["middle_m"] < 0.015) & (k["grip_err"] < 0.1) & (k["fault"] == 0)
     print(f"{name:>8}: success {ok.mean():.0%}  both tips on the floor {k['both_down'].mean():.0%} of the closing  force error "
-          f"{np.median(k['force_err_N']):.2f} N  peak {np.median(k['peak_N']):.1f} N  middle off {np.median(k['middle_m']) * 1000:.1f} mm  "
-          f"gripper behind {np.median(k['grip_err']):.2f} rad")
+          f"{np.nanmedian(k['force_err_N']):.2f} N  peak {np.nanmedian(k['peak_N']):.1f} N  middle off {np.nanmedian(k['middle_m']) * 1000:.1f} mm  "
+          f"gripper behind {np.nanmedian(k['grip_err']):.2f} rad  "
+          f"faults {k['fault'].mean():.0%}")
 
 
 def summary(name, res):
