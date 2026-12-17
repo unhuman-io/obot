@@ -134,6 +134,14 @@ if [ $arch == "x86_64" ]; then
     fi
 
     sudo rm -f /etc/ld.so.conf.d/motor_gui.conf # this was a bad item, delete it for a while
+
+    # no crash dialog from ubuntu (apport) when motor_gui ends on a python error
+    for list in /etc/apport/report-ignore /etc/apport/blacklist.d; do
+        if [ -d $list ]; then
+            echo /usr/bin/motor_gui_lib/motor_gui_bin | sudo tee $list/motor_gui > /dev/null
+            break
+        fi
+    done
 fi
 
 if [ "${PYSTUBGEN}" == "1" ]; then
