@@ -9,7 +9,7 @@ from test_teleop import active_state, pad
 from obot.client import RobotInfo
 from obot.config import load
 from obot.kinematics import Planar3R
-from obot.teleop.mapper import TeleopMapper
+from obot.teleop.mapper import GamepadState, TeleopMapper
 
 ARM = Planar3R((0.25, 0.22, 0.1308), (math.pi / 2, 0, 0), (-1.78, -0.087, -1.658), (0.733, 3.229, 1.431))
 
@@ -226,8 +226,40 @@ def test_the_so101_goes_home():
     stopped = q.copy()
     out, _ = follow(pad(lb=1), 0.5)
     assert not out.homing and q == pytest.approx(stopped)
-    out, _ = follow(pad(lb=1, a=1), 5.0)
-    assert q[2:7] == pytest.approx(home, abs=1e-3) and q[7] == pytest.approx(-0.18)
+    while np.abs(q[2:7] - home).max() > 1e-3:
+        out, heights = follow(pad(lb=1, a=1), 0.02)
+    assert out.homing.startswith("arm") and q[7] == pytest.approx(-0.18)
+    follow(pad(lb=1, a=1), 0.8)
+    assert q[2:7] == pytest.approx(home, abs=1e-3)                       # a moment to let go in
+    for pause in (0.02, 0.5):                                            # held on, and let go and pressed again
+        follow(pad(lb=1), pause)
+        out, heights = follow(pad(lb=1, a=1), 1.0)
+    out, heights = follow(pad(lb=1, a=1), 2.5)
+    assert out.homing == "arm at its starting position" and q[7] == pytest.approx(-0.18)
+    reach, z, pitch = mapper.kinematics.fk(q[3:6])
+    # in the robot's middle (the arm stands 0.101 m to the right of it), pointing down, 0.10 m up
+    assert (reach + 0.0304) * np.sin(-q[2]) == pytest.approx(0.101, abs=2e-3)
+    assert pitch == pytest.approx(-np.pi / 2, abs=0.01) and 0.2375 + z == pytest.approx(0.10, abs=2e-3)
+    follow(GamepadState(unheard=True), 1.0)                              # the page was not heard from for a while,
+    out, _ = follow(pad(lb=1, a=1), 0.5)                                 # with the button held: not let go of
+    assert out.homing == "arm at its starting position"
     follow(pad(lb=1), 0.1)
-    _, heights = follow(pad(lb=1, a=1), 1.0)                             # home already: it stays
-    assert max(heights) - min(heights) < 1e-3
+    out, _ = follow(pad(lb=1, a=1), 0.5)                                 # let go and pressed: home again
+    assert out.homing == "arm going home"
+
+
+def test_the_arm_goes_out_at_once_when_it_is_limp_at_home():
+    mapper, _ = so101()
+    q = np.array([0, 0, -0.23, -1.79, 1.185, 1.408, 0.017, 0.1], np.float32)    # as r1's lay on 2026-12-16
+    out = mapper.step(pad(lb=1, a=1), active_state(q), 0.02)
+    assert out.homing == "arm going to its starting position"
+
+
+def test_holding_the_arm_home_buttons_is_not_taken_for_a_lost_controller():
+    from obot.teleop.mapper import InputWatch
+
+    watch = InputWatch(5.0)
+    for pressed, seconds in ((pad(lb=1, a=1), 12.0), (pad(lb=1, up=1), 4.0)):
+        watch.filter(pad(), 0.0)
+        watch.filter(pressed, 0.0)
+        assert not watch.filter(pressed, seconds).neutral() and watch.filter(pressed, seconds + 4).neutral()

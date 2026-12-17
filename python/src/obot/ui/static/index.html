@@ -53,7 +53,7 @@
   dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
   .keys { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; color: var(--muted); font-size: 13px; }
   .keys b { color: var(--ink); font-weight: 600; }
-  #model { width: 100%; height: 360px; }
+  #model, #arm-view { width: 100%; height: 360px; }
   #model.world { height: 460px; }
   h2 .tools { float: right; text-transform: none; letter-spacing: 0; }
   h2 .tools button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
@@ -65,7 +65,7 @@
   #plan.armed { cursor: crosshair; }
   .simcam { width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; overflow: hidden; }
   .simcam canvas { display: block; width: 100%; height: 100%; }
-  #model canvas { display: block; border-radius: 6px; }
+  #model canvas, #arm-view canvas { display: block; border-radius: 6px; }
   #banner { display: none; padding: 8px 16px; background: var(--bad); color: #fff; }
   #plots { position: relative; }
   .plot-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 8px; font-size: 13px; }
@@ -118,7 +118,7 @@
   <span id="battery-pill" class="pill" title="The battery, estimated from the motor boards' voltage" style="display:none"></span>
   <span class="spacer"></span>
   <span id="operator" class="muted"></span>
-  <button id="arm-home" style="display:none" title="Hold it down: the arm goes up, in and folds, where it can be switched off. Letting go stops it. The gripper stays as it is.">Arm home (hold)</button>
+  <button id="arm-home" style="display:none" title="Hold it down: the arm goes up, in and folds, where it can be switched off; held on, it goes out to its starting position. From home it goes there at once. Letting go stops it. The gripper stays as it is.">Arm home (hold)</button>
   <button data-request="enable">Enable</button>
   <button data-request="disable">Disable</button>
   <button data-request="clear_faults">Clear faults</button>
@@ -144,6 +144,11 @@
       </span></h2>
     <div id="model"></div>
     <p id="world-note" class="muted"></p>
+  </section>
+  <section id="arm-section" style="display:none">
+    <h2>Arm: where it is, and where it is told to be</h2>
+    <div id="arm-view"></div>
+    <p id="arm-note" class="muted"></p>
   </section>
   <section id="plan-section" style="display:none">
     <h2>Map from above</h2>
@@ -178,7 +183,7 @@
         <b>hold LB</b><span>deadman: nothing moves without it</span>
         <b>left stick</b><span>drive and turn; RT goes faster</span>
         <b>right stick, D-pad</b><span>move the selected arm joints; RB selects the next group</span>
-        <b>A (hold)</b><span>with LB: the arm goes home and folds, the gripper stays as it is; letting go stops it</span>
+        <b>A (hold)</b><span>with LB: the arm goes home and folds; held on, it goes out to its starting position (from home at once). The gripper stays as it is; letting go stops it</span>
         <b>Start / B</b><span>enable / disable</span>
         <b>Back / Y</b><span>clear faults / emergency stop</span>
         <b>X</b><span>move the hand instead of the joints, and back: right stick is X (forward / back) and Y (along the wheels' axis), D-pad up / down is Z, D-pad left / right closes / opens the gripper; after RB left / right rolls and pitches the hand (always, on an arm that cannot turn)</span>
@@ -244,6 +249,13 @@ function showInfo(next) {
     import("/static/model.js").then((m) => m.show($("model"), query, simCameras, { model: info.model, world: info.world }))
       .then((view) => { window.obotModel = view; })
       .catch((e) => { $("model").textContent = "3D view unavailable: " + e; });
+  }
+  if (info.model && info.arm_joints.length && !window.obotArmRequested) {
+    window.obotArmRequested = true;
+    $("arm-section").style.display = "";
+    import("/static/model.js").then((m) => m.showArm($("arm-view"), query, info.arm_joints.map((i) => info.joints[i])))
+      .then((view) => { window.obotArm = view; })
+      .catch((e) => { $("arm-view").textContent = "3D view unavailable: " + e; });
   }
   if (window.obotPlots) window.obotPlots.setCatalogue(info.plot_signals || [], info.plot_rates || []);
   const cams = $("cameras");
@@ -412,6 +424,7 @@ window.addEventListener("resize", () => { if (battery) drawBattery(); });
 function showState(s) {
   if (s.battery) showBattery(s.battery);
   if (s.world && s.world.correction) odomCorrection = s.world.correction;
+  if (window.obotArm && s.q) text("arm-note", window.obotArm.setJoints(info.joints, s.q, s.q_cmd, s.joints.map((j) => j.mode)));
   if (window.obotModel && s.q) window.obotModel.setJoints(info.joints, s.q, s.odom ? inMap(s.odom) : s.odom);
   if (window.obotModel && window.obotModel.world && s.world) {
     window.obotModel.world.setCameras(s.world.cameras);
@@ -426,7 +439,7 @@ function showState(s) {
   if (s.nav !== undefined) showNav(s.nav);
   if (s.odom) { plan.pose = inMap(s.odom); drawPlan(); }
   if (s.status) {
-    text("operator", (s.status.homing ? "arm going home  " : "") + (s.status.cartesian ? "moving the hand (X: joints)" +
+    text("operator", (s.status.homing ? s.status.homing + "  " : "") + (s.status.cartesian ? "moving the hand (X: joints)" +
                       (s.status.sideways ? ", sideways: " + s.status.sideways + " (RB changes)" : "") + "  " : "") +
          (s.status.operator ? "operator: " + s.status.operator + (s.status.moving ? " (moving)" : "") : ""));
     const banner = $("banner");

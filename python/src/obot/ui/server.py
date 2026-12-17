@@ -785,7 +785,7 @@ class UiServer:
                                        float(state["base_omega"]), state["q"], int(state["t_mono_ns"]) * 1e-9)
                 self._note_where(state)
             operator = self._choose_operator()
-            pad = operator.pad if operator else GamepadState()
+            pad = operator.pad if operator else GamepadState(unheard=True)
             if operator is None and self.nav is not None and self.nav.active and not self._nav_sent:
                 # A drive begins, and with the base's speeds goes where the arm is to be held: where it
                 # is now, not where this page last had it (obot.mcp's move_joints, a program moved it).

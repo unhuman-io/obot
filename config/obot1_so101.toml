@@ -211,6 +211,9 @@ home = [
     { shoulder_pan = 0.0, shoulder_lift = -1.48, elbow_flex = 1.37, wrist_flex = 1.17, wrist_roll = 0.0 },
     { shoulder_pan = 0.0, shoulder_lift = -1.68, elbow_flex = 1.47, wrist_flex = 1.16, wrist_roll = 0.0 },
 ]
+# Where work begins, gone to when A is held on after that: the finger tips 0.27 m ahead of the wheels'
+# axis in the robot's middle, 0.10 m above the floor and pointing down, where the front camera sees them.
+start = { shoulder_pan = -0.521, shoulder_lift = 0.315, elbow_flex = 0.326, wrist_flex = 0.881, wrist_roll = -0.521 }
 
 [base]
 left = "left_wheel_joint"

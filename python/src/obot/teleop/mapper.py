@@ -19,8 +19,10 @@ for an Xbox controller and what obot.teleop.joystick converts Linux joystick eve
                        (along the wheels' axis), and the wrist's roll keeps the fingers'
                        direction. D-pad left / right closes / opens the gripper ([arm]
                        gripper). RB changes left / right to roll and pitch, and back.
-    A (held)           the arm goes home ([arm] home): up, in, folded; letting go stops it there.
-                       The gripper stays as it is.
+    A (held)           the arm goes home ([arm] home): up, in, folded; held on, after a moment
+                       out to where work begins ([arm] start). From home it goes there at once,
+                       from there home. Letting go stops it, pressed again it goes on. The
+                       gripper stays as it is.
     Start              enable          B   disable
     Back               clear faults    Y   emergency stop
 
@@ -51,6 +53,7 @@ NUM_AXES, NUM_BUTTONS = 4, 17
 class GamepadState:
     axes: list[float] = field(default_factory=lambda: [0.0] * NUM_AXES)
     buttons: list[float] = field(default_factory=lambda: [0.0] * NUM_BUTTONS)  # 0..1, triggers are analog
+    unheard: bool = False  # neutral because nothing was heard, not because all was let go of
 
     @classmethod
     def from_lists(cls, axes, buttons) -> GamepadState:
@@ -102,8 +105,11 @@ class InputWatch:
         if self._last is None or pad.axes != self._last.axes or pad.buttons != self._last.buttons:
             self._last = GamepadState(list(pad.axes), list(pad.buttons))
             self._changed_at = now
-        if self.timeout_s > 0 and now - self._changed_at > self.timeout_s and not pad.neutral():
-            return GamepadState()
+        # (LB and A alone move the arm a way that ends by itself, which takes longer.)
+        held = [i for i, b in enumerate(pad.buttons) if b > 0.5]
+        ends = held == [BTN_A, BTN_LB] and not any(abs(a) > 0.25 for a in pad.axes)
+        if 0 < self.timeout_s * (3 if ends else 1) < now - self._changed_at and not pad.neutral():
+            return GamepadState(unheard=True)
         return pad
 
 
@@ -115,7 +121,7 @@ class TeleopOutput:
     group: int  # selected arm joint group
     cartesian: bool = False  # Cartesian mode is selected
     sideways: str = ""       # in it: what right stick and D-pad left / right do, if that can be changed
-    homing: bool = False     # the arm is on its way home
+    homing: str = ""         # going home or out from there: what the arm is doing, in words
 
 
 class TeleopMapper:
@@ -125,7 +131,12 @@ class TeleopMapper:
         self.kinematics = None
         self._pose = None  # Cartesian target (x, z, pitch)
         self._home: list[np.ndarray] = []   # poses to go through on the way home, the last is home
-        self._homing: int | None = None     # on the way to which of them; -1: up first
+        self._out: list[np.ndarray] = []    # and from home to where work begins
+        self._homing = False                # A is held
+        self._outward = False               # on the way out, not home
+        self._next = -1                     # on the way to which pose; -1: up first
+        self._left: np.ndarray | None = None  # where the last such step left the joints
+        self._waited = 0.0                  # at home, with A still held (s)
         if arm is not None and all(name in info.joint_names for name in arm.joints):
             self._plane = [info.index(name) for name in arm.joints]
             self._roll = info.index(arm.roll) if arm.roll in info.joint_names else None
@@ -140,6 +151,8 @@ class TeleopMapper:
             if arm.home and all(name in info.joint_names for name in arm.home[0]):
                 self._home_joints = [info.index(name) for name in arm.home[0]]
                 self._home = [np.array([pose[name] for name in arm.home[0]]) for pose in arm.home]
+                if arm.start:
+                    self._out = self._home[-2::-1] + [np.array([arm.start[name] for name in arm.home[0]])]
         self.info = info
         self.config = config or TeleopConfig()
         self.base_v_max = base_v_max
@@ -224,8 +237,8 @@ class TeleopMapper:
         if homing:
             selected = []
             self._step_home(dt)
-        else:
-            self._homing = None
+        elif not pad.unheard:
+            self._homing = False   # let go of: the next press decides anew which way (a gap in the input does not)
         if self.cartesian and not homing:
             forward, right, up, pitch = rates
             left, jogged = 0.0, {self._roll: right}
@@ -253,44 +266,72 @@ class TeleopMapper:
             self._targets[joint] = target
             command["joint_mode"][joint] = JointMode.POSITION
             command["q"][joint] = target
-        return TeleopOutput(command, request, deadman, self.group, self.cartesian, sideways, homing)
+        if homing:
+            self._left = np.array([float(self._targets[i]) for i in self._home_joints])
+        return TeleopOutput(command, request, deadman, self.group, self.cartesian, sideways,
+                            self._homing_words() if homing else "")
+
+    HOME_PAUSE = 1.0   # s at home with A held before the arm goes out again: time to let go
 
     def _step_home(self, dt: float) -> None:
-        """A step of the way home: straight up until the tool is as high as it is at home (so it
-        does not sweep along the floor), then through the poses, all joints arriving together."""
+        """A step of the way home, or out from there: all joints of a pose arrive together. The way
+        home begins straight up, until the tool is as high as it is at home: it is not to sweep
+        along the floor."""
         now = np.array([float(self._targets[i]) for i in self._home_joints])
-        high = self.kinematics.fk([self._home[-1][self._home_joints.index(i)] for i in self._plane])[1]
-        if self._homing is None:
-            # Where on the way is it already? (Stopped half way, or home: not out again.)
-            self._homing, self._pose = -1, None
-            for k in range(len(self._home) - 1, 0, -1):
-                a, b = self._home[k - 1], self._home[k]
-                along = min(1.0, max(0.0, float((now - a) @ (b - a) / ((b - a) @ (b - a)))))
-                if np.abs(now - a - along * (b - a)).max() < 0.1:
-                    self._homing = k
-                    break
-        if self._homing == -1:
+        if not self._homing or self._left is None or np.abs(now - self._left).max() > 0.02:
+            self._homing, self._pose, self._waited = True, None, 0.0
+            self._begin_home(now)
+        if not self._outward and self._next == -1:
             before = self._targets.copy()
+            high = self.kinematics.fk([self._home[-1][self._home_joints.index(i)] for i in self._plane])[1]
             if self.kinematics.fk([float(self._targets[i]) for i in self._plane])[1] < high - 0.005:
                 self._step_cartesian((0.0, 0.0, 1.0, 0.0), dt)
                 if not np.array_equal(before, self._targets):
                     return
-            self._homing = 0      # high enough, or no higher like this
+            self._next = 0      # high enough, or no higher like this
         self._pose = None
+        way = self._out if self._outward else self._home
         speeds = np.array([self.config.arm_speed * float(self.info.qd_max[i]) for i in self._home_joints])
         left = 1.0                # of this step's time
-        while left > 0 and self._homing < len(self._home):
-            way = self._home[self._homing] - now
-            needs = float(np.max(np.abs(way) / speeds)) / dt      # steps, for the joint that takes longest
+        while self._next < len(way):
+            to_go = way[self._next] - now
+            needs = float(np.max(np.abs(to_go) / speeds)) / dt    # steps, for the joint that takes longest
             if needs > left:
-                now = now + way * left / needs
+                now = now + to_go * left / needs
                 break
-            now, left = self._home[self._homing], left - needs
-            if self._homing == len(self._home) - 1:
-                break
-            self._homing += 1
+            now, left = way[self._next], left - needs
+            self._next += 1
+        if self._next == len(way) and not self._outward and self._out:
+            self._waited += dt
+            if self._waited >= self.HOME_PAUSE:
+                self._outward, self._next = True, 0
         for i, value in zip(self._home_joints, now, strict=True):
             self._targets[i] = value
+
+    def _begin_home(self, now: np.ndarray) -> None:
+        """A was pressed: which way, and from where on it?"""
+        untouched = self._left is not None and np.abs(now - self._left).max() < 0.02
+        finished = self._next == len(self._out if self._outward else self._home)
+        if untouched and not finished:
+            return                                # stopped half way: on from there
+        # At home, or limp on the stops near it: out. (Not from a start that is finished: home.)
+        if self._out and np.abs(now - self._home[-1]).max() < 0.35:
+            self._outward, self._next = True, 0
+            return
+        self._outward, self._next = False, -1
+        for k in range(len(self._home) - 1, 0, -1):          # on the last of the way home already?
+            a, b = self._home[k - 1], self._home[k]
+            along = min(1.0, max(0.0, float((now - a) @ (b - a) / ((b - a) @ (b - a)))))
+            if np.abs(now - a - along * (b - a)).max() < 0.1:
+                self._next = k
+                return
+
+    def _homing_words(self) -> str:
+        if self._outward:
+            return f"arm {'at' if self._next == len(self._out) else 'going to'} its starting position"
+        if self._next < len(self._home):
+            return "arm going home"
+        return "arm home" + (", hold on for the starting position" if self._out else "")
 
     def _step_cartesian(self, rates, dt: float) -> None:
         """Move the Cartesian target and, if the arm can go there, the joint targets. `rates`:

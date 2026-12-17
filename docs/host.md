@@ -201,7 +201,7 @@ Controller layout (Xbox or any controller the browser reports with the standard 
 | hold **LB** | deadman: nothing moves unless it is held |
 | left stick, **RT** | drive and turn; the trigger goes from the configured speed up to the base's limit |
 | right stick, D-pad | jog the four arm joints of the selected group; **RB** selects the next group |
-| **A**, held | the arm goes home (the poses of `home` in `[arm]`): the hand straight up, then in, then folded where it can be switched off. Letting go of it or of LB stops the arm there; pressed again it goes on. The gripper stays as it is. "Arm home" on the page, held down, does the same |
+| **A**, held | the arm goes home (the poses of `home` in `[arm]`): the hand straight up, then in, then folded where it can be switched off. Held on for another second there, the arm goes out to where work begins (`start`: on r1 in the robot's middle, pointing down); pressed at home it goes there at once, and from there home. Letting go of it or of LB stops the arm; pressed again it goes on. The gripper stays as it is. "Arm home" on the page, held down, does the same |
 | **Start** / **B** | enable / disable |
 | **Back** / **Y** | clear faults / emergency stop |
 

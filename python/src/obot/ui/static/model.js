@@ -327,6 +327,142 @@ function addTop(scene, base, half = 0.75, size = 512) {
   };
 }
 
+const geometries = new Map();                    // mesh address -> its geometry, for every view
+function geometryOf(url) {
+  if (!geometries.has(url)) {
+    geometries.set(url, new STLLoader().loadAsync(url).then((geometry) => { geometry.computeVertexNormals(); return geometry; }));
+  }
+  return geometries.get(url);
+}
+
+// The URDF as three.js groups: links by name, and the joints that move with their axes.
+// `only`: the links to draw (default all); `paint`: a visual's material; `loaded`: all meshes are there.
+function buildRobot(model, query, { only = null, paint = null, loaded = () => {} } = {}) {
+  const links = {}, moving = {}, parent = {};
+  let loading = 1;
+  const done = () => { if (--loading === 0) loaded(); };
+  for (const [name, visuals] of Object.entries(model.links)) {
+    links[name] = new THREE.Group();
+    if (only && !only.has(name)) continue;
+    for (const visual of visuals) {
+      const holder = frame(visual);
+      holder.scale.set(...visual.scale);
+      links[name].add(holder);
+      loading++;
+      geometryOf("/model/" + visual.mesh + query).then((geometry) => {
+        const [r, g, b] = visual.color;
+        holder.add(new THREE.Mesh(geometry, paint ? paint(visual)
+          : new THREE.MeshStandardMaterial({ color: new THREE.Color(r, g, b), metalness: 0.2, roughness: 0.6 })));
+      }).catch(() => {}).finally(done);
+    }
+  }
+  for (const joint of model.joints) {
+    const origin = frame(joint);
+    const turn = new THREE.Group();
+    origin.add(turn);
+    turn.add(links[joint.child]);
+    links[joint.parent].add(origin);
+    parent[joint.child] = joint;
+    if (joint.type !== "fixed") moving[joint.name] = { group: turn, axis: new THREE.Vector3(...joint.axis).normalize(),
+                                                     shapes: joint.type !== "continuous", drawn: 0 };
+  }
+  setTimeout(done, 0);                          // (a robot without meshes is there at once)
+  return { links, moving, parent, root: model.root ? links[model.root] : null };
+}
+
+// The arm up close, twice: solid where the joints are measured to be, and see-through blue where
+// they are told to be. Drawn only when something has moved.
+export async function showArm(container, query, armJoints) {
+  const model = await (await fetch("/api/model" + query)).json();
+  const arm = new Set(armJoints);
+  let due = true;
+  const redraw = () => { due = true; };
+  const real = buildRobot(model, query, { loaded: redraw });
+  const onArm = (name) => {
+    for (let joint = real.parent[name]; joint; joint = real.parent[joint.parent]) if (arm.has(joint.name)) return true;
+    return false;
+  };
+  const links = Object.keys(model.links).filter(onArm);
+  const blue = new THREE.MeshStandardMaterial({ color: 0x2f7bff, transparent: true, opacity: 0.4, depthWrite: false,
+                                                // behind the solid arm where they are the same
+                                                polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
+  const told = buildRobot(model, query, { only: new Set(links), paint: () => blue, loaded: redraw });
+  const scene = new THREE.Scene();
+  const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+  sun.position.set(2, -1, 3);
+  const grid = new THREE.GridHelper(2, 20, 0x8899aa, 0x8899aa);   // 10 cm squares on the floor
+  grid.rotation.x = Math.PI / 2;
+  grid.material.opacity = 0.35;
+  grid.material.transparent = true;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2), sun, grid, real.root, told.root);
+  told.root.visible = false;
+
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 20);
+  camera.up.set(0, 0, 1);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  container.replaceChildren(renderer.domElement);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  scene.updateMatrixWorld(true);
+  const first = real.moving[armJoints.find((name) => real.moving[name])];
+  const at = first ? first.group.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(0, 0, 0.2);
+  controls.target.set(at.x + 0.1, at.y, at.z * 0.75);
+  camera.position.set(at.x + 0.65, at.y - 0.75, at.z + 0.4);     // from the front right of the robot
+  controls.addEventListener("change", redraw);
+  function resize() {
+    const width = container.clientWidth, height = container.clientHeight;
+    if (!width || !height) return;
+    renderer.setSize(width, height, false);
+    renderer.domElement.style.width = width + "px";
+    renderer.domElement.style.height = height + "px";
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    redraw();
+  }
+  new ResizeObserver(resize).observe(container);
+  resize();
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    if (!due) return;
+    due = false;
+    renderer.render(scene, camera);
+  });
+
+  const here = new THREE.Vector3(), there = new THREE.Vector3();
+  return {
+    links,
+    get told() { return told.root.visible; },
+    // The measured and the commanded angles, and each joint's mode. Returns how far apart they are, in words.
+    setJoints(names, q, command, modes) {
+      let commanded = false, worst = 0, which = "";
+      names.forEach((name, i) => {
+        const a = real.moving[name], b = told.moving[name];
+        if (!a || q[i] === null) return;
+        const held = arm.has(name) && ["position", "impedance"].includes(modes[i]) && command[i] !== null;
+        const goal = held ? command[i] : q[i];
+        if (held) {
+          commanded = true;
+          if (Math.abs(goal - q[i]) > worst) { worst = Math.abs(goal - q[i]); which = name; }
+        }
+        for (const [joint, value] of [[a, q[i]], [b, goal]]) {
+          if (Math.abs(value - joint.drawn) < 0.001) continue;
+          joint.drawn = value;
+          joint.group.setRotationFromAxisAngle(joint.axis, value);
+          if (joint.shapes) due = true;
+        }
+      });
+      if (told.root.visible !== commanded) { told.root.visible = commanded; due = true; }
+      if (!commanded) return "Not commanded: the arm is off.";
+      scene.updateMatrixWorld(true);
+      let apart = 0;
+      for (const name of links) {
+        apart = Math.max(apart, real.links[name].getWorldPosition(here).distanceTo(told.links[name].getWorldPosition(there)));
+      }
+      return "Blue: where it is told to be. " + (apart * 1000).toFixed(0) + " mm apart at most" +
+        (worst > 0.005 ? ", " + which.replace(/_/g, " ") + " " + (worst * 180 / Math.PI).toFixed(1) + "° off" : "") + ".";
+    },
+  };
+}
+
 export async function show(container, query, simCameras = [], options = { model: true }) {
   const model = options.model ? await (await fetch("/api/model" + query)).json() : { links: {}, joints: [], root: null };
   const scene = new THREE.Scene();
@@ -355,42 +491,13 @@ export async function show(container, query, simCameras = [], options = { model:
   grid.material.transparent = true;
   scene.add(grid);
 
-  const links = {};
-  let top = null, loading = 0;
-  const loaded = () => { if (--loading === 0 && top) top.redraw(); };
-  const loader = new STLLoader();
-  for (const [name, visuals] of Object.entries(model.links)) {
-    links[name] = new THREE.Group();
-    for (const visual of visuals) {
-      const holder = frame(visual);
-      holder.scale.set(...visual.scale);
-      links[name].add(holder);
-      loading++;
-      loader.load("/model/" + visual.mesh + query, (geometry) => {
-        geometry.computeVertexNormals();
-        const [r, g, b] = visual.color;
-        const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(r, g, b), metalness: 0.2, roughness: 0.6 });
-        holder.add(new THREE.Mesh(geometry, material));
-        loaded();
-      }, undefined, loaded);
-    }
-  }
-  const moving = {};                             // joint name -> { group, axis }
-  for (const joint of model.joints) {
-    const origin = frame(joint);
-    const turn = new THREE.Group();
-    origin.add(turn);
-    turn.add(links[joint.child]);
-    links[joint.parent].add(origin);
-    if (joint.type !== "fixed") moving[joint.name] = { group: turn, axis: new THREE.Vector3(...joint.axis).normalize(),
-                                                     shapes: joint.type !== "continuous", drawn: 0 };
-  }
+  let top = null;
+  const { links, moving } = buildRobot(model, query, { loaded: () => top.redraw() });
   const base = new THREE.Group();                // moves with the odometry
   if (model.root) base.add(links[model.root]);
   else base.add(placeholderRobot());
   scene.add(base);
   top = addTop(scene, base);
-  if (!loading) top.redraw();
   const world = options.world ? addWorld(scene, query, options.world, camera.fov) : null;
 
   function resize() {
