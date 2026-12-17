@@ -73,6 +73,13 @@ class WorldView:
         self.robot_seen: dict[str, int] = {}  # readings of the robot itself in each camera's last picture
         self._on_links = (any(c.link for c in self.depth) or any(c.link for c in self.colour.values())
                           or self.body is not None)
+        # Where the arm is left when nobody works with it (the last of [arm] home), but for how
+        # its wrist is rolled: away from there it is at work, and the map pauses (see paused).
+        arm = config.arm if self.config.pause_for_arm else None
+        self._stowed = {name: v for name, v in (arm.home[-1] if arm and arm.home else {}).items() if name != arm.roll}
+        self._on_links = self._on_links or bool(self._stowed)
+        self._arm_out_at = -math.inf  # when the arm was last seen away from there
+        self._paused_at: tuple[float, float, float] | None = None  # paused: where the base stands
         self._still_at: tuple[float, float, float, float] | None = None
         self._poses: deque = deque(maxlen=250)  # (time, x, y, yaw, yaw rate, joint angles)
         self._lock = threading.Lock()
@@ -164,10 +171,41 @@ class WorldView:
             if self._still_at is None or (abs(x - self._still_at[1]) > 0.005 or abs(y - self._still_at[2]) > 0.005
                                           or abs(world.wrap_angle(yaw - self._still_at[3])) > 0.005):
                 self._still_at = (t, x, y, yaw)  # (when, and where, the base last moved)
+            self._pause(t, x, y, yaw, q)
         here = world.compose(self.correction, (x, y, yaw))
         self.map.add_pose(here[0], here[1])   # (obot-navd notes where the base stands with it)
         if self.navd is None:
             self._stand(here[0], here[1])
+
+    STOWED = 0.4  # rad: each joint this near to home, the arm is put away (limp, it lies a little off it)
+    RESUME_S = 2.0  # s: ... and has been for this long, before the map goes on
+    BASE_STILL_S = 1.0  # s: the base has stood this long before the map pauses
+    BASE_MOVED = (0.02, 0.03)  # m, rad: moved by more than this since, it drives (working, the arm rocks it a little)
+
+    def _pause(self, t: float, x: float, y: float, yaw: float, q) -> None:
+        """Work out from a new state whether the arm is at work (with the lock held)."""
+        if not self._stowed or q is None:
+            return
+        if any(abs(float(v) - self._stowed[name]) > self.STOWED
+               for name, v in zip(self.joint_names, q, strict=False) if name in self._stowed):
+            self._arm_out_at = t
+        if t - self._arm_out_at >= self.RESUME_S:
+            self._paused_at = None
+        elif self._paused_at is not None:
+            px, py, pyaw = self._paused_at
+            far, turned = self.BASE_MOVED
+            if math.hypot(x - px, y - py) > far or abs(world.wrap_angle(yaw - pyaw)) > turned:
+                self._paused_at = None
+        elif t - self._still_at[0] >= self.BASE_STILL_S:
+            self._paused_at = (x, y, yaw)
+
+    @property
+    def paused(self) -> bool:
+        """Is the arm at work, with the base standing? Then no picture goes into the map, and
+        none through the segmentation network: the arm is in front of the camera, and the
+        computer has better things to do. Never while the base moves or a drive is on: what
+        stops it before it runs into something comes from these pictures."""
+        return self._paused_at is not None and not self.driving()
 
     def _pose_at(self, t: float | None):
         """(time, x, y, yaw, yaw rate, joint angles) of the odometry at time t (None: now),
@@ -222,6 +260,7 @@ class WorldView:
             "error": self.error,
             "leveled": self.leveled,
             "note": self.note,
+            "paused": self.paused,
             "correction": [round(v, 4) for v in self.correction],
             "match": self.match,
             "robot_seen": dict(self.robot_seen),
@@ -242,6 +281,10 @@ class WorldView:
     def step(self) -> int:
         """Use every depth picture that is new. Returns how many were used."""
         used = 0
+        if self.paused:
+            for c in self.depth:  # (nor later: the arm is in them)
+                self._last[c.name] = self.cameras[c.name].raw()[0]
+            return 0
         for c in self.depth:
             stamp, depth = self.cameras[c.name].raw()
             if depth is None or stamp == self._last.get(c.name):
@@ -710,7 +753,7 @@ class WorldView:
                 if loops.version != self._seen_version:
                     self._seen_version, self._version_at = loops.version, self.clock()
                 if (loops.version != self._built and len(loops) and self.clock() - self._version_at >= self.QUIET_S
-                        and not self.driving() and self._stood_still(self.STILL_S)):
+                        and not self.driving() and not self.paused and self._stood_still(self.STILL_S)):
                     self.rebuild()
                 # (kept as it goes, for when the power goes before the map is saved)
                 if self.loops_folder and (len(loops) >= saved + 50 or len(loops) < saved):

@@ -6,7 +6,7 @@ import pytest
 from conftest import REPO
 
 from obot import world
-from obot.config import CameraConfig, ToolsConfig
+from obot.config import ArmConfig, CameraConfig, ToolsConfig
 from obot.ui import model
 from obot.ui import native as native_map
 from obot.ui.worldview import WorldView
@@ -216,3 +216,70 @@ def test_folded_on_its_rest_the_arm_hides_little_of_the_picture():
     centres, found = mapped(False, ignore=True, q=FOLDED, pictures=2)
     assert found["seen"] < 0.25 * found["points"]
     assert (centres[:, 2] > 0.04).sum() == 0
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["python", "obot-navd"])
+def test_the_map_pauses_while_the_arm_works_and_the_base_stands(native):
+    """Away from home with the base standing: no picture goes into the map, nor later. The map goes
+    on when the arm has been home for a while, when the base moves, and when a drive begins."""
+    if native and native_map.find() is None:
+        pytest.skip("obot-navd is not built (cmake --preset release in rt/)")
+    config = ToolsConfig()
+    config.urdf = URDF
+    home = {name: v for name, v in FOLDED.items() if name != "gripper"}
+    config.arm = ArmConfig(["shoulder_lift", "elbow_flex", "wrist_flex"], [0.116, 0.135, 0.159], [0.0, 0.0, 0.0],
+                           roll="wrist_roll", turn="shoulder_pan", gripper="gripper", home=[START, home])
+    camera = CameraConfig(name="d435_depth", source="realsense:depth", width=320, height=240,
+                          xyz=(0.116, 0.0175, 0.143), rpy=(0.0, 0.0, 0.0), latency=0.0)
+    config.cameras = [camera]
+    still = StillCamera()
+    still.frame = np.full((240, 320), 1500, np.uint16)
+    view = WorldView(config, {camera.name: still}, native=native)
+    clock = {"t": 0.0}
+
+    def run(seconds, q, x=0.0):
+        """States at 50 Hz and a picture every 0.1 s. Returns the pictures used."""
+        used = 0
+        for k in range(round(seconds * 50)):
+            clock["t"] += 0.02
+            view.update_pose(x, 0.0, 0.0, 0.0, [q[name] for name in ARM], clock["t"])
+            if k % 5 == 4:
+                still.stamp = clock["t"]
+                used += view.step()
+        return used
+
+    try:
+        view.clock = lambda: clock["t"]
+        view.joint_names = ARM
+        assert run(3.0, FOLDED) == 30 and not view.paused
+        # (limp on its stops, the wrist rolled and the gripper open: still put away)
+        assert run(1.0, {**FOLDED, "shoulder_lift": -1.8, "elbow_flex": 1.7, "wrist_roll": 2.0, "gripper": 1.5}) == 10
+        assert run(5.0, REACH) == 0 and view.paused and view.describe()["paused"]
+        # Folded, but turned aside (the sorter looking): at work still. Rocking a little is not driving.
+        assert run(5.0, {**FOLDED, "shoulder_pan": 0.9}, x=0.01) == 0
+        assert run(1.8, FOLDED) == 0                       # home, but only just
+        assert run(1.0, FOLDED) >= 7 and not view.paused
+        # The base moves with the arm out: the map goes on, until it has stood for a second.
+        assert run(3.0, REACH) == 0
+        assert run(0.9, REACH, x=0.1) == 9 and not view.paused
+        assert run(1.0, REACH, x=0.1) <= 2 and view.paused
+        # A drive is on: at once, before the base has moved.
+        view.driving = lambda: True
+        assert run(1.0, REACH, x=0.1) == 10 and not view.paused
+        view.driving = lambda: False
+        assert run(1.0, REACH, x=0.1) == 0
+    finally:
+        view.close()
+    # Turned off, or with no home to know it by, it never pauses.
+    for off in ("pause_for_arm", "home"):
+        if off == "home":
+            config.world.pause_for_arm, config.arm.home = True, []
+        else:
+            config.world.pause_for_arm = False
+        view = WorldView(config, {camera.name: still}, native=native)
+        try:
+            view.clock = lambda: clock["t"]
+            view.joint_names = ARM
+            assert run(3.0, REACH) == 30 and not view.paused
+        finally:
+            view.close()

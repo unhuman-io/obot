@@ -667,6 +667,8 @@ class UiServer:
                     self.nav.cancel("stopped: the map did not fit")
             else:
                 self.world.note = "took up the map from before"
+        elif self.world.paused:   # (no pictures are looked at: the time for it starts after that)
+            check["until"] = time.monotonic() + 45.0
         elif time.monotonic() > check["until"]:
             self._check = None
             self.world.note = "took up the map from before (nothing in view to check it against)"

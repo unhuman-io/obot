@@ -111,6 +111,27 @@ def test_what_the_network_says_is_carried_to_the_squares_of_the_map(monkeypatch,
     assert len(labels.squares()) == 0
 
 
+def test_the_network_is_not_asked_while_the_map_pauses(monkeypatch, model):
+    import time
+
+    config, cameras, view, _ = view_of_the_room(monkeypatch, model)
+    config.segmentation.rate = 50.0
+    paused = {"now": True}
+    monkeypatch.setattr(WorldView, "paused", property(lambda self: paused["now"]))
+    labels = segment.Labels(config, cameras, view, FAKE)
+    labels.start()
+    try:
+        time.sleep(0.5)
+        assert labels.ready and labels.latest is None and labels.describe()["paused"]
+        paused["now"] = False
+        end = time.monotonic() + 5.0
+        while labels.latest is None and time.monotonic() < end:
+            time.sleep(0.02)
+        assert labels.latest is not None and labels.error is None and not labels.describe()["paused"]
+    finally:
+        labels.stop()
+
+
 async def test_page_server_serves_what_the_network_says(robot, daemon, model, monkeypatch):
     aiohttp_utils = pytest.importorskip("aiohttp.test_utils")
     from test_ui import make_server

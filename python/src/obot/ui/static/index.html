@@ -452,7 +452,7 @@ function showState(s) {
     const m = s.world.match || {};
     const seen = !("scan" in m) ? "" : m.used ? "cameras agree with the map (" + Math.round(m.share * 100) + " % of the view)" :
       m.share === undefined ? "cameras: nothing known in view" : "cameras: view not matched";
-    text("world-note", [navNote(), s.world.note, s.world.voxels.toLocaleString() + " map cells, " + fmt(s.world.update_ms, 0) + " ms per update", seen,
+    text("world-note", [navNote(), s.world.paused ? "paused while the arm works" : "", s.world.note, s.world.voxels.toLocaleString() + " map cells, " + fmt(s.world.update_ms, 0) + " ms per update", seen,
                         s.world.error ? "error: " + s.world.error : "", ...leveled].filter(Boolean).join(" · "));
   }
   if (s.nav !== undefined) showNav(s.nav);
@@ -753,6 +753,7 @@ async function pollLabels() {
         note.className = "muted labels-note";
         figure.append(canvas, note);
       }
+      canvas.style.visibility = labels.paused ? "hidden" : "";   // (paused: what it said is of an old picture)
       canvas.width = labels.columns;
       canvas.height = labels.rows;
       const context = canvas.getContext("2d"), image = context.createImageData(labels.columns, labels.rows);
@@ -763,7 +764,7 @@ async function pollLabels() {
       });
       context.putImageData(image, 0, 0);
       const most = [...area.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
-      note.innerHTML = "The network sees:" + most.map(([kind, n]) =>
+      note.innerHTML = labels.paused ? "The network pauses while the arm works" : "The network sees:" + most.map(([kind, n]) =>
         swatch(kind) + " " + Math.round(100 * n / labels.said.length) + " %").join("") + ` (${labels.ms} ms)`;
     }
     const kinds = [...new Set(labels.squares.map((square) => square[2]))].sort((a, b) => a - b);

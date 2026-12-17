@@ -191,6 +191,9 @@ class Labels:
             last = None
             while not self._stop.is_set():
                 began = time.monotonic()
+                if self.view.paused:   # (the arm is at work: the GPU is for what moves it)
+                    self._stop.wait(period)
+                    continue
                 stamp, picture = self.cameras[self.colour.name].raw()
                 if picture is not None and stamp != last:
                     last = stamp
@@ -269,7 +272,8 @@ class Labels:
 
         latest = self.latest
         return {
-            "ready": self.ready, "error": self.error, "camera": self.colour.name if self.colour else None,
+            "ready": self.ready, "error": self.error, "paused": self.view.paused,
+            "camera": self.colour.name if self.colour else None,
             "names": self.names, "colours": self.colours, "columns": self.columns, "rows": self.rows,
             "ms": round(self.ms, 1), "cell": self.cell,
             "age": round(time.monotonic() - latest[0], 2) if latest else None,

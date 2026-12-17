@@ -635,7 +635,8 @@ class Rig:
         if world:
             lines.append(f"map: {world.get('voxels', 0)} voxels"
                          + (f", ERROR {world['error']}" if world.get("error") else "")
-                         + (f", {world['note']}" if world.get("note") else ""))
+                         + (f", {world['note']}" if world.get("note") else "")
+                         + (", paused while the arm works" if world.get("paused") else ""))
             loops = world.get("loops")
             if loops:
                 lines.append(f"loops: {loops['keyframes']} keyframes, {loops['loops']} loops found "

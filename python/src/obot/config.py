@@ -77,6 +77,10 @@ class WorldConfig:
     # something in its way.
     ignore_robot: bool = True
     robot_margin: float = 0.03  # m
+    # While the arm works (it is away from [arm] home, and the base stands still) the map and
+    # the segmentation network pause: the arm is most of what the depth camera then sees, and
+    # what they cost goes to the programs that move it.
+    pause_for_arm: bool = True
 
 
 @dataclass
@@ -243,7 +247,8 @@ def load(path: str | None = None) -> ToolsConfig:
     world = doc.get("world", {})
     for key, kind in (("enabled", bool), ("voxel", float), ("range", float), ("near", float), ("max_voxels", int),
                       ("stride", int), ("rate", float), ("max_turn_rate", float), ("correct_odometry", bool),
-                      ("close_loops", bool), ("ignore_robot", bool), ("robot_margin", float)):
+                      ("close_loops", bool), ("ignore_robot", bool), ("robot_margin", float),
+                      ("pause_for_arm", bool)):
         if key in world:
             setattr(config.world, key, kind(world[key]))
     segmentation = doc.get("segmentation", {})

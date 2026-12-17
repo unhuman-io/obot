@@ -548,6 +548,23 @@ degrees, which is 0.01 % over four turns and 3 ms.
 The same test runs in CI against the simulated robot (`test_navigate.py`), once as it is
 and once told that the pictures are 60 ms older than they are, which it has to find.
 
+### While the arm works, the map pauses
+
+With an `[arm]` that has a `home`, the map and the segmentation network pause while the arm is
+at work: away from home (any of its joints by more than 0.4 rad, but for the wrist's roll and
+the gripper) with the base standing still. The arm is then most of what the depth camera sees,
+and what gets past the filter that leaves it out would stay in the map. They go on 2 s after the
+arm is back home, and at once when the base moves (2 cm, or 2 degrees) or a drive is on: what
+stops the base in front of something comes from the same pictures, and the arm is then left out
+of them by its shapes, as before. Nothing has to say that it begins to manipulate: it shows in
+the joints, whoever moves them. The page's line under the 3D view, `obot mcp`'s status and
+`/api/labels` say when it is paused. The cameras' pictures themselves go on. `pause_for_arm =
+false` in `[world]` turns it off.
+
+On r1 (Jetson Nano) with the Lego sorter running, before this: the map's thread took 40 % of a
+processor while the arm moved (most of it leaving the arm out) and obot-navd 6 %; the network
+had the GPU busy 11 % of the time.
+
 ### What things are: a network on the GPU
 
 ```
