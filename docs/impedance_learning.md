@@ -179,6 +179,18 @@ gripper within 0.1 rad). 300 sweeps in sim.py, 2048 in the others.
 Joint space did better than task space in sim.py: the sweep 82 % against 64 %, the touch
 task 61 % of episodes succeeding against 50 %.
 
+The same in joint space:
+
+| trained in (steps) | sim.py | MuJoCo Warp | PhysX |
+|---|---|---|---|
+| sim.py (2e7) | 82 % (10 %) | 47 % (4 %) | 58 % (6 %) |
+| MuJoCo Warp (1e8) | 62 % (1 %) | 95 % (40 %) | 69 % (2 %) |
+| PhysX (1e8) | 75 % (0 %) | 76 % (0 %) | 87 % (0 %) |
+
+The last one closes 8 to 11 cm from the point it should: it learned to slide without going
+there, so its contact figures do not compare. The reward for the middle is too weak next to
+the one for contact. One run each: differences of a few percent mean nothing.
+
 ## Before it runs on r1
 
 1. **Measure the servos** (the arm on its own, the Lego loop paused): step responses at
