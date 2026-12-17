@@ -30,6 +30,13 @@ server started again, the controller still on), and for a new one it is what is 
 until a button tells, since a controller mostly connects the way it did. A controller
 never seen is believed its names, which is the safe way round: the emergency stop of
 either order is one.
+
+Where a stick is when the device is opened is not always true either. The API says what it
+last heard, and before it has heard anything that is the low end of the range: hard left, or
+forward. A controller's first report can come before the API listens, and a stick that then
+stays centred is never reported again (seen on r1 after the controller had reconnected: the
+event device had the stick centred, the API hard left, and holding LB drove the wheels). So a
+stick said to be at that end when the device is opened counts as centred until it moves.
 """
 
 from __future__ import annotations
@@ -167,6 +174,7 @@ class Joystick:
         """Take the layout from the kernel's names of the axes and buttons."""
         self.axis_codes, self.button_codes = axis_codes, button_codes
         self._axes, self._by_name = layout(axis_codes, button_codes)
+        self._sticks = {self._axes[name] for name in ("lx", "ly", "rx", "ry") if name in self._axes}
         self._buttons = self._by_name
         # "names", "numbers" or None: which way an Xbox controller over Bluetooth sends
         # its buttons, once a button has told; "names" for every other controller.
@@ -257,8 +265,11 @@ class Joystick:
                 break
             for offset in range(0, len(data) - _EVENT.size + 1, _EVENT.size):
                 _, value, kind, number = _EVENT.unpack_from(data, offset)
+                opening = bool(kind & _TYPE_INIT)
                 kind &= ~_TYPE_INIT
                 if kind == _TYPE_AXIS:
+                    if opening and value <= -32767 and number in self._sticks:
+                        value = 0   # nothing heard of it yet (see above)
                     self._raw_axes[number] = value / 32767.0
                 elif kind == _TYPE_BUTTON:
                     self._raw_buttons[number] = bool(value)

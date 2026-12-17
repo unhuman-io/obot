@@ -63,6 +63,19 @@ def test_xbox_events_become_the_standard_layout(device):
     assert joystick.connected
 
 
+def test_a_stick_nothing_was_heard_of_yet_is_centred(device):
+    """The joystick API gives the low end for it; believed, LB alone drove r1's wheels."""
+    joystick, writer = device
+    for axis in range(8):
+        send(writer, AXIS | INIT, axis, -32767)
+    send(writer, BUTTON, 4, 1)          # LB
+    pad = joystick.poll()
+    assert pad.axes == [0, 0, 0, 0] and pad.pressed(m.BTN_LB)
+    assert pad.buttons[m.BTN_LT] == 0 and pad.buttons[m.BTN_RT] == 0      # (a trigger does rest there)
+    send(writer, AXIS, 1, -32767)       # and once it moves it is believed, at the end too
+    assert joystick.poll().axes[m.AXIS_LY] == pytest.approx(-1.0)
+
+
 def test_a_controller_that_goes_away_reads_as_neutral(device):
     joystick, writer = device
     send(writer, BUTTON, 4, 1)
