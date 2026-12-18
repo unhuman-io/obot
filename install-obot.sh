@@ -33,6 +33,11 @@ if [ $arch == "aarch64" ] && [ $ubuntu_release == "18.04" ] && [ -f /etc/nv_tegr
    [ "$(printf '%s\n' 0.19 "$release" | sort -V | head -1)" == "0.19" ]; then
     ubuntu_suffix="_jetson-nano"
 fi
+# the newest build of a motor-realtime branch is in its release <branch>-latest
+motor_realtime_release=$release
+if [ $release == "develop" ] || [ $release == "main" ]; then
+    motor_realtime_release=${release}-latest
+fi
 system_installs=()
 if [ ! -z $1 ] && [ $1 == "--no-driver" ]; then
     echo "not installing usb rt driver"
@@ -44,7 +49,7 @@ else
 fi
 
 installs=(
-    https://github.com/unhuman-io/motor-realtime/releases/download/${release}/motor-realtime-${arch}${ubuntu_suffix}.deb
+    https://github.com/unhuman-io/motor-realtime/releases/download/${motor_realtime_release}/motor-realtime-${arch}${ubuntu_suffix}.deb
 )
 
 apt_deps=(libudev1 dfu-util wget libcap2-bin $driver_deps)
