@@ -17,6 +17,11 @@ were, the wheels at rest); every 1 / POLICY_HZ the network gives a new action fi
 into goals for the servos (servo_stiffness in the robot's configuration; without it,
 Impedance is plain Position at the target and kp, kd and tau are not used).
 
+On the arm it stops (and holds where the arm is) when a joint is more than LAG behind its
+target for LAG_S, a joint goes faster than its qd_max (obot-rtd faults at 1.5 times that and
+the arm goes limp), a servo is at WARM, the finger tips go more than BELOW under the floor or
+more than AWAY from the goal across it, or somebody else commands the robot.
+
 It does not enable the robot: the arm has to be Active already (someone else owns
 enabling). When it stops, or the time is up, it writes one Position command at the measured
 position and stops writing; obot-rtd then holds there.
@@ -42,6 +47,16 @@ except ImportError:  # running from the repository
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python/src"))
     from obot.client import Robot
     from obot.layout import BaseMode, JointMode, RobotMode
+
+
+LAG, LAG_S = 0.25, 0.3  # rad, s
+WARM = 52.0  # deg C
+BELOW = 0.012  # m under the floor (where the robot thinks it is)
+AWAY = 0.08  # m across the floor from the goal
+
+
+class Stop(Exception):
+    pass
 
 
 def main():
@@ -100,13 +115,31 @@ def main():
     period = 1.0 / armlib.IMPEDANCE_HZ
     t_next = time.monotonic()
     t_end = t_next + args.seconds
-    tick, infer_ms = 0, []
+    tick, infer_ms, late, why, mine = 0, [], None, "done", False
+    centre = goal.xy if sweep else goal[:2]
     try:
         while time.monotonic() < t_end:
             s = robot.state()
-            if s["mode"] != RobotMode.ACTIVE and not args.dry_run:
-                print("robot left Active: stopping")
-                break
+            if not args.dry_run:
+                if s["mode"] != RobotMode.ACTIVE:
+                    raise Stop("the robot left Active")
+                if mine and int(s["command_source"]) != robot.source:
+                    raise Stop("somebody else took over")
+                mine = mine or int(s["command_source"]) == robot.source
+                if np.nanmax(s["temperature"][led]) > WARM:
+                    raise Stop(f"a servo is at {np.nanmax(s['temperature'][led]):.0f} C")
+                fast = np.abs(s["qd"][led]) / info.qd_max[led]
+                if fast.max() > 1.0:
+                    raise Stop(f"{info.joint_names[led[int(fast.argmax())]]} is at {fast.max():.1f} times its top speed")
+                behind = np.abs(s["q"][led] - s["q_cmd"][led]).max()
+                late = (late or time.monotonic()) if behind > LAG else None
+                if late and time.monotonic() - late > LAG_S:
+                    raise Stop(f"a joint is {behind:.2f} rad behind its target")
+                tips = armlib.jaw_tips(arm, np.array(s["q"])[idx], float(s["q"][led[-1]])) if sweep else arm.fk(np.array(s["q"])[idx])[None, :3]
+                if tips[:, 2].min() < args.floor - BELOW:
+                    raise Stop(f"the finger tips are {(args.floor - tips[:, 2].min()) * 1000:.0f} mm under the floor")
+                if np.linalg.norm(tips[:, :2].mean(0) - centre) > AWAY:
+                    raise Stop("the hand is too far from the goal")
             q5, qd, cur = (np.array(s[k])[led].astype(float) for k in ("q", "qd", "tau"))
             q = q5[:4]
             if tick % every == 0:
@@ -141,6 +174,8 @@ def main():
             tick += 1
             t_next += period
             time.sleep(max(0.0, t_next - time.monotonic()))
+    except Stop as e:
+        why = f"STOPPED: {e}"
     finally:
         if not args.dry_run:
             s = robot.state()
@@ -149,7 +184,10 @@ def main():
             arm_all = np.r_[led, held_idx]
             cmd["joint_mode"][arm_all] = JointMode.POSITION
             cmd["q"][arm_all] = np.array(s["q"])[arm_all]
-            robot.send(cmd)
+            for _ in range(5):
+                robot.send(cmd)
+                time.sleep(0.01)
+        print(why)
         if infer_ms:
             print(f"policy: {len(infer_ms)} steps, {np.median(infer_ms):.2f} ms median, {np.max(infer_ms):.2f} ms max")
 
