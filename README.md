@@ -32,6 +32,12 @@ then to later update
 update-obot
 ```
 
+optional:Creating Python stubgen for motor-realtime:
+
+```shell
+PYSTUBGEN=1 update-obot
+```
+
 # Source
 
 Software requirements include installing ros.
@@ -39,7 +45,7 @@ Software requirements include installing ros.
 ```shell
 curl https://storage.googleapis.com/git-repo-downloads/repo > repo
 chmod +x repo
-./repo init -b main -u https://github.com/unhuman-io/obot-manifest # or git@github.com:unhuman-io/obot-manifest
+./repo init -b main -u git@github.com:unhuman-io/obot-manifest  # or https://github.com/unhuman-io/obot-manifest
 ./repo sync
 ```
 A build script builds the project
@@ -47,6 +53,13 @@ A build script builds the project
 ./obot/install_obot_build_deps.sh
 ./obot/build_obot.sh
 ```
+To work on the source, set up the clones once: clang-format on the files of each commit,
+at the version that CI checks, and a `git blame` that passes over the formatting commits.
+```shell
+./obot/setup-dev.sh
+```
+It covers the clones of the workspace and their submodules, and takes a clone or a
+directory of clones as an argument for another layout.
 
 # Jetson Nano image
 
