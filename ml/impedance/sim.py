@@ -473,7 +473,7 @@ class SweepEnv(TouchEnv):
         self.draw()
         pan, radius = r.uniform(-1.2, 0.4), r.uniform(0.17, 0.23)
         psi = self.arm.turn_sign * pan
-        self.goal = armlib.SweepGoal(xy=radius * np.array([np.cos(psi), np.sin(psi)]), floor_z=self.floor_z, force=r.uniform(0.3, 1.5),
+        self.goal = armlib.SweepGoal(xy=radius * np.array([np.cos(psi), np.sin(psi)]), floor_z=self.floor_z, force=r.uniform(*armlib.SWEEP_FORCE),
                                      q_open=r.uniform(0.4, 1.0), q_closed=armlib.SHUT, t_down=1.0, t_close=r.uniform(0.8, 2.5))
         g = self.goal
         # Begins some centimetres above the goal, the hand down, the gripper open.
@@ -553,13 +553,15 @@ class SweepEnv(TouchEnv):
         on = f > 0.05
         self.forces = f
         # Touching at all earns half: with only the force to go by, policies hovered 1 mm up.
-        press = np.where(on, 0.5 + 0.5 * np.exp(-np.abs(f - g.force)), 0.0)
+        press = np.where(on, 0.5 + 0.5 * np.exp(-np.abs(f - g.force) / 2), 0.0)
         follow = np.exp(-off / 0.1)
         # Contact only counts in full around the point: paid for anywhere, one policy closed 8 cm away.
         there = np.exp(-mid / 0.03)
         r = 1.0 * closeness(mid) + 0.25 * sum(0.5 * closeness(z) + 0.5 * np.exp(-z / 0.004) for z in high) + 0.5 * follow
         r += there * (0.4 * press.sum() + 1.5 * press.min() * follow)
-        r -= 0.1 * np.maximum(f - g.force - 1.0, 0).sum() + 0.05 * float(np.sum((a - self.prev_a) ** 2))
+        if g.closing(t):  # a tip in the air: two policies hovered a millimetre up, one of them on r1
+            r -= 0.5 * float((~on).sum())
+        r -= 0.1 * np.maximum(f - g.force - 2.0, 0).sum() + 0.05 * float(np.sum((a - self.prev_a) ** 2))
         r -= 0.5 * bad_steps / SUBSTEPS + 0.2 * sat / SUBSTEPS
         self.prev_a = a
         if g.closing(t):

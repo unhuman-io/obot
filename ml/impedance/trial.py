@@ -36,7 +36,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("policy", type=Path)
     ap.add_argument("--goal", type=float, nargs=2, required=True)
-    ap.add_argument("--press", type=float, default=0.8)
+    ap.add_argument("--press", type=float, default=2.0)
     ap.add_argument("--open", type=float, default=0.6)
     ap.add_argument("--close-time", type=float, default=1.5)
     ap.add_argument("--above", type=float, default=0.06, help="m over the floor to start from")

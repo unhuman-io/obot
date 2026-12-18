@@ -82,7 +82,7 @@ def main():
     if len(goal) != (2 if sweep else 4):
         ap.error("--goal takes X Y for a sweep, X Y Z PITCH for a touch")
     if sweep:
-        goal = armlib.SweepGoal(xy=goal, floor_z=args.floor, force=args.press or 0.8, q_open=args.open, q_closed=armlib.SHUT,
+        goal = armlib.SweepGoal(xy=goal, floor_z=args.floor, force=args.press or 2.0, q_open=args.open, q_closed=armlib.SHUT,
                                 t_down=1.0, t_close=args.close_time)
         args.seconds = goal.t_down + goal.t_close + 0.4
     held = ["wrist_roll"] if sweep else armlib.HELD
