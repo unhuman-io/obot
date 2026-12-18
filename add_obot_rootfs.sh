@@ -24,10 +24,7 @@ make scripts -j`nproc`   # fix scripts that were not compiled correctly
 add-apt-repository universe
 add-apt-repository multiverse
 add-apt-repository restricted
-echo "deb http://packages.ros.org/ros/ubuntu bionic main" > /etc/apt/sources.list.d/ros-latest.list
-curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | sudo apt-key add -
 apt update || true
-apt install -y ros-melodic-ros-base || true # same errors as above
 curl https://raw.githubusercontent.com/unhuman-io/obot/main/install-obot.sh > install-obot.sh
 chmod +x install-obot.sh
 ./install-obot.sh  || true  # note won't really configure dkms build correct until system restart
