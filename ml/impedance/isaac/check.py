@@ -48,6 +48,20 @@ def main():
         print("RESULT on a floor that is off and tilted: heights over it off by at most mm", round(float((e.true_heights() - want).abs().max()) * 1000, 2),
               "where not minding it would give", round(float((e.true_heights() - tips[:, :, 2] + e.floor_z).abs().max()) * 1000, 2))
         dr.floor_height = dr.floor_tilt = 0.0
+        # Is each joint's friction and damping what was asked for, in the engine itself?
+        if e.mujoco:
+            from isaaclab_newton.physics.newton_manager import NewtonManager
+
+            e.step(torch.zeros(16, 10, device=e.device))
+            mjw = NewtonManager._solver.mjw_model
+            got = [torch.tensor(getattr(mjw, n).numpy()[:16], device=e.device)[:, e.joints] for n in ("dof_frictionloss", "dof_damping")]
+        else:
+            v = e.robot.root_view
+            got = [torch.as_tensor(x.numpy(), device=e.device)[:, e.joints] for x in (v.get_dof_friction_properties(), v.get_dof_dampings())]
+            got[0] = got[0][:, :, 0]
+        for n, x, w in zip(("friction", "damping"), got, (e.friction, e.servos.d), strict=True):
+            good = torch.allclose(x, w, atol=1e-3)
+            print(f"RESULT {n} in the engine is {'as asked' if good else 'WRONG: ' + str(x[0].tolist()) + ' for ' + str(w[0].tolist())}")
         if e.mujoco:  # does the floor's hardness take? Press with a stiff arm and see how far it sinks
             from isaaclab_newton.physics.newton_manager import NewtonManager
 

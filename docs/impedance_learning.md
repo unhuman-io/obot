@@ -229,6 +229,14 @@ along the hand, the way the jaws open, and across them, wherever the arm is turn
 however the hand leans. Moves that would take a joint over its speed are now slowed as a
 whole, so the hand keeps its direction (before, each joint was clipped by itself).
 
+**Found later (2026-12-18):** on MuJoCo Warp the servos' damping was missing altogether, from
+the day the measured servos went in: that, more than the floor, is why policies from there
+failed elsewhere (sweep_joint_mjwarp_7: 96 % of the closing there, 41 % in PhysX, 54 % in
+sim.py; with the damping in, 60 % there too). Results from MuJoCo Warp with run numbers 3 to
+7 are with undamped joints. check.py now reads friction and damping back from the engine.
+The tips are also asked for 1.5 to 4 N now, more than the shoulder's friction (1.6 N at the
+tips), instead of 0.3 to 1.5.
+
 ## On r1 (2026-12-17 and 18)
 
 `trial.py`: five sweeps at one spot, no faults. The policy from sim.py (sweep_hand_cpu_5)

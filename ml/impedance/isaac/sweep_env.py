@@ -285,12 +285,17 @@ class SweepEnv(DirectRLEnv):
         self.robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=e)
         self.robot.write_joint_position_to_sim_index(position=q, joint_ids=self.joints, env_ids=e)
         self.robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(q), joint_ids=self.joints, env_ids=e)
-        f = self.friction[ids]
-        # PhysX tells friction at rest from friction in motion; MuJoCo has the one.
-        moving = {} if "newton" in type(self.robot).__module__ else {"joint_dynamic_friction_coeff": f}
-        self.robot.write_joint_friction_coefficient_to_sim_index(joint_friction_coeff=f, joint_ids=self.joints, env_ids=e, **moving)
         self.servos.reset(ids, q + self.bias[ids])
-        self.robot.write_joint_damping_to_sim_index(damping=self.servos.d[ids], joint_ids=self.joints, env_ids=e)
+        f, v = self.friction[ids], self.servos.d[ids]
+        if self.mujoco:
+            # As viscous friction: a drive that had no gains when the model was built does not exist in
+            # MuJoCo Warp, and its damping goes nowhere without a word (so it was until 2026-12-18).
+            self.robot.write_joint_friction_coefficient_to_sim_index(joint_friction_coeff=f, joint_viscous_friction_coeff=v,
+                                                                     joint_ids=self.joints, env_ids=e)
+        else:  # PhysX tells friction at rest from friction in motion; MuJoCo has the one
+            self.robot.write_joint_friction_coefficient_to_sim_index(joint_friction_coeff=f, joint_dynamic_friction_coeff=f,
+                                                                     joint_ids=self.joints, env_ids=e)
+            self.robot.write_joint_damping_to_sim_index(damping=v, joint_ids=self.joints, env_ids=e)
         self.space.reset(ids, self.servos.meas_q[ids, :4], self.servos.meas_q[ids, 5])
         self.history.reset(ids)
         for x in (self.prev_a, self.steps, self.push_left, self.sums, self.forces):
