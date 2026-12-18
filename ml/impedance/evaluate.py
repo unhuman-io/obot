@@ -93,6 +93,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("policy", type=Path)
     ap.add_argument("--episodes", type=int, default=200)
+    ap.add_argument("--pick", action="store_true", help="a sweep's policy, with a plate to pick up")
     ap.add_argument("--seed", type=int, default=12345)
     args = ap.parse_args()
     import onnxruntime as ort
@@ -102,6 +103,11 @@ def main():
     sess = ort.InferenceSession(str(pdir / "policy.onnx"), providers=["CPUExecutionProvider"])
     learned = lambda env, o: sess.run(None, {"obs": o[None]})[0][0]  # noqa: E731
     task = (pdir / "task.txt").read_text().strip() if (pdir / "task.txt").exists() else "touch"
+    if task == "pick" or args.pick:
+        env = sim.PickEnv(space, args.seed)
+        res = run_sweep(env, learned, args.episodes)
+        print(f"  policy: picked up {np.mean([x['picked'] for x in res]):.0%} of {len(res)} plates, faults {np.mean([x['fault'] for x in res]):.0%}")
+        return
     if task == "sweep":
         summary_sweep("policy", run_sweep(sim.SweepEnv(space, args.seed), learned, args.episodes))
         summary_sweep("stiff", run_sweep(sim.SweepEnv("task", args.seed), stiff_sweep, args.episodes))

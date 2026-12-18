@@ -64,12 +64,22 @@ class _NoLibrary:
     """scene.build wants an LDraw library; with no pieces it is never asked."""
 
 
-def arm_model(timestep: float = TIMESTEP) -> mujoco.MjModel:
+def arm_model(timestep: float = TIMESTEP, plate: bool = False) -> mujoco.MjModel:
     """r1 and its arm, no pieces or bins, the servos as plain torque motors (the servo loop
     is ours, in Servos)."""
     import scene
 
-    model, _ = scene.build(scene.Options(pieces=0, bins=False, timestep=timestep, frictionloss=0.0), lib=_NoLibrary())
+    def add_plate(spec):
+        b = spec.worldbody.add_body(name="plate", pos=[1, 1, 0.01])
+        b.add_freejoint()
+        b.add_geom(name="plate", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.016, 0.008, 0.0016], density=600, friction=[0.35, 0.005, 0.0001],
+                   condim=4, priority=2, rgba=[0.9, 0.2, 0.1, 1], **scene.PLASTIC)
+
+    bins, scene._add_bins = scene._add_bins, add_plate  # where scene.py would add its bins
+    try:
+        model, _ = scene.build(scene.Options(pieces=0, bins=plate, timestep=timestep, frictionloss=0.0), lib=_NoLibrary())
+    finally:
+        scene._add_bins = bins
     for i in range(model.nu):
         model.actuator_gaintype[i] = mujoco.mjtGain.mjGAIN_FIXED
         model.actuator_gainprm[i, :] = 0
@@ -83,7 +93,7 @@ def arm_model(timestep: float = TIMESTEP) -> mujoco.MjModel:
     # Lego pieces. Here it is the floor they touch, and the floor's friction and hardness that are to count
     # (until 2026-12-18 they did not: the jaws slid on every floor with a friction of 0.1).
     for i in range(model.ngeom):
-        if model.geom_priority[i]:
+        if model.geom_priority[i] and model.geom(i).name != "plate":
             model.geom_priority[i] = 0
             model.geom_solref[i] = [0.02, 1.0]
             model.geom_solimp[i] = [0.9, 0.95, 0.001, 0.5, 2.0]
@@ -456,6 +466,7 @@ class SweepEnv(TouchEnv):
     act_dim = armlib.SWEEP_ACTION_DIM
     obs_dim = armlib.with_history(armlib.SWEEP_OBS_DIM, 5, act_dim)
     HOLD_S = 0.4  # after closing
+    plate = -1  # PickEnv's
     TIP_SIZE = 0.02  # m: a floor contact farther than this from a jaw's tip is not the tip's
 
     def __init__(self, *args, **kw):
@@ -495,8 +506,14 @@ class SweepEnv(TouchEnv):
         m, d = self.model, self.data
         f, bad, c6 = np.zeros(2), False, np.zeros(6)
         tips = None
+        self.grip = [False, False]  # each jaw on the plate, if there is one
         for i in range(d.ncon):
             c = d.contact[i]
+            if self.plate in (c.geom1, c.geom2):
+                b = m.geom_bodyid[c.geom2 if c.geom1 == self.plate else c.geom1]
+                if b in self.jaws:
+                    self.grip[self.jaws.index(b)] = True
+                continue
             if self.floor not in (c.geom1, c.geom2):
                 bad = True
                 continue
@@ -552,6 +569,8 @@ class SweepEnv(TouchEnv):
         off = abs(q[5] - g.gripper_at(t))
         on = f > 0.05
         self.forces = f
+        if all(self.grip):  # a plate between them: the jaws can shut no further and may leave the floor
+            off, on, high, f = 0.0, np.array([True, True]), np.zeros(2), np.full(2, g.force)
         # Touching at all earns half: with only the force to go by, policies hovered 1 mm up.
         press = np.where(on, 0.5 + 0.5 * np.exp(-np.abs(f - g.force) / 2), 0.0)
         # Without the narrow part policies stayed on the floor and left the jaws 3 cm open.
@@ -578,12 +597,81 @@ class SweepEnv(TouchEnv):
         return self.obs(), float(r) - (10.0 if broken else 0.0), done, info
 
 
+class PickEnv(SweepEnv):
+    """The sweep with a Lego plate lying where it closes, 3.2 mm thick, of many sizes, turned and off
+    the middle. Once the jaws hold it, shutting and the floor count as done; when the time is up the
+    hand goes up 5 cm, the jaws pressed together (lift(), the same for every policy), and the plate
+    being up there too is most of the reward. The policy is not told of the plate: the same inputs
+    as the sweep's, so that it can go on from one."""
+
+    THICK = 0.0032
+    ASIDE = 0.009  # m: the jaws' tips are this far left of the plane arm.jaw_tips has them in (wrist roll 0)
+    ALONG, ACROSS = (0.012, 0.032), (0.012, 0.032)  # m, along the jaws' way and across
+    TURN, OFF = 0.3, 0.004  # rad either way, m (standard deviation)
+
+    def __init__(self, space="joint", seed=0, dr=None, base_model=None):
+        super().__init__(space, seed, dr, base_model if base_model is not None else arm_model(plate=True))
+        m = self.model
+        self.plate = m.geom("plate").id
+        self.plate_body = m.body("plate").id
+        j = m.body_jntadr[self.plate_body]
+        self.plate_q, self.plate_v = m.jnt_qposadr[j], m.jnt_dofadr[j]
+
+    def reset(self):
+        m, d, r, g = self.model, self.data, self.rng, None
+        super().reset()
+        g = self.goal
+        size = np.array([r.uniform(*self.ALONG), r.uniform(*self.ACROSS), self.THICK])
+        m.geom_size[self.plate] = size / 2
+        m.geom_rbound[self.plate] = np.linalg.norm(size) / 2
+        m.geom_aabb[self.plate, 3:] = size / 2
+        mass = 600 * np.prod(size)
+        m.body_mass[self.plate_body] = mass
+        m.body_inertia[self.plate_body] = mass / 12 * (np.sum(size**2) - size**2)
+        mujoco.mj_setConst(m, mujoco.MjData(m))
+        side = np.arctan2(g.xy[1], g.xy[0])
+        xy = g.xy + r.normal(0, self.OFF, 2) + self.ASIDE * np.array([-np.sin(side), np.cos(side)])
+        a = (side + r.uniform(-self.TURN, self.TURN)) / 2
+        d.qpos[self.plate_q:self.plate_q + 7] = [*(xy + self.origin[:2]), self.floor_at(xy) + self.origin[2] + self.THICK / 2 + 0.001,
+                                                 np.cos(a), 0, 0, np.sin(a)]
+        d.qvel[self.plate_v:self.plate_v + 6] = 0
+        mujoco.mj_forward(m, d)
+        self.history.reset()
+        return self.obs()
+
+    def lift(self, height=0.05, seconds=0.8):
+        s, arm, m, d = self.servos, self.arm, self.model, self.data
+        x0, q = arm.fk(s.meas_q[:4]), s.meas_q[:4].copy()
+        kp = np.full(4, armlib.KP_JOINT[1])
+        for k in range(int((seconds + 0.3) / TIMESTEP)):
+            if k % IMP_EVERY == 0:
+                q = arm.ik(x0 + np.array([0, 0, height * min(1, k * TIMESTEP / seconds), 0]), q)
+                s.command(np.r_[q, 0, armlib.GRIPPER_MIN], np.zeros(6), np.r_[kp, 0, armlib.KP_GRIPPER[1]], np.r_[armlib.damping(kp), 0, 0.2],
+                          np.r_[arm.gravity(s.meas_q[:4]), 0, 0], self.impedance)
+            d.ctrl[:] = s.step(d.time, self.believed_q(), d.qvel[self.dadr])
+            mujoco.mj_step(m, d)
+
+    def step(self, a):
+        o, r, done, info = super().step(a)
+        if all(self.grip):
+            r += 1.0
+        if done:
+            got = False
+            if not info["fault"]:
+                z = self.data.xpos[self.plate_body][2]
+                self.lift()
+                got = self.data.xpos[self.plate_body][2] - z > 0.03
+            r += 60.0 * got
+            info["log"]["picked"] = float(got)
+        return o, r, done, info
+
+
 class VecEnv:
     """N environments stepped one after another, each reset when its episode ends. What it
     hands out is the policy's observation followed by the critic's privileged one."""
 
     def __init__(self, n: int, space: str, seed: int = 0, dr: DomainRandom | None = None, task: str = "touch"):
-        base = arm_model()
+        base = arm_model(plate=task == "pick")
         self.envs = [TASKS[task](space, seed + i, dr, base) for i in range(n)]
 
     def reset(self):
@@ -602,4 +690,4 @@ class VecEnv:
         return np.stack(obs), np.array(rew, np.float32), np.array(done), infos
 
 
-TASKS = {"touch": TouchEnv, "sweep": SweepEnv}
+TASKS = {"touch": TouchEnv, "sweep": SweepEnv, "pick": PickEnv}
