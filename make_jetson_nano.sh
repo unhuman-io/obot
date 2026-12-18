@@ -20,6 +20,7 @@ sudo apt-get install -y libncurses-dev wget zip
 sudo apt-get install -y build-essential bc 
 sudo apt-get install -y lbzip2
 sudo apt-get install -y qemu-user-static systemd-container
+sudo apt-get install -y libxml2-utils   # the disk image tool of nvidia
 
 # keep sudo alive
 while true; do

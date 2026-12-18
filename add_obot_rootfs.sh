@@ -27,15 +27,15 @@ add-apt-repository restricted
 apt update || true
 curl https://raw.githubusercontent.com/unhuman-io/obot/main/install-obot.sh > install-obot.sh
 chmod +x install-obot.sh
-# The usb_rt driver package builds its module with dkms for the running kernel, and
-# reloads udev. In here the running kernel is the one of the build machine and there is
-# no udev: stand-ins that name the kernel of the image, for the time of the install.
-printf '#!/bin/sh\n[ "\$1" = "-r" ] && echo ${1} || exec /bin/uname "\$@"\n' > /usr/local/sbin/uname
+# The usb_rt driver package reloads udev and runs depmod and dkms for the running kernel.
+# In here there is no udev and the running kernel is the one of the build machine:
+# stand-ins for the time of the install, then the module is built for the image's kernel.
 printf '#!/bin/sh\n[ \$# -eq 0 ] && exec /sbin/depmod ${1} || exec /sbin/depmod "\$@"\n' > /usr/local/sbin/depmod
 printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/udevadm
-chmod +x /usr/local/sbin/uname /usr/local/sbin/depmod /usr/local/sbin/udevadm
+chmod +x /usr/local/sbin/depmod /usr/local/sbin/udevadm
 ./install-obot.sh
-rm /usr/local/sbin/uname /usr/local/sbin/depmod /usr/local/sbin/udevadm
+rm /usr/local/sbin/depmod /usr/local/sbin/udevadm
+dkms install usb_rt/\$(dpkg-query -W usb_rt_driver | cut -f2) -k ${1}
 dkms status
 dpkg -s usb_rt_driver motor-realtime | grep -E "^(Package|Status|Version)"
 # obot source
