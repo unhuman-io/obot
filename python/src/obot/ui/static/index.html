@@ -55,6 +55,9 @@
   #joints.sliding .range.slide i { top: 0; height: 14px; opacity: .5; }
   #joints.sliding .range.slide b { display: block; position: absolute; top: -4px; width: 12px; height: 20px; margin-left: -7px;
                                    background: var(--panel); border: 2px solid var(--accent); border-radius: 5px; }
+  .range.wheel { display: none; }
+  #joints.sliding .range.wheel { display: block; background: linear-gradient(90deg, transparent calc(50% - 1px), var(--muted) calc(50% - 1px),
+                                 var(--muted) calc(50% + 1px), transparent calc(50% + 1px)), var(--bar); }
   #joints.sliding.off .range.slide { opacity: .45; cursor: default; }
   #slide-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; }
   #slide-tools button { padding: 4px 10px; }
@@ -223,13 +226,15 @@
     </section>
     <section>
       <h2>Joints<span class="tools">
-        <button id="slide-on" style="display:none" title="Slide the arm's joints, the gripper too: the arm follows. Take hold anywhere on a bar and move sideways; a touch alone moves nothing.">Move by sliding</button>
+        <button id="slide-on" style="display:none" title="Slide the arm's joints, the gripper too: the arm follows. The wheels' sliders are speeds, and go back to 0 when let go of. Take hold anywhere on a bar and move sideways; a touch alone moves nothing.">Move by sliding</button>
       </span></h2>
       <table id="joints"><thead><tr><th>joint</th><th>rad</th><th>N m</th><th>&deg;C</th><th>range</th></tr></thead><tbody></tbody></table>
       <div id="slide-tools" style="display:none">
         <button id="slide-stop" title="Stop the arm where it is (it stays on)" disabled>Stop</button>
         <label title="Of the joint with the farthest to go">speed <select id="slide-speed">
           <option value="0.25">slow</option><option value="0.5" selected>normal</option><option value="1.2">fast</option></select></label>
+        <label id="slide-wheels" title="What the other wheel does while one is slid">wheels <select id="wheels-how">
+          <option value="1" selected>together (straight)</option><option value="-1">opposite (turn)</option><option value="0">one at a time</option></select></label>
         <p id="slide-note" class="muted"></p>
       </div>
     </section>
@@ -276,6 +281,7 @@ function fmt(x, digits = 2) { return x === null || x === undefined ? "-" : x.toF
 function showInfo(next) {
   info = next;
   text("robot", info.robot || "obot");
+  $("slide-wheels").style.display = info.wheels ? "" : "none";
   $("slide-on").style.display = info.arm_joints.length ? "" : "none";
   $("arm-home").style.display = info.arm_home ? "" : "none";
   if ((info.model || info.world) && !window.obotModelRequested) {
@@ -335,6 +341,10 @@ function showInfo(next) {
     const range = row.insertCell();
     if (!info.continuous[i]) range.innerHTML = '<div class="range"><i></i><b></b></div>';
     if (!info.continuous[i] && info.arm_joints.includes(i)) slider(range.firstChild, i);
+    if (info.wheels && (i === info.wheels.left || i === info.wheels.right)) {
+      range.innerHTML = '<div class="range wheel"><i></i><b></b></div>';
+      wheelSlider(range.firstChild, i);
+    }
     row.cells[0].textContent = name;
     return row;
   }));
@@ -532,7 +542,7 @@ function showState(s) {
     row.cells[1].textContent = fmt(q, 3);
     row.cells[2].textContent = fmt(s.tau[i], 1);
     row.cells[3].textContent = fmt(s.temperature[i], 0);
-    const marker = row.querySelector(".range i");
+    const marker = row.querySelector(".range:not(.wheel) i");
     if (marker && q !== null) {
       const span = info.q_max[i] - info.q_min[i];
       marker.style.left = Math.max(0, Math.min(100, (q - info.q_min[i]) / span * 100)) + "%";
@@ -560,6 +570,7 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "info") showInfo(message);
     else if (message.type === "state") showState(message);
+    else if (message.type === "wheels") { wheelError = message.error || ""; showSliders(armState); }
     else if (message.type === "arm") {
       if (slideAsked) { slideError = message.error || ""; if (slideError) slideWanted = {}; } else markerError = message.error || "";
       if (armState) { showMarker(armState); showSliders(armState); }
@@ -675,6 +686,48 @@ function slider(bar, i) {
     if (slideBlocked) delete slideWanted[name];    // back to where the arm is
   });
 }
+// The wheels' sliders are speeds, 0 in the middle: held, they are said again and again (the robot
+// stops the wheels when it hears nothing), and let go of they go back to 0.
+let wheelHeld = null, wheelError = "";
+function wheelSlider(bar, i) {
+  bar.classList.add("slide");
+  bar.addEventListener("pointerdown", (e) => {
+    if (!sliding() || e.button !== 0 || wheelHeld || !armState || armState.mode !== "active") return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    wheelError = "";
+    wheelHeld = { id: e.pointerId, i, x: e.clientX, speed: 0, timer: setInterval(wheelSay, 80) };
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!wheelHeld || wheelHeld.id !== e.pointerId) return;
+    const part = (e.clientX - wheelHeld.x) / (bar.clientWidth / 2);
+    // (a few pixels round the middle are 0, so that 0 is found again without letting go)
+    wheelHeld.speed = Math.abs(e.clientX - wheelHeld.x) < 5 ? 0 : Math.max(-1, Math.min(1, part)) * info.wheels.most;
+    showSliders(armState);
+  });
+  for (const over of ["pointerup", "pointercancel", "lostpointercapture"]) bar.addEventListener(over, (e) => {
+    if (wheelHeld && wheelHeld.id === e.pointerId) wheelLetGo();
+  });
+}
+function wheelSpeeds() {                            // [left, right], rad/s
+  if (!wheelHeld) return [0, 0];
+  const other = wheelHeld.speed * parseFloat($("wheels-how").value);
+  return wheelHeld.i === info.wheels.left ? [wheelHeld.speed, other] : [other, wheelHeld.speed];
+}
+function wheelSay() {
+  const [left, right] = wheelSpeeds();
+  send({ type: "wheels", left, right });
+}
+function wheelLetGo() {
+  if (!wheelHeld) return;
+  clearInterval(wheelHeld.timer);
+  wheelHeld = null;
+  wheelSay();
+  showSliders(armState);
+}
+window.addEventListener("blur", wheelLetGo);
+document.addEventListener("visibilitychange", () => { if (document.hidden) wheelLetGo(); });
+
 function slideGo(s) {
   slideDue = false;
   const arm = window.obotArm && window.obotArm.solver;
@@ -690,25 +743,35 @@ function slideGo(s) {
 function showSliders(s) {
   if (!sliding() || !s || !s.q) return;
   const active = s.mode === "active", going = armGoing(s);
-  if (!active) { slideWanted = {}; slideDue = false; slideBlocked = ""; }
+  if (!active) { slideWanted = {}; slideDue = false; slideBlocked = ""; wheelLetGo(); }
   if (slideDue && performance.now() - slideSent > 100) slideGo(s);
   else if (!slideHeld && !slideDue && !going && performance.now() - slideSent > 500) slideWanted = {};
   $("joints").classList.toggle("off", !active);
-  $("slide-stop").disabled = !going;
+  $("slide-stop").disabled = !going && !wheelHeld;
   info.arm_joints.forEach((i) => {
     const thumb = document.querySelector("#joint-" + i + " .range.slide b");
     const to = slideWanted[info.joints[i]] ?? toldAngle(s, i);
     if (thumb && to !== null) thumb.style.left = Math.max(0, Math.min(100, (to - info.q_min[i]) / (info.q_max[i] - info.q_min[i]) * 100)) + "%";
   });
+  const speeds = wheelSpeeds();
+  if (info.wheels) [info.wheels.left, info.wheels.right].forEach((i, k) => {
+    const bar = document.querySelector("#joint-" + i + " .range.wheel"), at = (v) => 50 + 50 * Math.max(-1, Math.min(1, v / info.wheels.most)) + "%";
+    if (!bar) return;
+    bar.querySelector("b").style.left = at(speeds[k]);
+    bar.querySelector("i").style.left = at(s.qd && s.qd[i] !== null ? s.qd[i] : 0);
+  });
   const note = $("slide-note");
-  note.className = slideError || slideBlocked ? "bad" : "muted";
-  note.textContent = slideBlocked ? "The arm stays: " + slideBlocked + " is in the way" : slideError ? "not moving: " + slideError
+  note.className = slideError || slideBlocked || wheelError ? "bad" : "muted";
+  note.textContent = wheelError ? "wheels not moving: " + wheelError
+    : wheelHeld ? "wheels: left " + fmt(speeds[0] * info.wheels.radius) + " m/s, right " + fmt(speeds[1] * info.wheels.radius) + " m/s; let go to stop"
+    : slideBlocked ? "The arm stays: " + slideBlocked + " is in the way" : slideError ? "not moving: " + slideError
     : !active ? "enable the robot to move it" : slideAsked && s.status.arm ? s.status.arm : "slide a joint and the arm follows";
 }
 $("slide-on").addEventListener("click", () => {
   const on = $("joints").classList.toggle("sliding");
   if (!on && armState && armGoing(armState) && slideAsked) send({ type: "arm", action: "stop" });
-  slideWanted = {}; slideDue = false; slideError = slideBlocked = "";
+  slideWanted = {}; slideDue = false; slideError = slideBlocked = wheelError = "";
+  wheelLetGo();
   $("slide-on").textContent = on ? "Done sliding" : "Move by sliding";
   $("slide-tools").style.display = on ? "" : "none";
   showSliders(armState);

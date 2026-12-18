@@ -450,7 +450,7 @@ async def test_the_joints_are_moved_by_sliding_them(shm_name):
                         await page.mouse.up()
 
                 await page.click("#slide-on")
-                assert await page.locator(".range.slide b:visible").count() == 6       # the gripper too
+                assert await page.locator(".range.slide b:visible").count() == 8       # gripper and wheels too
                 await slide("wrist_roll", 0.1)                                         # (not enabled: nothing)
                 assert await page.evaluate("Object.keys(slideWanted).length") == 0
                 await page.click("button[data-request=enable]")
@@ -464,9 +464,14 @@ async def test_the_joints_are_moved_by_sliding_them(shm_name):
                 await slide("wrist_roll", 0)
                 await page.wait_for_timeout(300)
                 assert abs(told("wrist_roll") - before["wrist_roll"]) < 0.01
+                await page.evaluate("""() => {               // (what is said may be gone before a slow browser looks)
+                  window.said = [];
+                  const show = showSliders;
+                  showSliders = (s) => { said.push(s.status.arm); show(s); }; }""")
+                await page.select_option("#slide-speed", "0.25")
                 await slide("wrist_roll", 0.1)
                 await slide("gripper", 0.15)                 # (while the other is still on its way)
-                await page.wait_for_function("armState.status.arm.startsWith('on its way')")
+                await page.wait_for_function("said.includes('on its way')", timeout=5000)
                 if os.environ.get("OBOT_SHOTS"):
                     await page.locator("#joints").locator("..").screenshot(
                         path=f"{os.environ['OBOT_SHOTS']}/sliders.png")
@@ -477,6 +482,30 @@ async def test_the_joints_are_moved_by_sliding_them(shm_name):
                     assert abs(told(name) - before[name] - part * span) < 0.03 * span, name
                 for name in start:
                     assert abs(told(name) - before[name]) < 0.01, name
+
+                # The wheels' are speeds: both go while one is held, and stop when it is let go of.
+                def turning():
+                    state = robot.state()
+                    return [float(state["qd"][index[n]]) for n in ("left_wheel_joint", "right_wheel_joint")]
+
+                for how, sign in (("1", 1), ("-1", -1)):
+                    await page.select_option("#wheels-how", how)
+                    await slide("left_wheel_joint", 0.2, let_go=False)
+                    await page.wait_for_timeout(1500)
+                    left, right = turning()
+                    assert left > 0.3 and right * sign > 0.3, (left, right)
+                    assert "m/s" in await page.text_content("#slide-note")
+                    ticks = await page.evaluate(
+                        "[...document.querySelectorAll('.wheel i')].map((e) => parseFloat(e.style.left))")
+                    assert 60 < ticks[0] < 80 and 60 < 50 + sign * (ticks[1] - 50) < 80, ticks   # as fast as it is
+                    if os.environ.get("OBOT_SHOTS") and sign > 0:
+                        await page.locator("#joints").locator("..").screenshot(
+                            path=f"{os.environ['OBOT_SHOTS']}/wheels.png")
+                    await page.mouse.up()
+                    await page.wait_for_timeout(1200)
+                    assert max(map(abs, turning())) < 0.05
+                    assert await page.evaluate(
+                        f"document.querySelector('#joint-{index['left_wheel_joint']} .wheel b').style.left") == "50%"
 
                 # Into the floor or the robot: it stays, says so, and the slider goes back.
                 stood = told("shoulder_lift")

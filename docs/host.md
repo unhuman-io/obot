@@ -345,7 +345,9 @@ on the floor) is not looked at.
 
 **Move by sliding**, in the list of joints, makes the arm's ranges sliders, the gripper's too, and the
 arm follows while one is slid. It stays where it is when the floor or the robot itself is in the way;
-the same things end it.
+the same things end it. The wheels' sliders are speeds, up to what a controller's stick does without
+boost, with the other wheel going along, against it, or not at all. Let go of, they go back to 0, and
+the robot stops the wheels by itself when it hears no more from the page.
 
 **Level to floor** on the page measures height and tilt of a base camera from the floor in
 its picture and shows the `xyz` and `rpy` to put in the configuration. Things to know:

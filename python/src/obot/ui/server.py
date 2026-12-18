@@ -44,6 +44,8 @@ PLOT_BATCH_HZ = 10
 ARM_SPEED = 0.5       # rad/s, of the joint with the farthest to go, on the way to the page's marker or sliders
 ARM_SPEED_MOST = 1.5
 ARM_SETTLE_S = 2.0    # the joints get this long to come to rest there, and to come on when held back
+WHEELS_HEARD_S = 0.3  # the page's wheel sliders say again and again what they want; silent for this long, it is 0
+WHEELS_AFTER_S = 0.5  # and 0 is told to the wheels for this long, then nothing
 ARM_OTHERS_S = 0.25   # a command this new that is not from here: something else has the arm
 SPOKEN_MOST = 1000  # characters of a spoken request, or of an answer to say
 _REQUESTS = {
@@ -115,6 +117,7 @@ class UiServer:
         self._nav_sent = False
         self._nav_enable = 0.0
         self._arm: dict | None = None  # the arm is on its way to the page's marker or sliders (see _arm_goto)
+        self._wheels_told: dict | None = None  # the page's wheel sliders are held (see _wheels_turn)
         self._sent = -math.inf         # when this server last wrote a command
         self._map_frame: str | None = None
         self._run_started: float | None = None  # when the obot-rtd that was last connected started
@@ -178,6 +181,9 @@ class UiServer:
             "q_max": [float(x) for x in info.q_max] if info else [],
             "continuous": [bool(x) for x in info.continuous] if info else [],
             "has_base": bool(info and info.has_base),
+            # What the page's sliders for the wheels do: which joints, how fast at most, m per rad
+            "wheels": {"left": info.left_wheel, "right": info.right_wheel, "most": self._wheel_limit(),
+                       "radius": info.wheel_radius} if info and info.has_base else None,
             "cameras": list(self.cameras),
             # Depth cameras' pictures come grey (nearest is brightest), and with them the
             # colours to paint them in: [r, g, b] for each of the 256 greys.
@@ -448,8 +454,14 @@ class UiServer:
                         await ws.send_json({"type": "arm", "error": problem})
                     elif data.get("action") == "stop":
                         self._arm_end("stopped")
+                elif data.get("type") == "wheels":
+                    problem = self._wheels_turn(data.get("left"), data.get("right"), operator)
+                    if problem:
+                        await ws.send_json({"type": "wheels", "error": problem})
         finally:
             self.sockets.pop(ws, None)
+            if self._wheels_told is not None and self._wheels_told["from"] is operator:
+                self._wheels_told["speeds"] = (0.0, 0.0)
             if self._arm is not None and self._arm["from"] is operator:
                 self._arm_end("stopped: the page that moved it has gone")
             if self.controlling is operator:
@@ -752,8 +764,7 @@ class UiServer:
             targets, since = self._arm["targets"], self._arm["since"]
         else:
             since = time.monotonic()
-            if (0 <= int(state["command_age_us"]) < ARM_OTHERS_S * 1e6
-                    and time.monotonic() - self._sent > 2 * ARM_OTHERS_S):
+            if self._others_move(state):
                 return "something else is moving the robot (a program)"
             n = info.num_joints
             modes = state["joint_mode"][:n]
@@ -766,6 +777,77 @@ class UiServer:
                      "from": operator, "since": since, "moved": time.monotonic()}
         self.status["arm"] = "on its way"
         return None
+
+    def _others_move(self, state) -> bool:
+        """Does something other than this server command the robot now?"""
+        return (0 <= int(state["command_age_us"]) < ARM_OTHERS_S * 1e6
+                and time.monotonic() - self._sent > 2 * ARM_OTHERS_S)
+
+    def _wheel_limit(self) -> float:
+        """The fastest the page's sliders turn a wheel, rad/s: the base's speed at full stick, without boost."""
+        info = self.robot.info
+        fastest = self.config.teleop.base_speed * self.config.base_v_max / info.wheel_radius
+        wheels = [float(info.qd_max[i]) for i in (info.left_wheel, info.right_wheel)]
+        return min([fastest, *(qd_max for qd_max in wheels if qd_max > 0)])
+
+    def _wheels_turn(self, left, right, operator) -> str | None:
+        """The wheels at these speeds (rad/s, forward is positive) for as long as it is said again
+        within WHEELS_HEARD_S. Returns why not, or None."""
+        if self.robot is None or not self.robot.info.has_base:
+            return "there are no wheels"
+        if not self._number(left) or not self._number(right):
+            return "a speed is not a number"
+        told = self._wheels_told
+        if not left and not right:                 # (letting go is always heard)
+            if told is not None and told["from"] is operator:
+                told["speeds"] = (0.0, 0.0)
+            return None
+        state = self.robot.state()
+        if state is None or int(state["mode"]) != RobotMode.ACTIVE:
+            return "the robot is not enabled"
+        if self.nav is not None and self.nav.active:
+            return "the robot is driving by itself"
+        if self.controlling is not None:
+            return "someone is at the controls"
+        if told is not None and told["from"] is not operator and any(told["speeds"]):
+            return "another page moves the wheels"
+        if told is None and self._arm is None and self._others_move(state):
+            return "something else is moving the robot (a program)"
+        most = self._wheel_limit()
+        speeds = [min(most, max(-most, float(v))) for v in (left, right)]
+        c = self.config
+        turn = c.teleop.base_speed if c.teleop.base_turn_speed is None else c.teleop.base_turn_speed
+        turning = abs(speeds[1] - speeds[0]) * self.robot.info.wheel_radius / self.robot.info.track_width
+        if turning > turn * c.base_omega_max:      # the same way, but no faster than a stick turns it
+            speeds = [v * turn * c.base_omega_max / turning for v in speeds]
+        now = time.monotonic()
+        if told is None and self._arm is None:
+            self.mapper.resync()                   # the arm is to be held where it is now
+        self._wheels_told = {"speeds": tuple(speeds), "from": operator, "heard": now, "turning": now,
+                             "since": told["since"] if told else now}
+        return None
+
+    def _wheels_step(self, operator, request: Request, state, command) -> bool:
+        """Put the sliders' wheel speeds into the command. Returns whether it is to be sent."""
+        told, now = self._wheels_told, time.monotonic()
+        if told is None:
+            return False
+        if (operator is not None or request in (Request.DISABLE, Request.ESTOP)
+                or int(state["mode"]) != RobotMode.ACTIVE or (self.nav is not None and self.nav.active)
+                or (now - told["since"] > ARM_OTHERS_S and int(state["command_source"]) != self.robot.source)):
+            self._wheels_told = None               # (obot-rtd stops wheels that nobody commands)
+            return False
+        if now - told["heard"] > WHEELS_HEARD_S:
+            told["speeds"] = (0.0, 0.0)
+        if any(told["speeds"]):
+            told["turning"] = now
+        elif now - told["turning"] > WHEELS_AFTER_S:
+            self._wheels_told = None
+        info = self.robot.info
+        command["base_mode"], command["base_v"], command["base_omega"] = BaseMode.JOINTS, 0.0, 0.0
+        for i, speed in zip((info.left_wheel, info.right_wheel), told["speeds"], strict=True):
+            command["joint_mode"][i], command["qd"][i] = JointMode.VELOCITY, speed
+        return True
 
     def _arm_end(self, words: str) -> None:
         """No more commands from here: obot-rtd holds the arm where it was last told to be."""
@@ -911,6 +993,7 @@ class UiServer:
                 if self.robot is not None:
                     self.robot.close()
                 self._arm_end("stopped: an error in obot ui")
+                self._wheels_told = None
                 self.robot = self.mapper = None
                 self.pending_requests.clear()
                 await asyncio.sleep(1.0)
@@ -925,6 +1008,7 @@ class UiServer:
             if self.robot is not None and not self.robot.alive():
                 self.robot.close()
                 self._arm_end("stopped: obot-rtd has stopped")
+                self._wheels_told = None
                 self.robot = self.mapper = None
                 self._map_frame = None
                 self.status["robot"] = "daemon stopped"
@@ -978,8 +1062,10 @@ class UiServer:
             request = self._next_request()
             driving = self._drive_to_point(operator, request, state, out.command, dt)
             arm = self._arm_step(operator, request, state, dt)
-            if operator is not None or request != Request.NONE or driving or arm is not None:
-                self.robot.send(out.command if arm is None else arm, request)
+            command = out.command if arm is None else arm
+            turning = self._wheels_step(operator, request, state, command)
+            if operator is not None or request != Request.NONE or driving or arm is not None or turning:
+                self.robot.send(command, request)
                 self._sent = time.monotonic()
             self.status.update(operator=operator.label if operator else None, group=out.group, moving=out.moving,
                                cartesian=out.cartesian, sideways=out.sideways, homing=out.homing)

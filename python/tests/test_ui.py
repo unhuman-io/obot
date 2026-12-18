@@ -721,3 +721,58 @@ async def test_the_arm_goes_where_the_marker_says(robot, daemon):
         await ws.close()
         await asyncio.sleep(0.3)
         assert ui._arm is None
+
+
+async def test_the_wheels_turn_only_while_the_page_says_so(robot, daemon):
+    ui = make_server(daemon)
+    async with TestClient(TestServer(ui.app())) as client:
+        ws = await client.ws_connect("/ws")
+        await next_state(ws, lambda s: True)
+        info = robot.info
+        most = ui._wheel_limit()
+        assert most * info.wheel_radius == pytest.approx(ui.config.base_v_max * ui.config.teleop.base_speed, rel=1e-3)
+
+        def speeds():
+            state = robot.state()
+            return float(state["qd"][info.left_wheel]), float(state["qd"][info.right_wheel])
+
+        async def say(left, right, seconds):
+            for _ in range(int(seconds / 0.05)):
+                await ws.send_json({"type": "wheels", "left": left, "right": right})
+                await asyncio.sleep(0.05)
+
+        await say(1.0, 1.0, 0.3)                            # not enabled: nothing is told to the robot
+        assert robot.state()["command_age_us"] == -1
+        await ws.send_json({"type": "request", "request": "enable"})
+        await next_state(ws, lambda s: s["mode"] == "active")
+        arm = [float(robot.state()["q"][i]) for i in info.arm_joints]
+
+        await say(1.0, 1.0, 1.2)                            # forward
+        left, right = speeds()
+        assert abs(left - 1.0) < 0.15 and abs(right - 1.0) < 0.15
+        assert robot.state()["base_v"] > 0.08
+        await ws.send_json({"type": "wheels", "left": 0, "right": 0})
+        await asyncio.sleep(0.7)
+        assert max(map(abs, speeds())) < 0.05
+        await asyncio.sleep(0.5)
+        assert robot.state()["command_age_us"] > 100_000    # and then nothing more is sent
+        assert max(abs(float(robot.state()["q_cmd"][i]) - q) for i, q in zip(info.arm_joints, arm, strict=True)) < 0.05
+
+        await say(99, 99, 1.5)                              # no faster than a stick without boost
+        assert max(map(abs, speeds())) < most * 1.1
+        await asyncio.sleep(1.5)                            # the page says nothing more: they stop
+        assert max(map(abs, speeds())) < 0.05
+        await say(-99, 99, 1.5)
+        assert 0 < robot.state()["base_omega"] < ui.config.base_omega_max * ui.config.teleop.base_speed * 1.1
+
+        # A controller that is touched takes over, and a page that goes stops them.
+        for _ in range(5):
+            await ws.send_json(gamepad(lb=1))
+            await asyncio.sleep(0.03)
+        assert ui._wheels_told is None
+        await asyncio.sleep(1.6)
+        await say(1.0, 1.0, 0.5)
+        assert ui._wheels_told["speeds"] == (1.0, 1.0)
+        await ws.close()
+        await asyncio.sleep(1.5)
+        assert ui._wheels_told is None and max(map(abs, speeds())) < 0.05
