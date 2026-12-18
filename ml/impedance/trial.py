@@ -4,8 +4,9 @@ arm_run.py (ml/lego) and run_policy.py beside it.
     obot-venv/bin/python trial.py POLICY_DIR --goal X Y [--press N] [--open RAD] [--close-time S]
 
 Out through the ways the Lego sorter uses, to a few centimetres over the goal with the hand
-down and the gripper open (Position mode, slowly), then run_policy.py's sweep (Impedance), then
-up 6 cm and home. Every Position move is arm_run.py's Runner: it stops and holds when a joint
+down and the gripper open (Position mode, slowly), there a slow press down to find the floor (the
+policies are told its height, and r1's is some millimetres off by its joints), then run_policy.py's
+sweeps (Impedance), then up 6 cm and home. Every Position move is arm_run.py's Runner: it stops and holds when a joint
 is held back, a servo is warm, somebody else commands or this program's caller goes away. It
 does not enable or disable the robot. The goal is in arm.py's task frame (from the pan axis).
 """
@@ -32,6 +33,33 @@ HOME = [[0.0, -0.88, 0.77, 1.17, 0.0], [0.0, -1.48, 1.37, 1.17, 0.0], [0.0, -1.6
 SPEED = 0.4
 
 
+def find_floor(go: Runner, arm, xy, floor: float, opening: float) -> float:
+    """Both tips down on the floor 1.5 mm at a time, until the shoulder lift falls behind its target by
+    more than it ever did in the air, two steps running: where the tips were at the first, by the
+    joints. (Their height says it badly: pressed on, the printed jaws bend and the joints go on down,
+    8 mm for 15 mm of target, on r1 on 2026-12-18.) Back up after it."""
+    top = list(go.tgt)
+    heights, behind, at = [], [], go.tgt[:4].copy()
+    for k in range(31):
+        q = arm.ik_exact(armlib.sweep_pose(arm, xy, floor + 0.025 - 0.0015 * k, opening), at)
+        if q is None:
+            raise Stopped("the floor is out of reach")
+        at = q
+        go.go([*q.tolist(), 0.0, opening], 0.15)
+        go.wait(0.25)
+        m = go.measured()
+        heights.append(float(armlib.jaw_tips(arm, m[:4], m[5])[:, 2].mean()))
+        behind.append(go.tgt[1] - m[1])
+        if k > 10 and min(behind[-2:]) > max(behind[:10]) + 0.010:
+            break
+    else:
+        go.go(top, 0.25)
+        raise Stopped(f"no floor down to {heights[-1]:.4f}")
+    go.go(top, 0.25)
+    go.wait(0.4)
+    return heights[-2]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("policy", type=Path)
@@ -41,6 +69,8 @@ def main() -> int:
     ap.add_argument("--close-time", type=float, default=1.5)
     ap.add_argument("--above", type=float, default=0.06, help="m over the floor to start from")
     ap.add_argument("--floor", type=float, default=-0.238)
+    ap.add_argument("--times", type=int, default=1, help="sweeps, each from the start again")
+    ap.add_argument("--probe-only", action="store_true")
     ap.add_argument("--config", type=Path, default=here / "obot1_so101.toml")
     ap.add_argument("--shm", default="obot")
     a = ap.parse_args()
@@ -65,10 +95,24 @@ def main() -> int:
         go.go(start, 0.3)
         go.wait(0.5)
         print("at the start", np.round(go.measured(), 3).tolist(), flush=True)
-        run = subprocess.run([sys.executable, str(here / "run_policy.py"), str(a.policy), "--goal", *map(str, a.goal), "--press", str(a.press),
-                              "--open", str(a.open), "--close-time", str(a.close_time), "--floor", str(a.floor), "--config", str(a.config),
-                              "--shm", a.shm], stdin=subprocess.DEVNULL)
-        result = run.returncode
+        floor = find_floor(go, arm, xy, a.floor, a.open)
+        print(f"the floor is at {floor:.4f} (told {a.floor})", flush=True)
+        result = 0
+        for k in range(0 if a.probe_only else a.times):
+            if k:
+                go = Runner(r, JOINTS, tether=True)
+                go.begin(dict(name="again", start=[0.0] * 5, loose=10.0))
+                x = arm.fk(go.tgt[:4])
+                up = arm.ik(np.r_[x[:2], max(x[2], floor) + 0.06, x[3]], go.tgt[:4])
+                go.go([*up.tolist(), 0.0, go.tgt[5]], 0.25)
+                go.go(start, 0.4)
+                go.wait(0.5)
+            run = subprocess.run([sys.executable, str(here / "run_policy.py"), str(a.policy), "--goal", *map(str, a.goal), "--press",
+                                  str(a.press), "--open", str(a.open), "--close-time", str(a.close_time), "--floor", f"{floor:.4f}",
+                                  "--config", str(a.config), "--shm", a.shm], stdin=subprocess.DEVNULL)
+            result = run.returncode
+            if result:
+                break
     except Stopped as e:
         print(f"STOPPED on the way out: {e}", flush=True)
     finally:

@@ -229,6 +229,15 @@ along the hand, the way the jaws open, and across them, wherever the arm is turn
 however the hand leans. Moves that would take a joint over its speed are now slowed as a
 whole, so the hand keeps its direction (before, each joint was clipped by itself).
 
+**The sweep works on r1 (2026-12-18, afternoon).** sweep_joint_physx_9 (PhysX, joint space, with
+the damping right, gravity compensation, 1.5 to 4 N a tip, and shutting rewarded) did three
+sweeps out of three: both tips 1 to 5 mm below the height of first touch all through the
+closing, the hand 20 degrees more upright at the end, the jaws shut, the middle within 10 mm.
+In simulation it succeeds in 38 % (PhysX), 49 % (MuJoCo Warp) and 41 % (sim.py). The hand
+space policy of the same batch keeps both tips down half the time and was not tried.
+`trial.py` first finds the floor: it presses down until the shoulder falls behind (-0.2426
+there). Pressed on, the printed jaws bend by some millimetres.
+
 **Found later (2026-12-18):** on MuJoCo Warp the servos' damping was missing altogether, from
 the day the measured servos went in: that, more than the floor, is why policies from there
 failed elsewhere (sweep_joint_mjwarp_7: 96 % of the closing there, 41 % in PhysX, 54 % in
