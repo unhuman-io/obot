@@ -6,19 +6,11 @@ on:
       - jetson-images
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # not a newer one: ubuntu 26.04 has no qemu-user-static, which the nvidia scripts ask for
+    runs-on: ubuntu-22.04
     env:
-      # in the workspace: that is where the space is made
       build_dir: ${{ github.workspace }}/jetson_nano
     steps:
-      - name: Maximize build space
-        uses: easimon/maximize-build-space@master
-        with:
-          root-reserve-mb: 512
-          swap-size-mb: 1024
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-haskell: 'true'
       - name: Free space
         run: |
           echo "Free space:"

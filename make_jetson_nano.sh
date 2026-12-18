@@ -1,6 +1,8 @@
 #!/bin/bash
 set -eo pipefail
 
+# Runs on ubuntu 22.04 (needs qemu-user-static), as the workflow make_jetson.yml does.
+
 # R32.7.6 is the last release of L4T 32, the last that has the Jetson Nano
 version=R32.7.6
 release=7.6
