@@ -10,8 +10,11 @@ if [[ -z $branch ]]; then
 fi
 echo "repo branch $branch"
 
+script_dir=$(cd ${BASH_SOURCE%/*} && pwd)
 cd rootfs
 sudo cp /usr/bin/qemu-aarch64-static usr/bin
+# the install-obot.sh of this checkout, not the one of main
+sudo cp ${script_dir}/install-obot.sh .
 sudo cp --remove-destination -L /etc/resolv.conf etc/
 sudo systemd-nspawn -D . -M tmpjetson --resolv-conf off --pipe /bin/bash << EOF
 set -eo pipefail
@@ -25,16 +28,16 @@ add-apt-repository universe
 add-apt-repository multiverse
 add-apt-repository restricted
 apt update || true
-curl https://raw.githubusercontent.com/unhuman-io/obot/main/install-obot.sh > install-obot.sh
-chmod +x install-obot.sh
-# The usb_rt driver package reloads udev and runs depmod and dkms for the running kernel.
-# In here there is no udev and the running kernel is the one of the build machine:
-# stand-ins for the time of the install, then the module is built for the image's kernel.
+# The usb_rt driver package reloads udev and the module, and runs depmod and dkms for the
+# running kernel. In here there is no udev and the running kernel is the one of the build
+# machine: stand-ins for the time of the install, then the module is built for the
+# image's kernel.
 printf '#!/bin/sh\n[ \$# -eq 0 ] && exec /sbin/depmod ${1} || exec /sbin/depmod "\$@"\n' > /usr/local/sbin/depmod
 printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/udevadm
-chmod +x /usr/local/sbin/depmod /usr/local/sbin/udevadm
-./install-obot.sh
-rm /usr/local/sbin/depmod /usr/local/sbin/udevadm
+printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/modprobe
+chmod +x /usr/local/sbin/depmod /usr/local/sbin/udevadm /usr/local/sbin/modprobe
+/install-obot.sh
+rm /usr/local/sbin/depmod /usr/local/sbin/udevadm /usr/local/sbin/modprobe /install-obot.sh
 dkms install usb_rt/\$(dpkg-query -W usb_rt_driver | cut -f2) -k ${1}
 dkms status
 dpkg -s usb_rt_driver motor-realtime | grep -E "^(Package|Status|Version)"
