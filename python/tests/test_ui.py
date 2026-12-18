@@ -699,6 +699,7 @@ async def test_the_arm_goes_where_the_marker_says(robot, daemon):
         ui._sent = -1e9
         robot.source = 4242
         robot.send(command)
+        await asyncio.sleep(0.05)                  # (obot-rtd has to have seen it)
         assert "something else" in await ask(action="goto", q=goal)
         await asyncio.sleep(0.4)
         assert await ask(action="goto", q=goal, speed=0.2) is None
