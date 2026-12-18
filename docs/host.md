@@ -343,6 +343,10 @@ let go of. The robot has to be enabled. Touching the controller, Stop, or closin
 move, and it does not begin while a program moves the robot. What else stands around (bins, things
 on the floor) is not looked at.
 
+**Move by sliding**, in the list of joints, makes the arm's ranges sliders, the gripper's too, and the
+arm follows while one is slid. It stays where it is when the floor or the robot itself is in the way;
+the same things end it.
+
 **Level to floor** on the page measures height and tilt of a base camera from the floor in
 its picture and shows the `xyz` and `rpy` to put in the configuration. Things to know:
 

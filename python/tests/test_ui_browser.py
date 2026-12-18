@@ -337,7 +337,7 @@ async def test_the_hand_is_moved_by_dragging_a_marker(shm_name, tmp_path, config
             names = await page.evaluate("window.obotArm.solver.joints")
             await page.evaluate("(q) => send({type: 'arm', action: 'goto', q, speed: 1.5})",
                                 dict(zip(names, start, strict=True)))
-            await page.wait_for_function("(armState.status.arm || '').startsWith('at the marker')", timeout=15000)
+            await page.wait_for_function("(armState.status.arm || '').startsWith('there')", timeout=15000)
             await page.click("#marker-reset")
 
             async def drag(kind, axis, dx, dy):
@@ -366,7 +366,7 @@ async def test_the_hand_is_moved_by_dragging_a_marker(shm_name, tmp_path, config
                 assert not await page.evaluate("window.obotArm.marker.goal.problem")
                 await page.click("#marker-go")
                 await page.wait_for_function("armState.status.arm.startsWith('on its way')")
-                await page.wait_for_function("armState.status.arm.startsWith('at the marker')", timeout=10000)
+                await page.wait_for_function("armState.status.arm.startsWith('there')", timeout=10000)
                 hand = await page.evaluate("""() => { const q = {};
                   info.joints.forEach((n, i) => { q[n] = armState.q_cmd[i] ?? armState.q[i]; });
                   return window.obotArm.solver.hand(q).elements.slice(12, 15); }""")
@@ -400,6 +400,105 @@ async def test_the_hand_is_moved_by_dragging_a_marker(shm_name, tmp_path, config
                 await drag("move", 2, 0, -15)
                 await page.wait_for_timeout(1500)
                 assert abs(robot.state()["q"] - stood)[list(robot.info.arm_joints)].max() > 0.02
+            await browser.close()
+    finally:
+        await server.close()
+        stop_daemon(daemon)
+    assert not errors
+
+
+async def test_the_joints_are_moved_by_sliding_them(shm_name):
+    from conftest import REPO, start_daemon, stop_daemon
+
+    from obot import Robot
+    from obot.config import load
+    from obot.ui.server import UiServer
+
+    file = REPO / "config/obot1_so101.toml"
+    tools = load(str(file))
+    tools.shm_name, tools.cameras = shm_name, []
+    daemon = start_daemon(shm_name, "--sim", config=file)
+    server = TestServer(UiServer(tools, cameras=False).app())
+    await server.start_server()
+    errors = []
+    try:
+        async with playwright_api.async_playwright() as p:
+            try:
+                browser = await p.chromium.launch()
+            except Exception as e:
+                pytest.skip(f"chromium cannot start: {str(e).splitlines()[0]}")
+            page = await browser.new_page(viewport={"width": 1280, "height": 1000})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.goto(str(server.make_url("/")))
+            await page.wait_for_function("window.obotArm && armState", timeout=15000)
+            with Robot(shm_name) as robot:
+                index = {name: robot.info.index(name) for name in robot.info.joint_names}
+
+                def told(name):
+                    return float(robot.state()["q_cmd"][index[name]])
+
+                async def slide(name, part, let_go=True):
+                    bar = page.locator(f"#joint-{index[name]} .range.slide")
+                    await bar.scroll_into_view_if_needed()
+                    box = await bar.bounding_box()
+                    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                    await page.mouse.move(x, y)
+                    await page.mouse.down()
+                    await page.mouse.move(x + part * box["width"] / 2, y)
+                    await page.mouse.move(x + part * box["width"], y)
+                    if let_go:
+                        await page.mouse.up()
+
+                await page.click("#slide-on")
+                assert await page.locator(".range.slide b:visible").count() == 6       # the gripper too
+                await slide("wrist_roll", 0.1)                                         # (not enabled: nothing)
+                assert await page.evaluate("Object.keys(slideWanted).length") == 0
+                await page.click("button[data-request=enable]")
+                await page.wait_for_function("armState.mode === 'active'")
+                start = {"shoulder_pan": 0.0, "shoulder_lift": 0.0, "elbow_flex": 0.3, "wrist_flex": 0.9}
+                await page.evaluate("(q) => send({type: 'arm', action: 'goto', q, speed: 1.5})", start)
+                await page.wait_for_function("(armState.status.arm || '').startsWith('there')", timeout=15000)
+
+                # Taking hold of a bar moves nothing, wherever it is; sliding does, by as much, and only that joint.
+                before = {name: told(name) for name in index}
+                await slide("wrist_roll", 0)
+                await page.wait_for_timeout(300)
+                assert abs(told("wrist_roll") - before["wrist_roll"]) < 0.01
+                await slide("wrist_roll", 0.1)
+                await slide("gripper", 0.15)                 # (while the other is still on its way)
+                await page.wait_for_function("armState.status.arm.startsWith('on its way')")
+                if os.environ.get("OBOT_SHOTS"):
+                    await page.locator("#joints").locator("..").screenshot(
+                        path=f"{os.environ['OBOT_SHOTS']}/sliders.png")
+                await page.wait_for_function("armState.status.arm.startsWith('there')", timeout=10000)
+                for name, part in (("wrist_roll", 0.1), ("gripper", 0.15)):
+                    i = index[name]
+                    span = float(robot.info.q_max[i] - robot.info.q_min[i])
+                    assert abs(told(name) - before[name] - part * span) < 0.03 * span, name
+                for name in start:
+                    assert abs(told(name) - before[name]) < 0.01, name
+
+                # Into the floor or the robot: it stays, says so, and the slider goes back.
+                stood = told("shoulder_lift")
+                await slide("shoulder_lift", 0.45, let_go=False)
+                await page.wait_for_function("slideBlocked !== ''")
+                assert "in the way" in await page.text_content("#slide-note")
+                await page.mouse.up()
+                assert "shoulder_lift" not in await page.evaluate("slideWanted")
+                await page.click("#slide-stop", force=True)
+                assert told("shoulder_lift") - stood < 0.45 * 3.5
+
+                # Stop holds it on the way.
+                await page.wait_for_timeout(600)
+                await page.select_option("#slide-speed", "0.25")
+                await slide("shoulder_pan", 0.2)
+                await page.wait_for_function("armState.status.arm.startsWith('on its way')")
+                await page.dispatch_event("#slide-stop", "click")   # (click() can take seconds here)
+                await page.wait_for_function("armState.status.arm === 'stopped'")
+                await page.wait_for_timeout(300)
+                held = told("shoulder_pan")
+                await page.wait_for_timeout(300)
+                assert abs(told("shoulder_pan") - held) < 0.005 and held < 0.2 * 3.84 - 0.05
             await browser.close()
     finally:
         await server.close()

@@ -672,7 +672,7 @@ async def test_the_arm_goes_where_the_marker_says(robot, daemon):
         goal = {arm[0]: at[info.arm_joints[0]] - 0.4, arm[1]: at[info.arm_joints[1]] + 0.2}
         started = time.monotonic()
         assert await ask(action="goto", q=goal, speed=0.5) is None
-        await next_state(ws, lambda s: s["status"].get("arm") == "at the marker", 8)
+        await next_state(ws, lambda s: s["status"].get("arm") == "there", 8)
         assert time.monotonic() - started > 0.7
         for name, value in goal.items():
             assert abs(float(robot.state()["q_cmd"][info.index(name)]) - value) < 0.01

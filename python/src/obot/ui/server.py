@@ -41,7 +41,7 @@ RELEASE_S = 1.0  # an operator who touches nothing for this long gives up contro
 TICK_HZ = 50
 STATE_HZ = 15
 PLOT_BATCH_HZ = 10
-ARM_SPEED = 0.5       # rad/s, of the joint with the farthest to go, on the way to the page's marker
+ARM_SPEED = 0.5       # rad/s, of the joint with the farthest to go, on the way to the page's marker or sliders
 ARM_SPEED_MOST = 1.5
 ARM_SETTLE_S = 2.0    # the joints get this long to come to rest there, and to come on when held back
 ARM_OTHERS_S = 0.25   # a command this new that is not from here: something else has the arm
@@ -114,7 +114,7 @@ class UiServer:
         self.objects: dict[str, dict] = {}  # what a program has found, by who said it (see _objects)
         self._nav_sent = False
         self._nav_enable = 0.0
-        self._arm: dict | None = None  # the arm is on its way to the page's marker (see _arm_goto)
+        self._arm: dict | None = None  # the arm is on its way to the page's marker or sliders (see _arm_goto)
         self._sent = -math.inf         # when this server last wrote a command
         self._map_frame: str | None = None
         self._run_started: float | None = None  # when the obot-rtd that was last connected started
@@ -720,7 +720,7 @@ class UiServer:
 
     def _arm_goto(self, q, speed, operator) -> str | None:
         """Set out for these arm joint angles ({name: rad}), all joints arriving together. Asked
-        again on the way, it goes on from where it is (the page's marker, followed while it is
+        again on the way, it goes on from where it is (the page's marker or sliders, followed while it is
         dragged). Returns why not, or None. What may be in the way is for the one who asks to
         look at: only the joints' limits are checked here."""
         if self.robot is None:
@@ -764,7 +764,7 @@ class UiServer:
         limits = [float(info.qd_max[i]) for i in goals if info.qd_max[i] > 0]
         self._arm = {"targets": targets, "goals": goals, "speed": min([float(speed), ARM_SPEED_MOST, *limits]),
                      "from": operator, "since": since, "moved": time.monotonic()}
-        self.status["arm"] = "on its way to the marker"
+        self.status["arm"] = "on its way"
         return None
 
     def _arm_end(self, words: str) -> None:
@@ -777,7 +777,7 @@ class UiServer:
             self.mapper.resync()
 
     def _arm_step(self, operator, request: Request, state, dt: float):
-        """The command for the next step of the way to the page's marker, or None."""
+        """The command for the next step of the way to the page's marker or sliders, or None."""
         arm = self._arm
         if arm is None:
             return None
@@ -808,10 +808,10 @@ class UiServer:
                 targets[i] = value
         elif now - arm["moved"] > ARM_SETTLE_S:
             self._arm_end("stopped: " + ", ".join(info.joint_names[i] for i in ahead) + " is held back by something"
-                          if ahead else "at the marker, as near as it gets")
+                          if ahead else "there, as near as it gets")
         elif not ahead and all(abs(float(state["q_cmd"][i]) - goals[i]) < 0.005
                                and abs(float(state["qd"][i])) < 0.05 for i in goals):
-            self._arm_end("at the marker")
+            self._arm_end("there")
         command = np.zeros((), COMMAND)
         if info.has_base:
             command["base_mode"] = BaseMode.TWIST   # (at no speed)

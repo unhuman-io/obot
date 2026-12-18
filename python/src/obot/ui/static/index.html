@@ -48,6 +48,19 @@
   tr.selected td:first-child { color: var(--accent); font-weight: 600; }
   .range { position: relative; height: 8px; min-width: 70px; background: var(--bar); border-radius: 4px; }
   .range i { position: absolute; top: -2px; width: 4px; height: 12px; margin-left: -2px; background: var(--accent); border-radius: 2px; }
+  #joints.sliding th:nth-child(3), #joints.sliding td:nth-child(3), #joints.sliding th:nth-child(4), #joints.sliding td:nth-child(4) { display: none; }
+  #joints.sliding .range { min-width: 150px; }
+  .range b { display: none; }
+  #joints.sliding .range.slide { height: 14px; margin: 5px 0; cursor: ew-resize; touch-action: none; }
+  #joints.sliding .range.slide i { top: 0; height: 14px; opacity: .5; }
+  #joints.sliding .range.slide b { display: block; position: absolute; top: -4px; width: 12px; height: 20px; margin-left: -7px;
+                                   background: var(--panel); border: 2px solid var(--accent); border-radius: 5px; }
+  #joints.sliding.off .range.slide { opacity: .45; cursor: default; }
+  #slide-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; }
+  #slide-tools button { padding: 4px 10px; }
+  #slide-tools button:disabled { opacity: .45; cursor: default; }
+  #slide-tools select { font: inherit; }
+  #slide-note { flex-basis: 100%; margin: 0; }
   .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
   dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
   dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
@@ -209,8 +222,16 @@
       </div>
     </section>
     <section>
-      <h2>Joints</h2>
+      <h2>Joints<span class="tools">
+        <button id="slide-on" style="display:none" title="Slide the arm's joints, the gripper too: the arm follows. Take hold anywhere on a bar and move sideways; a touch alone moves nothing.">Move by sliding</button>
+      </span></h2>
       <table id="joints"><thead><tr><th>joint</th><th>rad</th><th>N m</th><th>&deg;C</th><th>range</th></tr></thead><tbody></tbody></table>
+      <div id="slide-tools" style="display:none">
+        <button id="slide-stop" title="Stop the arm where it is (it stays on)" disabled>Stop</button>
+        <label title="Of the joint with the farthest to go">speed <select id="slide-speed">
+          <option value="0.25">slow</option><option value="0.5" selected>normal</option><option value="1.2">fast</option></select></label>
+        <p id="slide-note" class="muted"></p>
+      </div>
     </section>
     <section>
       <h2>Robot</h2>
@@ -255,6 +276,7 @@ function fmt(x, digits = 2) { return x === null || x === undefined ? "-" : x.toF
 function showInfo(next) {
   info = next;
   text("robot", info.robot || "obot");
+  $("slide-on").style.display = info.arm_joints.length ? "" : "none";
   $("arm-home").style.display = info.arm_home ? "" : "none";
   if ((info.model || info.world) && !window.obotModelRequested) {
     window.obotModelRequested = true;
@@ -311,7 +333,8 @@ function showInfo(next) {
     row.id = "joint-" + i;
     for (let c = 0; c < 4; c++) row.insertCell();
     const range = row.insertCell();
-    if (!info.continuous[i]) range.innerHTML = '<div class="range"><i></i></div>';
+    if (!info.continuous[i]) range.innerHTML = '<div class="range"><i></i><b></b></div>';
+    if (!info.continuous[i] && info.arm_joints.includes(i)) slider(range.firstChild, i);
     row.cells[0].textContent = name;
     return row;
   }));
@@ -467,6 +490,7 @@ function showState(s) {
   if (s.world && s.world.correction) odomCorrection = s.world.correction;
   if (window.obotArm && s.q) text("arm-note", window.obotArm.setJoints(info.joints, s.q, s.q_cmd, s.joints.map((j) => j.mode)));
   showMarker(s);
+  showSliders(s);
   if (window.obotModel && s.q) window.obotModel.setJoints(info.joints, s.q, s.odom ? inMap(s.odom) : s.odom);
   if (window.obotModel && window.obotModel.world && s.world) {
     window.obotModel.world.setCameras(s.world.cameras);
@@ -536,7 +560,10 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "info") showInfo(message);
     else if (message.type === "state") showState(message);
-    else if (message.type === "arm") { markerError = message.error || ""; if (armState) showMarker(armState); }
+    else if (message.type === "arm") {
+      if (slideAsked) { slideError = message.error || ""; if (slideError) slideWanted = {}; } else markerError = message.error || "";
+      if (armState) { showMarker(armState); showSliders(armState); }
+    }
     else if (message.type === "plot" && window.obotPlots) window.obotPlots.addBatch(message);
   };
   ws.onclose = () => {
@@ -561,7 +588,7 @@ function markerGo() {
   const goal = window.obotArm.marker.check();      // (the arm may have moved since the marker was)
   if (!goal || goal.problem) return;
   markerSent = performance.now();
-  markerFresh = false;
+  markerFresh = slideAsked = false;
   send({ type: "arm", action: "goto", q: goal.q, speed: parseFloat($("marker-speed").value) });
 }
 function markerMoved(dragging) {
@@ -571,6 +598,7 @@ function markerMoved(dragging) {
   if (!$("marker-follow").checked || goal.problem || !armState || armState.mode !== "active") return;
   if (dragging && performance.now() - markerSent > 100) {
     markerSent = performance.now();
+    slideAsked = false;
     send({ type: "arm", action: "goto", q: goal.q, speed: parseFloat($("marker-speed").value) });
   }
 }
@@ -611,6 +639,81 @@ window.addEventListener("pointerup", () => {
   const marker = window.obotArm && window.obotArm.marker;
   if (marker && marker.on && $("marker-follow").checked && marker.dragging) setTimeout(markerGo, 0);
 }, true);
+
+// --- the arm's joints by sliding them -------------------------------------------------------
+// What is asked for is kept until the arm is there, for all joints: one slid while another is still
+// on its way does not leave that one where it is.
+let slideWanted = {}, slideHeld = null, slideDue = false, slideSent = 0, slideError = "", slideBlocked = "", slideAsked = false;
+const sliding = () => $("joints").classList.contains("sliding");
+const toldAngle = (s, i) => ["position", "impedance"].includes(s.joints[i].mode) && s.q_cmd[i] !== null ? s.q_cmd[i] : s.q[i];
+function slider(bar, i) {
+  const name = info.joints[i];
+  bar.classList.add("slide");
+  bar.addEventListener("pointerdown", (e) => {
+    if (!sliding() || e.button !== 0 || slideHeld || !armState || armState.mode !== "active") return;
+    const from = slideWanted[name] ?? toldAngle(armState, i);
+    if (from === null) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    slideHeld = { id: e.pointerId, x: e.clientX, from };
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!slideHeld || slideHeld.id !== e.pointerId || !bar.hasPointerCapture(e.pointerId)) return;
+    const span = info.q_max[i] - info.q_min[i];
+    const to = slideHeld.from + (e.clientX - slideHeld.x) / bar.clientWidth * span;
+    if (e.clientX === slideHeld.x && !(name in slideWanted)) return;
+    slideWanted[name] = Math.max(info.q_min[i], Math.min(info.q_max[i], to));
+    slideDue = true;
+    slideError = "";
+    showSliders(armState);
+  });
+  for (const over of ["pointerup", "pointercancel", "lostpointercapture"]) bar.addEventListener(over, (e) => {
+    if (!slideHeld || slideHeld.id !== e.pointerId) return;
+    slideHeld = null;
+    if (slideDue) slideSent = 0;                   // (the last of it goes at once)
+    showSliders(armState);
+    if (slideBlocked) delete slideWanted[name];    // back to where the arm is
+  });
+}
+function slideGo(s) {
+  slideDue = false;
+  const arm = window.obotArm && window.obotArm.solver;
+  if (arm) {
+    const now = Object.fromEntries(info.joints.map((name, i) => [name, toldAngle(s, i) || 0]));
+    slideBlocked = arm.inTheWay(now, { ...now, ...slideWanted });
+    if (slideBlocked) return;
+  }
+  slideSent = performance.now();
+  slideAsked = true;
+  send({ type: "arm", action: "goto", q: slideWanted, speed: parseFloat($("slide-speed").value) });
+}
+function showSliders(s) {
+  if (!sliding() || !s || !s.q) return;
+  const active = s.mode === "active", going = armGoing(s);
+  if (!active) { slideWanted = {}; slideDue = false; slideBlocked = ""; }
+  if (slideDue && performance.now() - slideSent > 100) slideGo(s);
+  else if (!slideHeld && !slideDue && !going && performance.now() - slideSent > 500) slideWanted = {};
+  $("joints").classList.toggle("off", !active);
+  $("slide-stop").disabled = !going;
+  info.arm_joints.forEach((i) => {
+    const thumb = document.querySelector("#joint-" + i + " .range.slide b");
+    const to = slideWanted[info.joints[i]] ?? toldAngle(s, i);
+    if (thumb && to !== null) thumb.style.left = Math.max(0, Math.min(100, (to - info.q_min[i]) / (info.q_max[i] - info.q_min[i]) * 100)) + "%";
+  });
+  const note = $("slide-note");
+  note.className = slideError || slideBlocked ? "bad" : "muted";
+  note.textContent = slideBlocked ? "The arm stays: " + slideBlocked + " is in the way" : slideError ? "not moving: " + slideError
+    : !active ? "enable the robot to move it" : slideAsked && s.status.arm ? s.status.arm : "slide a joint and the arm follows";
+}
+$("slide-on").addEventListener("click", () => {
+  const on = $("joints").classList.toggle("sliding");
+  if (!on && armState && armGoing(armState) && slideAsked) send({ type: "arm", action: "stop" });
+  slideWanted = {}; slideDue = false; slideError = slideBlocked = "";
+  $("slide-on").textContent = on ? "Done sliding" : "Move by sliding";
+  $("slide-tools").style.display = on ? "" : "none";
+  showSliders(armState);
+});
+$("slide-stop").addEventListener("click", () => { slideWanted = {}; slideDue = false; send({ type: "arm", action: "stop" }); });
 
 // --- driving to a place clicked on the floor --------------------------------------------------
 let navArmed = false, navLast = null;
