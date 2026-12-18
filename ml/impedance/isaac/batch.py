@@ -84,7 +84,23 @@ class Arm:
 
 
 class Space:
-    """JointSpace or TaskSpace, and the gripper beside it."""
+    """JointSpace, TaskSpace or HandSpace, and the gripper beside it."""
+
+    def turned(self, q, J, e):
+        """arm.TaskSpace.turned: the Jacobian's rows and a pose error along the space's axes."""
+        if self.name != "hand":
+            return J, e
+        psi, phi = self.arm.turn_sign * q[:, 0], self.arm.fk(q)[:, 3] + ref.HAND_LEAN
+        c, s, cp, sp, o = torch.cos(phi), torch.sin(phi), torch.cos(psi), torch.sin(psi), torch.zeros_like(phi)
+        Rt = torch.stack([torch.stack([c * cp, c * sp, s], 1), torch.stack([-s * cp, -s * sp, c], 1), torch.stack([sp, -cp, o], 1)], 1)
+        return torch.cat([Rt @ J[:, :3], J[:, 3:]], 1), torch.cat([(Rt @ e[:, :3, None])[:, :, 0], e[:, 3:]], 1)
+
+    def moved(self, q, d):
+        """A move along the space's axes, in the robot's."""
+        if self.name != "hand":
+            return d
+        back = self.turned(q, torch.eye(4, device=q.device).expand(len(q), -1, -1), d)[0]  # R^T, and 1
+        return (back.transpose(1, 2) @ d[:, :, None])[:, :, 0]
 
     def __init__(self, name: str, arm: Arm, n: int, device, gripper_range):
         self.name, self.arm = name, arm
@@ -112,9 +128,9 @@ class Space:
             self.k = log_scale(a[:, 4:8], *ref.KP_JOINT)
         else:
             now = self.arm.fk(q_meas)
-            x = now + torch.minimum(torch.maximum(self.x_target + self.dx * a[:, :4] - now, -self.leash), self.leash)
+            x = now + torch.minimum(torch.maximum(self.x_target + self.moved(q_meas, self.dx * a[:, :4]) - now, -self.leash), self.leash)
             step = self.arm.ik(x, self.q_target) - self.q_target
-            self.q_target = self.q_target + torch.minimum(torch.maximum(step, -self.arm.dq), self.arm.dq)
+            self.q_target = self.q_target + step / (step.abs() / self.arm.dq).amax(1, keepdim=True).clamp(min=1.0)
             self.x_target = self.arm.fk(self.q_target)
             self.k = torch.cat([log_scale(a[:, 4:7], *ref.KX), log_scale(a[:, 7:8], *ref.KPITCH)], 1)
         self.g_target = (self.g_target + ref.DQ * a[:, 8]).clamp(*self.g_range)
@@ -125,8 +141,7 @@ class Space:
         if self.name == "joint":
             kp, tau = self.k, torch.zeros_like(self.k)
         else:
-            J = self.arm.jacobian(q_meas)
-            e = self.x_target - self.arm.fk(q_meas)
+            J, e = self.turned(q_meas, self.arm.jacobian(q_meas), self.x_target - self.arm.fk(q_meas))
             off = self.q_target - q_meas
             kp = (J * J * self.k[:, :, None]).sum(1) + 0.05
             tau = (J * (self.k * e)[:, :, None]).sum(1) + 0.05 * off - kp * off
@@ -135,7 +150,9 @@ class Space:
         return (self.q_target, kp, kd, tau), (self.g_target, self.g_kp, g_kd)
 
     def target_obs(self, q_meas):
-        return self.q_target - q_meas if self.name == "joint" else self.x_target - self.arm.fk(q_meas)
+        if self.name == "joint":
+            return self.q_target - q_meas
+        return self.turned(q_meas, torch.zeros(len(q_meas), 4, 4, device=q_meas.device), self.x_target - self.arm.fk(q_meas))[1]
 
 
 def jaw_tips(arm: Arm, q, qg):

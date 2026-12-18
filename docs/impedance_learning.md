@@ -210,6 +210,25 @@ The last one closes 8 to 11 cm from the point it should: it learned to slide wit
 there, so its contact figures do not compare. The reward for the middle is too weak next to
 the one for contact. One run each: differences of a few percent mean nothing.
 
+## With the measured servos (2026-12-18)
+
+The sweep retrained on the measured servos, with contact paid for only near the point: the
+middle is now 1 to 7 mm off, but a policy kept both tips down only in the simulator it was
+trained in (MuJoCo Warp, joint space: 84 % at home, 19 % in PhysX, 3 % in sim.py).
+
+Two reasons found so far, both in the floor. In sim.py the jaws' contacts had priority over
+the floor's (scene.py makes them so for Lego pieces), so the jaws slid on every floor with a
+friction of 0.1 and its hardness never varied; put right, the same policy does 57 % there
+with nothing drawn at random, 24 % with everything. And it depends on a soft floor: 76 % on
+one with a contact time constant of 20 ms, 17 % at 2 ms. Isaac Lab's floor is soft and
+always the same (Newton's default shape stiffness is 2500 N/m): its hardness has to be
+drawn there too before a policy from it can be trusted.
+
+**Hand space** (`--space hand`, arm.HandSpace): task space along the gripper's own axes:
+along the hand, the way the jaws open, and across them, wherever the arm is turned and
+however the hand leans. Moves that would take a joint over its speed are now slowed as a
+whole, so the hand keeps its direction (before, each joint was clipped by itself).
+
 ## Before it runs on r1
 
 1. Measure the servos: done, see above.

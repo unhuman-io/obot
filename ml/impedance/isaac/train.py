@@ -15,7 +15,7 @@ from pathlib import Path
 from isaaclab.app import add_launcher_args, launch_simulation
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--space", choices=["joint", "task"], default="task")
+ap.add_argument("--space", choices=["joint", "task", "hand"], default="task")
 ap.add_argument("--num_envs", type=int, default=4096)
 ap.add_argument("--engine", choices=["newton_mjwarp", "isaacsim_physx", "ovphysx"], default="newton_mjwarp", help="MuJoCo Warp or PhysX")
 ap.add_argument("--play", type=Path, help="score the policy in this folder instead of training")

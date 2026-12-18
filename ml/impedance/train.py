@@ -250,7 +250,7 @@ def main():
     import sim
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--space", choices=["joint", "task"], default="joint")
+    ap.add_argument("--space", choices=["joint", "task", "hand"], default="joint")
     ap.add_argument("--task", choices=list(sim.TASKS), default="touch")
     ap.add_argument("--workers", type=int, default=max(1, mp.cpu_count() - 1))
     ap.add_argument("--envs-per-worker", type=int, default=8)

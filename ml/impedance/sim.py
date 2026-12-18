@@ -79,6 +79,14 @@ def arm_model(timestep: float = TIMESTEP) -> mujoco.MjModel:
         model.actuator_ctrlrange[i] = [-STALL, STALL]
         model.actuator_forcerange[i] = [-STALL, STALL]
     assert [model.actuator(i).name for i in range(model.nu)] == JOINTS
+    # scene.py gives the jaws' contacts priority over what they touch, and makes them all but rigid, for
+    # Lego pieces. Here it is the floor they touch, and the floor's friction and hardness that are to count
+    # (until 2026-12-18 they did not: the jaws slid on every floor with a friction of 0.1).
+    for i in range(model.ngeom):
+        if model.geom_priority[i]:
+            model.geom_priority[i] = 0
+            model.geom_solref[i] = [0.02, 1.0]
+            model.geom_solimp[i] = [0.9, 0.95, 0.001, 0.5, 2.0]
     return model
 
 
@@ -239,7 +247,8 @@ class TouchEnv:
         self.floor = m.geom("floor").id
         self.links = np.array([m.joint(n).bodyid[0] for n in JOINTS])
         self.nominal = {k: getattr(m, k).copy() for k in ("body_pos", "body_quat", "body_mass", "body_inertia")}
-        m.geom_friction[np.isin(m.geom_bodyid, list(self.tip_bodies)), 0] = 0.1  # the floor's counts (the larger of two)
+        self.tip_geoms = np.flatnonzero(np.isin(m.geom_bodyid, list(self.tip_bodies)) & (m.geom_contype > 0))
+        m.geom_friction[self.tip_geoms, 0] = 0.1  # the floor's counts (the larger of two)
         # The task frame's origin in the world (arm.py's fk is relative to it).
         d = mujoco.MjData(m)
         mujoco.mj_kinematics(m, d)
@@ -298,7 +307,8 @@ class TouchEnv:
         m.geom_quat[self.floor] = quat
         m.geom_pos[self.floor] = [self.origin[0], self.origin[1], self.floor_true - self.floor_z]
         m.geom_friction[self.floor, 0] = r.uniform(*dr.floor_friction)
-        m.geom_solref[self.floor, 0] = r.uniform(*dr.floor_time)
+        hard = r.uniform(*dr.floor_time)
+        m.geom_solref[np.r_[self.floor, self.tip_geoms], 0] = hard  # the two are averaged
         self.bias = r.uniform(-dr.zero, dr.zero, size=n)
         self.bias[4] = 0.0
         self.history.reset()

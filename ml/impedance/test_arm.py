@@ -106,3 +106,34 @@ def test_drawn_robots_differ_from_the_configured_one_and_exact_ones_do_not():
             p = e.data.geom_xpos[e.floor] + e.data.geom_xmat[e.floor].reshape(3, 3) @ np.array([0.2, 0.1, 0]) - e.origin
             assert abs(p[2] - e.floor_at(p)) < 1e-4
         assert lo <= np.median(err) <= hi, np.median(err)
+
+
+def test_hand_space_is_along_the_gripper():
+    a = arm.Arm.from_config()
+    q = np.array([-0.7, 0.4, 0.3, 0.9])
+    R = arm.hand_frame(a, q)
+    assert np.allclose(R.T @ R, np.eye(3), atol=1e-9) and np.linalg.det(R) > 0
+    # The fixed jaw's tip is ahead of the finger tip frame along the hand, the moving one's out to the side.
+    tips = arm.jaw_tips(a, q, 0.8) - a.fk(q)[:3]
+    assert np.allclose(R.T @ tips[0], [arm.FIXED_TIP[0], arm.FIXED_TIP[1], 0], atol=1e-9)
+    assert (R.T @ tips[1])[1] > 0.03 and abs((R.T @ tips[1])[2]) < 1e-9
+    # Soft along the hand, stiff across: a push along the hand meets the soft spring only.
+    s = arm.make_space("hand", a)
+    s.reset(q)
+    s.act(np.array([0, 0, 0, 0, -1, 1, 1, 0.0]), q)
+    c = s.command(q)
+    J = a.jacobian(q)
+    for axis, k in zip(R.T, s.kx[:3], strict=True):
+        dq = np.linalg.solve(J, np.r_[axis * 1e-4, 0])  # the hand 0.1 mm along this axis
+        c2 = s.command(q + dq)  # as the runner sends it 5 ms later
+        tau = c2.kp * (c2.q - q - dq) + c2.tau - (c.kp * (c.q - q) + c.tau)
+        f = np.linalg.solve(J.T, tau)[:3]
+        assert np.allclose(f @ axis, -k * 1e-4, rtol=0.2, atol=2e-4), (f @ axis, k)
+    full = s.turned(q, J, np.zeros(4))[0]
+    assert np.allclose(c.kp, np.einsum("ik,i,ik->k", full, s.kx, full) + 0.05)
+    # A step "out" moves the target the way the moving jaw opens.
+    s.reset(q)
+    before = s.x_target.copy()
+    s.act(np.array([0, 1, 0, 0, 0, 0, 0, 0.0]), q)
+    moved = R.T @ (s.x_target - before)[:3]
+    assert moved[1] > 0.5 * np.linalg.norm(moved) > 0

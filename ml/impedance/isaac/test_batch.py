@@ -41,7 +41,7 @@ def test_spaces_and_what_is_seen():
     rng = np.random.default_rng(2)
     a, q = some_q(rng)
     b = batch.Arm(a, "cpu")
-    for name in ("joint", "task"):
+    for name in ("joint", "task", "hand"):
         sp = [arm.make_space(name, a) for _ in range(N)]
         gr = [arm.Gripper(-0.15, 1.7) for _ in range(N)]
         many = batch.Space(name, b, N, "cpu", (-0.15, 1.7))

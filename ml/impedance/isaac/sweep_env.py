@@ -80,7 +80,7 @@ class SweepEnvCfg(DirectRLEnvCfg):
     action_space = ref.SWEEP_ACTION_DIM
     observation_space = sim.SweepEnv.obs_dim
     state_space = 0
-    space: str = "task"  # or "joint"
+    space: str = "task"  # or "joint", "hand"
     sim: SimulationCfg = SimulationCfg(dt=sim.TIMESTEP, render_interval=sim.SUBSTEPS, physics=Physics(), use_newton_actuators=False)
     scene: SceneCfg = SceneCfg(num_envs=4096, env_spacing=1.5, replicate_physics=True)
     events: Events = Events()

@@ -18,6 +18,7 @@ Action spaces (each a vector in [-1, 1]^8, see ACTION_DIM):
 
 - joint: a[0:4] moves the joint target by up to DQ per policy step (less where qd_max is lower); a[4:8] sets each
   joint's stiffness kp on a log scale between KP_JOINT. Damping is kd = 2 zeta sqrt(kp I).
+- hand: as task, along the gripper's own axes instead of the robot's (HandSpace).
 - task: a[0:4] moves the task target by up to DX (m) / DPITCH (rad) per policy step;
   a[4:8] sets the stiffness along x, y, z (KX, N/m) and pitch (KPITCH, N m/rad).
   The joint target is the inverse kinematics of the task target, the joint stiffness
@@ -234,9 +235,18 @@ class JointSpace:
 
 
 class TaskSpace:
-    """Task space impedance at the finger tips (x, y, z, pitch)."""
+    """Task space impedance at the finger tips (x, y, z, pitch), along the robot's axes."""
 
     name = "task"
+
+    def frame(self, q) -> np.ndarray:
+        """The axes the moves and stiffnesses are along, as columns in the robot's frame."""
+        return np.eye(3)
+
+    def turned(self, q, J, e):
+        """The Jacobian's rows and a pose error along those axes."""
+        R = self.frame(q)
+        return np.vstack([R.T @ J[:3], J[3:]]), np.r_[R.T @ e[:3], e[3]]
 
     def __init__(self, arm: Arm):
         self.arm = arm
@@ -252,13 +262,14 @@ class TaskSpace:
 
     def act(self, a, q_meas):
         a = np.clip(a, -1, 1)
-        x = self.x_target + np.array([DX, DX, DX, DPITCH]) * a[:4]
+        x = self.x_target + np.r_[self.frame(q_meas) @ (DX * a[:3]), DPITCH * a[3]]
         # Not further than LEASH from where the hand is: no windup against an
         # obstacle or out of reach.
         now = self.arm.fk(q_meas)
         x = now + np.clip(x - now, [-LEASH[0]] * 3 + [-LEASH[1]], [LEASH[0]] * 3 + [LEASH[1]])
         step = self.arm.ik(x, self.q_target) - self.q_target
-        self.q_target = self.q_target + np.clip(step, -self.arm.dq, self.arm.dq)
+        # No joint faster than it may go, and the others slowed with it: the hand keeps its direction.
+        self.q_target = self.q_target + step / max(1.0, float(np.max(np.abs(step) / self.arm.dq)))
         self.x_target = self.arm.fk(self.q_target)  # what is reachable, and in this step
         self.kx = np.concatenate([log_scale(a[4:7], *KX), log_scale(a[7:8], *KPITCH)])
 
@@ -269,8 +280,7 @@ class TaskSpace:
         feed-forward for the rest. Between updates obot-rtd's kp (q* - q) then corrects
         for how far the joints have moved since."""
         q_meas = np.asarray(q_meas, float)
-        J = self.arm.jacobian(q_meas)
-        e = self.x_target - self.arm.fk(q_meas)
+        J, e = self.turned(q_meas, self.arm.jacobian(q_meas), self.x_target - self.arm.fk(q_meas))
         # Keep a little stiffness on every joint toward q*: at a singularity J^T K J has a
         # null space where the joint would be free.
         k_null = 0.05
@@ -280,11 +290,33 @@ class TaskSpace:
         return Command(self.q_target.copy(), np.zeros(4), kp, damping(kp), tau)
 
     def target_obs(self, q_meas) -> np.ndarray:
-        return self.x_target - self.arm.fk(q_meas)
+        q_meas = np.asarray(q_meas, float)
+        return self.turned(q_meas, np.zeros((4, 4)), self.x_target - self.arm.fk(q_meas))[1]
+
+
+def hand_frame(arm: Arm, q) -> np.ndarray:
+    """The gripper's own axes as columns in the robot's frame: along the way the hand points,
+    out the way the moving jaw opens (the two jaw_tips is laid out in), and across the jaws."""
+    psi = arm.turn_sign * q[0]
+    phi = arm.fk(q)[3] + HAND_LEAN
+    c, s, cp, sp = math.cos(phi), math.sin(phi), math.cos(psi), math.sin(psi)
+    return np.array([[c * cp, -s * cp, sp], [c * sp, -s * sp, -cp], [s, c, 0.0]])
+
+
+class HandSpace(TaskSpace):
+    """Task space impedance at the finger tips along the gripper's axes: a[0:3] moves the target
+    along the hand, the way the jaws open, and across them; a[4:7] is the stiffness along each.
+    With the hand down on a floor that is soft or stiff into the floor, along the slide of the
+    jaws, and sideways, wherever the arm is turned to."""
+
+    name = "hand"
+
+    def frame(self, q) -> np.ndarray:
+        return hand_frame(self.arm, np.asarray(q, float))
 
 
 def make_space(name: str, arm: Arm):
-    return {"joint": JointSpace, "task": TaskSpace}[name](arm)
+    return {"joint": JointSpace, "task": TaskSpace, "hand": HandSpace}[name](arm)
 
 
 OBS_DIM = 34
