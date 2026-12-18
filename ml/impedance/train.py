@@ -160,6 +160,9 @@ def add_ppo_args(ap, steps: float, horizon: int, epochs: int, minibatches: int):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--init", type=Path, help="folder of a policy to go on from")
+    ap.add_argument("--fresh-critic", type=int, default=0, metavar="N",
+                    help="with --init from another task or simulator: a new critic, and the policy held for the first N iterations "
+                         "(with the old one, which had seen other numbers, the first updates ruined the policy)")
 
 
 def ppo(env, agent: Agent, args, about: dict, device: str):
@@ -168,7 +171,10 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
     out = args.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
     if args.init:
-        agent.load_state_dict(torch.load(args.init.expanduser() / "policy.pt", map_location=device))
+        old = torch.load(args.init.expanduser() / "policy.pt", map_location=device)
+        if args.fresh_critic:
+            old = {k: v for k, v in old.items() if not k.startswith(("v.", "norm_v."))}
+        agent.load_state_dict(old, strict=not args.fresh_critic)
     N, T, dev = env.n, args.horizon, device
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
     obs = env.reset()
@@ -219,9 +225,14 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
                 A = (A - A.mean()) / (A.std() + 1e-8)
                 pl = -torch.min(ratio * A, ratio.clamp(1 - args.clip, 1 + args.clip) * A).mean()
                 vl = 0.5 * ((v - b_ret[j]) ** 2).mean()
+                if it < args.fresh_critic:
+                    pl = 0.0 * pl
                 loss = pl + 0.5 * vl - args.ent * d.entropy().sum(-1).mean()
-                opt.zero_grad()
+                opt.zero_grad(set_to_none=True)
                 loss.backward()
+                if it < args.fresh_critic:  # Adam moves nothing that has no gradient
+                    for x in (*agent.pi.parameters(), agent.log_std):
+                        x.grad = None
                 nn.utils.clip_grad_norm_(agent.parameters(), 1.0)
                 opt.step()
         step += T * N
