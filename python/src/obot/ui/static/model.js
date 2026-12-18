@@ -2,6 +2,7 @@
 import * as THREE from "three";
 import { STLLoader } from "/static/vendor/STLLoader.js";
 import { OrbitControls } from "/static/vendor/OrbitControls.js";
+import { ArmModel, addMarker } from "/static/marker.js";
 
 function frame(origin) {
   const group = new THREE.Group();
@@ -463,8 +464,9 @@ function disposeTree(object) {
 }
 
 // The arm up close, twice: solid where the joints are measured to be, and see-through blue where
-// they are told to be. Drawn only when something has moved.
-export async function showArm(container, query, armJoints) {
+// they are told to be. Drawn only when something has moved. `limits`: {joint: [lowest, highest]}, for
+// the marker that can be dragged to where the hand is to go (marker.js).
+export async function showArm(container, query, armJoints, limits = {}) {
   const model = await (await fetch("/api/model" + query)).json();
   const arm = new Set(armJoints);
   let due = true;
@@ -522,9 +524,27 @@ export async function showArm(container, query, armJoints) {
   const found = new THREE.Group();               // what programs have found (/api/objects)
   scene.add(found);
 
+  // Where the arm would go for the marker: see-through orange, red when it cannot.
+  const orange = new THREE.MeshStandardMaterial({ color: 0xf08c00, transparent: true, opacity: 0.45, depthWrite: false });
+  const would = buildRobot(model, query, { only: new Set(links), paint: () => orange, loaded: redraw });
+  const solver = new ArmModel(model, armJoints, limits);
+  const angles = {};                             // of every joint, as it is told to be, or as it is
+  const marker = solver.joints.length ? addMarker({ scene, camera, canvas: renderer.domElement, container, arm: solver,
+                                                    ghost: would, paint: orange, current: () => angles, redraw,
+                                                    look: (place) => {   // (from the same side)
+                                                      camera.position.add(place).sub(controls.target);
+                                                      controls.target.copy(place);
+                                                      controls.update();
+                                                      camera.updateMatrixWorld();
+                                                    } }) : null;
+
   const here = new THREE.Vector3(), there = new THREE.Vector3();
   return {
     links,
+    marker,
+    solver,
+    vector: (x, y, z) => new THREE.Vector3(x, y, z),         // (for tests)
+    quaternion: (matrix) => new THREE.Quaternion().setFromRotationMatrix(matrix),
     get told() { return told.root.visible; },
     get objects() { return found.children.length; },   // (things and the stages of paths)
     // {source: {objects: [{at, size, yaw, colour, label, chosen}], age}}, as /api/objects gives it.
@@ -552,6 +572,7 @@ export async function showArm(container, query, armJoints) {
         if (!a || q[i] === null) return;
         const held = arm.has(name) && ["position", "impedance"].includes(modes[i]) && command[i] !== null;
         const goal = held ? command[i] : q[i];
+        angles[name] = goal;
         if (held) {
           commanded = true;
           if (Math.abs(goal - q[i]) > worst) { worst = Math.abs(goal - q[i]); which = name; }

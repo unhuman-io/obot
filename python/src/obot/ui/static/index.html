@@ -59,6 +59,11 @@
   h2 .tools button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
   h2 .tools label { font-size: 12px; font-weight: 400; margin-left: 2px; }
   h2 .tools input { font: inherit; padding: 0 2px; }
+  #marker-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; }
+  #marker-tools button { padding: 4px 10px; }
+  #marker-tools button:disabled { opacity: .45; cursor: default; }
+  #marker-tools select { font: inherit; }
+  #marker-note { flex-basis: 100%; margin: 0; }
   #world-note { margin: 6px 0 0; font-size: 12px; }
   #plan { display: block; width: 100%; height: 360px; border-radius: 6px; background: var(--bg); }
   #plan { touch-action: none; cursor: grab; }
@@ -151,8 +156,20 @@
     <canvas id="plan" title="Dark: something stands there (lighter: remembered to, and not in the 3D map now). Light: floor seen to be free. Shaded: free, but too close to something for the middle of the robot. Nothing: not seen yet. Wheel or two fingers: zoom. Drag: move. Double click: the whole map. With Drive to a click on, a click here sets where to go."></canvas>
   </section>
   <section id="arm-section" style="display:none">
-    <h2>Arm: where it is, and where it is told to be</h2>
+    <h2>Arm: where it is, and where it is told to be<span class="tools">
+        <button id="marker-on" style="display:none" title="A marker on the hand, to drag to where it is to go: the arrows move it, the rings turn it, the ball moves it across the view. The orange arm shows how the arm would stand; it moves only when told to.">Move by marker</button>
+      </span></h2>
     <div id="arm-view"></div>
+    <div id="marker-tools" style="display:none">
+      <button id="marker-go" disabled>Move the arm there</button>
+      <button id="marker-stop" title="Stop the arm where it is (it stays on)" disabled>Stop</button>
+      <button id="marker-reset" title="Put the marker back on the hand">Marker to the hand</button>
+      <button id="marker-axes" title="Which way the arrows point: along the robot (X forward, Y left, Z up) or along the hand, as the rings always do">Arrows: robot</button>
+      <label title="The arm goes after the marker while it is dragged"><input id="marker-follow" type="checkbox"> follow while dragging</label>
+      <label title="Of the joint with the farthest to go">speed <select id="marker-speed">
+        <option value="0.25">slow</option><option value="0.5" selected>normal</option><option value="1.2">fast</option></select></label>
+      <p id="marker-note" class="muted"></p>
+    </div>
     <p id="arm-note" class="muted"></p>
     <p id="objects-note" class="muted"></p>
   </section>
@@ -254,8 +271,13 @@ function showInfo(next) {
   if (info.model && info.arm_joints.length && !window.obotArmRequested) {
     window.obotArmRequested = true;
     $("arm-section").style.display = "";
-    import("/static/model.js").then((m) => m.showArm($("arm-view"), query, info.arm_joints.map((i) => info.joints[i])))
-      .then((view) => { window.obotArm = view; pollObjects(); })
+    import("/static/model.js").then((m) => m.showArm($("arm-view"), query, info.arm_joints.map((i) => info.joints[i]),
+        Object.fromEntries(info.joints.map((name, i) => [name, [info.q_min[i], info.q_max[i]]]).filter((_, i) => !info.continuous[i]))))
+      .then((view) => {
+        window.obotArm = view;
+        if (view.marker) { $("marker-on").style.display = ""; view.marker.onChange(markerMoved); }
+        pollObjects();
+      })
       .catch((e) => { $("arm-view").textContent = "3D view unavailable: " + e; });
   }
   if (window.obotPlots) window.obotPlots.setCatalogue(info.plot_signals || [], info.plot_rates || []);
@@ -444,6 +466,7 @@ function showState(s) {
   if (s.battery) showBattery(s.battery);
   if (s.world && s.world.correction) odomCorrection = s.world.correction;
   if (window.obotArm && s.q) text("arm-note", window.obotArm.setJoints(info.joints, s.q, s.q_cmd, s.joints.map((j) => j.mode)));
+  showMarker(s);
   if (window.obotModel && s.q) window.obotModel.setJoints(info.joints, s.q, s.odom ? inMap(s.odom) : s.odom);
   if (window.obotModel && window.obotModel.world && s.world) {
     window.obotModel.world.setCameras(s.world.cameras);
@@ -513,6 +536,7 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "info") showInfo(message);
     else if (message.type === "state") showState(message);
+    else if (message.type === "arm") { markerError = message.error || ""; if (armState) showMarker(armState); }
     else if (message.type === "plot" && window.obotPlots) window.obotPlots.addBatch(message);
   };
   ws.onclose = () => {
@@ -529,6 +553,64 @@ function send(message) {
 document.querySelectorAll("button[data-request]").forEach((button) => {
   button.addEventListener("click", () => send({ type: "request", request: button.dataset.request }));
 });
+
+// --- the arm to where a marker is dragged -----------------------------------------------------
+let armState = null, markerError = "", markerSent = 0, markerFresh = true;   // (fresh: dragged since it was last gone to)
+const armGoing = (s) => !!(s.status && (s.status.arm || "").startsWith("on its way"));
+function markerGo() {
+  const goal = window.obotArm.marker.check();      // (the arm may have moved since the marker was)
+  if (!goal || goal.problem) return;
+  markerSent = performance.now();
+  markerFresh = false;
+  send({ type: "arm", action: "goto", q: goal.q, speed: parseFloat($("marker-speed").value) });
+}
+function markerMoved(dragging) {
+  if (dragging) { markerError = ""; markerFresh = true; }
+  if (armState) showMarker(armState);
+  const goal = window.obotArm.marker.goal;
+  if (!$("marker-follow").checked || goal.problem || !armState || armState.mode !== "active") return;
+  if (dragging && performance.now() - markerSent > 100) {
+    markerSent = performance.now();
+    send({ type: "arm", action: "goto", q: goal.q, speed: parseFloat($("marker-speed").value) });
+  }
+}
+function showMarker(s) {
+  armState = s;
+  const marker = window.obotArm && window.obotArm.marker;
+  if (!marker || !marker.on) return;
+  const goal = marker.goal, active = s.mode === "active", going = armGoing(s);
+  $("marker-go").disabled = !active || !!goal.problem || marker.dragging;
+  $("marker-stop").disabled = !going;
+  const [x, y, z] = marker.place.map((v) => (v * 100).toFixed(1));
+  const note = $("marker-note");
+  note.className = goal.problem || markerError ? "bad" : "muted";
+  note.textContent = [
+    goal.problem ? "The arm cannot go there: " + goal.problem : "Hand to " + x + " cm ahead, " + y.replace("-", "") + " cm " + (y < 0 ? "right" : "left") + ", " + z + " cm up",
+    !goal.problem && !marker.turns ? "this arm cannot turn its hand quite like that (" + (goal.askew * 180 / Math.PI).toFixed(0) + "° off)" : "",
+    markerError ? "not moving: " + markerError : active ? (going || !markerFresh) && s.status.arm || "" : "enable the robot to move it",
+  ].filter(Boolean).join(" · ");
+}
+$("marker-on").addEventListener("click", () => {
+  const marker = window.obotArm.marker;
+  marker.on = !marker.on;
+  if (!marker.on) send({ type: "arm", action: "stop" });
+  $("marker-on").textContent = marker.on ? "Hide the marker" : "Move by marker";
+  $("marker-tools").style.display = marker.on ? "" : "none";
+  if (armState) showMarker(armState);
+});
+$("marker-go").addEventListener("click", markerGo);
+$("marker-stop").addEventListener("click", () => send({ type: "arm", action: "stop" }));
+$("marker-reset").addEventListener("click", () => window.obotArm.marker.reset());
+$("marker-axes").addEventListener("click", () => {
+  const marker = window.obotArm.marker;
+  marker.alongHand = !marker.alongHand;
+  $("marker-axes").textContent = marker.alongHand ? "Arrows: hand" : "Arrows: robot";
+});
+// Followed while dragged, the arm gets the last of it when the marker is let go of.
+window.addEventListener("pointerup", () => {
+  const marker = window.obotArm && window.obotArm.marker;
+  if (marker && marker.on && $("marker-follow").checked && marker.dragging) setTimeout(markerGo, 0);
+}, true);
 
 // --- driving to a place clicked on the floor --------------------------------------------------
 let navArmed = false, navLast = null;

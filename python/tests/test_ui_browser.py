@@ -267,3 +267,141 @@ async def test_a_mesh_that_does_not_come_is_asked_for_again(robot, daemon):
         assert not missing
         await browser.close()
     await server.close()
+
+
+@pytest.mark.parametrize("config", ["obot3.toml", "obot3 with an SO-101"])
+async def test_the_hand_is_moved_by_dragging_a_marker(shm_name, tmp_path, config):
+    from conftest import REPO, start_daemon, stop_daemon
+
+    from obot import Robot
+    from obot.config import load
+    from obot.ui.server import UiServer
+
+    if config == "obot3.toml":
+        file = REPO / "config" / config
+    else:    # the bench configuration of that arm, with the model of the robot that carries it
+        text = (REPO / "config/obot1_so101.toml").read_text()
+        file = tmp_path / "robot.toml"
+        file.write_text(text)
+    tools = load(str(file))
+    tools.shm_name, tools.cameras = shm_name, []
+    if config != "obot3.toml":
+        tools.urdf = str(REPO / "description/obot3_so101/obot3_so101.urdf")
+    daemon = start_daemon(shm_name, "--sim", config=file)
+    server = TestServer(UiServer(tools, cameras=False).app())
+    await server.start_server()
+    errors = []
+    try:
+        async with playwright_api.async_playwright() as p:
+            try:
+                browser = await p.chromium.launch()
+            except Exception as e:
+                pytest.skip(f"chromium cannot start: {str(e).splitlines()[0]}")
+            page = await browser.new_page(viewport={"width": 1280, "height": 1000})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.goto(str(server.make_url("/")))
+            await page.wait_for_function("window.obotArm && armState", timeout=15000)
+
+            # The sums agree with the drawing, and angles found for a place do bring the hand there.
+            worst = await page.evaluate("""() => {
+              const arm = window.obotArm.solver, names = arm.joints;
+              let off = 0, askew = 0, n = 0;
+              for (let k = 0; k < 60; k++) {
+                const part = (i) => {
+                  const v = Math.sin(12.9898 * (k + 1) + 78.233 * (i + 1)) * 43758.5453;
+                  return v - Math.floor(v);
+                };
+                const q = {}, near = {};
+                names.forEach((name, i) => {
+                  const [lo, hi] = arm.limits[name];
+                  q[name] = lo + (0.15 + 0.7 * part(i)) * (hi - lo);
+                  near[name] = q[name] + 0.5 * (part(i + 10) - 0.5);
+                });
+                const hand = arm.hand(q), e = hand.elements;
+                const at = { x: e[12], y: e[13], z: e[14] };
+                const V = window.obotArm.vector, Q = window.obotArm.quaternion;
+                const found = arm.reach(V(at.x, at.y, at.z), Q(hand), near);
+                off = Math.max(off, found.off); askew = Math.max(askew, found.askew); n++;
+              }
+              return [off, askew, n];
+            }""")
+            assert worst[0] < 0.003 and worst[1] < 0.05, worst
+
+            await page.click("#marker-on")
+            assert await page.locator("#marker-go").is_disabled()          # (not enabled yet)
+            assert "enable" in await page.text_content("#marker-note")
+            await page.click("button[data-request=enable]")
+            await page.wait_for_function("armState.mode === 'active'")
+            # From somewhere in the open.
+            start = [-0.3, 0.1, -0.5, 0.0] if config == "obot3.toml" else [0.0, 0.0, 0.3, 0.9, 0.0]
+            names = await page.evaluate("window.obotArm.solver.joints")
+            await page.evaluate("(q) => send({type: 'arm', action: 'goto', q, speed: 1.5})",
+                                dict(zip(names, start, strict=True)))
+            await page.wait_for_function("(armState.status.arm || '').startsWith('at the marker')", timeout=15000)
+            await page.click("#marker-reset")
+
+            async def drag(kind, axis, dx, dy):
+                await page.locator("#arm-view").scroll_into_view_if_needed()
+                x, y = await page.evaluate("([k, a]) => window.obotArm.marker.handleAt(k, a)", [kind, axis])
+                await page.mouse.move(x, y)
+                await page.mouse.down()
+                assert await page.evaluate("window.obotArm.marker.dragging") == kind, axis
+                await page.mouse.move(x + dx / 2, y + dy / 2)
+                await page.mouse.move(x + dx, y + dy)
+                await page.mouse.up()
+
+            place = "window.obotArm.marker.place"
+            before = await page.evaluate(place)
+            with Robot(shm_name) as robot:
+                stood = robot.state()["q"].copy()
+                await drag("move", 2, 0, -25)                                  # up, and nothing else
+                after = await page.evaluate(place)
+                assert after[2] - before[2] > 0.02, (before, after)
+                assert abs(after[0] - before[0]) < 0.004 and abs(after[1] - before[1]) < 0.004, (before, after)
+                await page.wait_for_timeout(300)
+                assert abs(robot.state()["q"] - stood)[list(robot.info.arm_joints)].max() < 0.02   # only shown yet
+                if os.environ.get("OBOT_SHOTS"):
+                    await page.locator("#arm-section").screenshot(
+                        path=f"{os.environ['OBOT_SHOTS']}/marker_{len(names)}.png")
+                assert not await page.evaluate("window.obotArm.marker.goal.problem")
+                await page.click("#marker-go")
+                await page.wait_for_function("armState.status.arm.startsWith('on its way')")
+                await page.wait_for_function("armState.status.arm.startsWith('at the marker')", timeout=10000)
+                hand = await page.evaluate("""() => { const q = {};
+                  info.joints.forEach((n, i) => { q[n] = armState.q_cmd[i] ?? armState.q[i]; });
+                  return window.obotArm.solver.hand(q).elements.slice(12, 15); }""")
+                assert max(abs(a - b) for a, b in zip(hand, after, strict=True)) < 0.012, (hand, after)
+
+                # A ring turns the hand where it is.
+                was, turned = await page.evaluate(place), await page.evaluate("window.obotArm.marker.turn")
+                for axis in range(3):                                          # (round the middle, 45 degrees or so)
+                    (x, y), (mx, my) = await page.evaluate(
+                        "(a) => [['turn', a], ['plane', 0]].map((h) => window.obotArm.marker.handleAt(...h))", axis)
+                    await drag("turn", axis, -(y - my) * 0.8, (x - mx) * 0.8)
+                now = await page.evaluate("window.obotArm.marker.turn")
+                assert abs(sum(a * b for a, b in zip(turned, now, strict=True))) < 0.999
+                assert max(abs(a - b) for a, b in zip(was, await page.evaluate(place), strict=True)) < 0.01
+
+                # Into the floor: shown, and not gone to.
+                await page.click("#marker-reset")
+                await page.evaluate("window.obotArm.marker.goal")
+                for _ in range(12):
+                    if await page.evaluate("window.obotArm.marker.goal.problem"):
+                        break
+                    await drag("move", 2, 0, 45)
+                assert await page.evaluate("window.obotArm.marker.goal.problem")
+                assert "cannot go there" in await page.text_content("#marker-note")
+                assert await page.locator("#marker-go").is_disabled()
+
+                # Followed while it is dragged.
+                await page.click("#marker-reset")
+                await page.check("#marker-follow")
+                stood = robot.state()["q"].copy()
+                await drag("move", 2, 0, -15)
+                await page.wait_for_timeout(1500)
+                assert abs(robot.state()["q"] - stood)[list(robot.info.arm_joints)].max() > 0.02
+            await browser.close()
+    finally:
+        await server.close()
+        stop_daemon(daemon)
+    assert not errors

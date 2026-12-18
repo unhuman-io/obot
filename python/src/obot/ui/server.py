@@ -24,13 +24,14 @@ import time
 import traceback
 from pathlib import Path
 
+import numpy as np
 from aiohttp import WSMsgType, web
 
 from .. import world as wm
 from ..battery import Battery
-from ..client import NotRunning, Request, Robot, RobotMode, battery_voltages, describe
+from ..client import JointMode, NotRunning, Request, Robot, RobotMode, battery_voltages, describe
 from ..config import ToolsConfig
-from ..layout import BaseMode
+from ..layout import COMMAND, BaseMode
 from ..teleop.mapper import GamepadState, InputWatch, TeleopMapper, button_request
 from . import model, plots
 
@@ -40,6 +41,10 @@ RELEASE_S = 1.0  # an operator who touches nothing for this long gives up contro
 TICK_HZ = 50
 STATE_HZ = 15
 PLOT_BATCH_HZ = 10
+ARM_SPEED = 0.5       # rad/s, of the joint with the farthest to go, on the way to the page's marker
+ARM_SPEED_MOST = 1.5
+ARM_SETTLE_S = 2.0    # the joints get this long to come to rest there, and to come on when held back
+ARM_OTHERS_S = 0.25   # a command this new that is not from here: something else has the arm
 SPOKEN_MOST = 1000  # characters of a spoken request, or of an answer to say
 _REQUESTS = {
     "enable": Request.ENABLE,
@@ -109,6 +114,8 @@ class UiServer:
         self.objects: dict[str, dict] = {}  # what a program has found, by who said it (see _objects)
         self._nav_sent = False
         self._nav_enable = 0.0
+        self._arm: dict | None = None  # the arm is on its way to the page's marker (see _arm_goto)
+        self._sent = -math.inf         # when this server last wrote a command
         self._map_frame: str | None = None
         self._run_started: float | None = None  # when the obot-rtd that was last connected started
         self._where: dict | None = None  # where the robot is on the map, and how its wheels stand
@@ -331,7 +338,7 @@ class UiServer:
     async def _model(self, request: web.Request) -> web.Response:
         if not self.config.urdf or not os.path.isfile(self.config.urdf):
             raise web.HTTPNotFound(text="no robot model configured ([model] urdf = ...)")
-        return web.json_response(model.load(self.config.urdf))
+        return web.json_response({**model.load(self.config.urdf), "collisions": model.collisions(self.config.urdf)})
 
     async def _grid(self, request: web.Request) -> web.Response:
         """The map from above (see WorldView.grid)."""
@@ -435,8 +442,16 @@ class UiServer:
                             self.nav.explore(float(radius))
                     elif data.get("action") == "cancel":
                         self.nav.cancel("stopped")
+                elif data.get("type") == "arm":
+                    if data.get("action") == "goto":
+                        problem = self._arm_goto(data.get("q"), data.get("speed", ARM_SPEED), operator)
+                        await ws.send_json({"type": "arm", "error": problem})
+                    elif data.get("action") == "stop":
+                        self._arm_end("stopped")
         finally:
             self.sockets.pop(ws, None)
+            if self._arm is not None and self._arm["from"] is operator:
+                self._arm_end("stopped: the page that moved it has gone")
             if self.controlling is operator:
                 self.controlling = None
         return ws
@@ -703,6 +718,108 @@ class UiServer:
         self._nav_sent = True
         return True
 
+    def _arm_goto(self, q, speed, operator) -> str | None:
+        """Set out for these arm joint angles ({name: rad}), all joints arriving together. Asked
+        again on the way, it goes on from where it is (the page's marker, followed while it is
+        dragged). Returns why not, or None. What may be in the way is for the one who asks to
+        look at: only the joints' limits are checked here."""
+        if self.robot is None:
+            return "the robot is not connected"
+        info = self.robot.info
+        if not isinstance(q, dict) or not q:
+            return "no joint named"
+        if not self._number(speed) or speed <= 0:
+            return "the speed is not a number above 0"
+        goals = {}
+        for name, value in q.items():
+            if name not in info.joint_names or info.index(name) not in info.arm_joints:
+                return f"no arm joint called {name}"
+            i = info.index(name)
+            if not self._number(value):
+                return f"the angle for {name} is not a number"
+            if not info.continuous[i] and not float(info.q_min[i]) - 1e-4 <= value <= float(info.q_max[i]) + 1e-4:
+                return f"{name} does not go to {value:.3f} rad"
+            goals[i] = float(value) if info.continuous[i] else min(
+                float(info.q_max[i]), max(float(info.q_min[i]), float(value)))
+        state = self.robot.state()
+        if state is None or int(state["mode"]) != RobotMode.ACTIVE:
+            return "the robot is not enabled"
+        if self.nav is not None and self.nav.active:
+            return "the robot is driving"
+        if self.controlling is not None:
+            return "someone is at the controls"
+        if self._arm is not None:
+            targets, since = self._arm["targets"], self._arm["since"]
+        else:
+            since = time.monotonic()
+            if (0 <= int(state["command_age_us"]) < ARM_OTHERS_S * 1e6
+                    and time.monotonic() - self._sent > 2 * ARM_OTHERS_S):
+                return "something else is moving the robot (a program)"
+            n = info.num_joints
+            modes = state["joint_mode"][:n]
+            held = (modes == JointMode.POSITION) | (modes == JointMode.IMPEDANCE)
+            targets = np.where(held, state["q_cmd"][:n], state["q"][:n]).astype(float)
+            if not np.all(np.isfinite(targets[list(info.arm_joints)])):
+                return "a joint does not say where it is"
+        limits = [float(info.qd_max[i]) for i in goals if info.qd_max[i] > 0]
+        self._arm = {"targets": targets, "goals": goals, "speed": min([float(speed), ARM_SPEED_MOST, *limits]),
+                     "from": operator, "since": since, "moved": time.monotonic()}
+        self.status["arm"] = "on its way to the marker"
+        return None
+
+    def _arm_end(self, words: str) -> None:
+        """No more commands from here: obot-rtd holds the arm where it was last told to be."""
+        if self._arm is None:
+            return
+        self._arm = None
+        self.status["arm"] = words
+        if self.mapper is not None:
+            self.mapper.resync()
+
+    def _arm_step(self, operator, request: Request, state, dt: float):
+        """The command for the next step of the way to the page's marker, or None."""
+        arm = self._arm
+        if arm is None:
+            return None
+        if operator is not None:
+            self._arm_end("stopped: someone took the controls")
+        elif request in (Request.DISABLE, Request.ESTOP) or int(state["mode"]) != RobotMode.ACTIVE:
+            self._arm_end("stopped: the robot is not enabled")
+        elif self.nav is not None and self.nav.active:
+            self._arm_end("stopped: the robot drives")
+        elif (time.monotonic() - arm["since"] > ARM_OTHERS_S
+              and int(state["command_source"]) != self.robot.source):
+            self._arm_end("stopped: something else moves the robot (a program)")
+        if self._arm is None:
+            return None
+        info, targets, goals, now = self.robot.info, arm["targets"], arm["goals"], time.monotonic()
+        to_go = {i: goal - targets[i] for i, goal in goals.items()}
+        farthest = max(abs(d) for d in to_go.values())
+        part = 1.0 if farthest <= arm["speed"] * dt else arm["speed"] * dt / farthest
+        after = {i: goals[i] if part == 1.0 else targets[i] + part * d for i, d in to_go.items()}
+        # No farther ahead of a joint than a controller's stick may be: an arm that has met
+        # something is not pushed on against it.
+        lead = self.mapper.config.max_lead
+        ahead = [i for i in goals if abs(after[i] - float(state["q"][i])) > max(
+            lead, abs(targets[i] - float(state["q"][i])))]
+        if farthest > 0 and not ahead:
+            arm["moved"] = now
+            for i, value in after.items():
+                targets[i] = value
+        elif now - arm["moved"] > ARM_SETTLE_S:
+            self._arm_end("stopped: " + ", ".join(info.joint_names[i] for i in ahead) + " is held back by something"
+                          if ahead else "at the marker, as near as it gets")
+        elif not ahead and all(abs(float(state["q_cmd"][i]) - goals[i]) < 0.005
+                               and abs(float(state["qd"][i])) < 0.05 for i in goals):
+            self._arm_end("at the marker")
+        command = np.zeros((), COMMAND)
+        if info.has_base:
+            command["base_mode"] = BaseMode.TWIST   # (at no speed)
+        for i in info.arm_joints:
+            command["joint_mode"][i] = JointMode.POSITION
+            command["q"][i] = targets[i]
+        return command
+
     def _connect(self) -> None:
         try:
             self.robot = Robot(self.config.shm_name)
@@ -793,6 +910,7 @@ class UiServer:
                 print("obot ui: the control loop failed (above); it starts again", file=sys.stderr, flush=True)
                 if self.robot is not None:
                     self.robot.close()
+                self._arm_end("stopped: an error in obot ui")
                 self.robot = self.mapper = None
                 self.pending_requests.clear()
                 await asyncio.sleep(1.0)
@@ -806,6 +924,7 @@ class UiServer:
             tick += 1
             if self.robot is not None and not self.robot.alive():
                 self.robot.close()
+                self._arm_end("stopped: obot-rtd has stopped")
                 self.robot = self.mapper = None
                 self._map_frame = None
                 self.status["robot"] = "daemon stopped"
@@ -858,8 +977,10 @@ class UiServer:
             out = self.mapper.step(pad, state, dt)
             request = self._next_request()
             driving = self._drive_to_point(operator, request, state, out.command, dt)
-            if operator is not None or request != Request.NONE or driving:
-                self.robot.send(out.command, request)
+            arm = self._arm_step(operator, request, state, dt)
+            if operator is not None or request != Request.NONE or driving or arm is not None:
+                self.robot.send(out.command if arm is None else arm, request)
+                self._sent = time.monotonic()
             self.status.update(operator=operator.label if operator else None, group=out.group, moving=out.moving,
                                cartesian=out.cartesian, sideways=out.sideways, homing=out.homing)
 

@@ -639,3 +639,84 @@ async def test_what_a_page_asks_for_can_be_asked_without_a_browser(robot, daemon
     assert me["seconds"] > 0 and "pytest" in me["arguments"]
     used = await cputest.measure({"this test": [os.getpid()], "nothing": []}, 0.3)
     assert 0 <= used["this test"] < 400 and used["nothing"] == 0 and 0 <= used["computer"] <= 100
+
+
+async def test_the_arm_goes_where_the_marker_says(robot, daemon):
+    ui = make_server(daemon)
+    async with TestClient(TestServer(ui.app())) as client:
+        ws = await client.ws_connect("/ws")
+        await next_state(ws, lambda s: True)
+        info = robot.info
+        arm = [info.joint_names[i] for i in info.arm_joints]
+
+        async def ask(**message):
+            await ws.send_json({"type": "arm", **message})
+
+            async def answer():
+                while True:
+                    got = json.loads((await ws.receive()).data)
+                    if got.get("type") == "arm":
+                        return got["error"]
+
+            return await asyncio.wait_for(answer(), 5)
+
+        assert "not enabled" in await ask(action="goto", q={arm[0]: -0.3})
+        await ws.send_json({"type": "request", "request": "enable"})
+        await next_state(ws, lambda s: s["mode"] == "active")
+        for q in ({}, None, {"left_wheel_joint": 0.1}, {arm[0]: "x"}, {arm[0]: 99}, {arm[0]: float("nan")}):
+            assert await ask(action="goto", q=q), q
+        assert await ask(action="goto", q={arm[0]: -0.3}, speed=0)
+
+        # There, with all joints on a straight line between, and not faster than asked.
+        at = {i: float(robot.state()["q"][i]) for i in info.arm_joints}
+        goal = {arm[0]: at[info.arm_joints[0]] - 0.4, arm[1]: at[info.arm_joints[1]] + 0.2}
+        started = time.monotonic()
+        assert await ask(action="goto", q=goal, speed=0.5) is None
+        await next_state(ws, lambda s: s["status"].get("arm") == "at the marker", 8)
+        assert time.monotonic() - started > 0.7
+        for name, value in goal.items():
+            assert abs(float(robot.state()["q_cmd"][info.index(name)]) - value) < 0.01
+            assert abs(float(robot.state()["q"][info.index(name)]) - value) < 0.1   # (less what gravity takes)
+        for i in info.arm_joints[2:]:
+            assert abs(float(robot.state()["q_cmd"][i]) - at[i]) < 0.03     # the others stay
+
+        # Stop holds it on the way, and no more commands come from here.
+        assert await ask(action="goto", q={arm[0]: goal[arm[0]] - 0.8}, speed=0.5) is None
+        await asyncio.sleep(0.6)
+        await ws.send_json({"type": "arm", "action": "stop"})
+        await next_state(ws, lambda s: s["status"].get("arm") == "stopped")
+        await asyncio.sleep(0.5)
+        held = float(robot.state()["q"][info.arm_joints[0]])
+        assert goal[arm[0]] - 0.7 < held < goal[arm[0]] - 0.1
+        await asyncio.sleep(0.3)
+        assert abs(float(robot.state()["q"][info.arm_joints[0]]) - held) < 0.01
+        assert robot.state()["command_age_us"] > 300_000
+
+        # Not while a program moves the robot, and it gives way to one that begins.
+        command = robot.new_command()
+        for i in info.arm_joints:
+            command["joint_mode"][i], command["q"][i] = 2, robot.state()["q"][i]
+        ui._sent = -1e9
+        robot.source = 4242
+        robot.send(command)
+        assert "something else" in await ask(action="goto", q=goal)
+        await asyncio.sleep(0.4)
+        assert await ask(action="goto", q=goal, speed=0.2) is None
+        await asyncio.sleep(0.5)
+        for _ in range(20):
+            robot.send(command)
+            await asyncio.sleep(0.01)
+        await next_state(ws, lambda s: "something else" in s["status"].get("arm", ""))
+
+        # A controller that is touched takes over; a page that goes leaves nothing moving.
+        await asyncio.sleep(0.4)
+        assert await ask(action="goto", q=goal, speed=0.2) is None
+        for _ in range(5):
+            await ws.send_json(gamepad(lb=1))
+            await asyncio.sleep(0.03)
+        await next_state(ws, lambda s: "controls" in s["status"].get("arm", ""))
+        await asyncio.sleep(1.6)
+        assert await ask(action="goto", q=goal, speed=0.2) is None
+        await ws.close()
+        await asyncio.sleep(0.3)
+        assert ui._arm is None

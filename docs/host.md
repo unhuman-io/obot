@@ -334,6 +334,15 @@ max_voxels = 250000
 correct_odometry = false        # experimental: the cameras correct the wheel odometry, see below
 ```
 
+**Move by marker**, in the page's view of the arm, puts a marker on the hand that can be dragged, as
+in RViz: arrows move it, rings turn it, the ball moves it across the view. An orange arm shows how
+the arm would stand there (red: out of reach, or the floor or the robot itself is in the way), and
+**Move the arm there** goes; with *follow while dragging* the arm goes along. An arm of five joints
+reaches a place but not every turn of the hand there: the marker jumps to the nearest it can do when
+let go of. The robot has to be enabled. Touching the controller, Stop, or closing the page ends the
+move, and it does not begin while a program moves the robot. What else stands around (bins, things
+on the floor) is not looked at.
+
 **Level to floor** on the page measures height and tilt of a base camera from the floor in
 its picture and shows the `xyz` and `rpy` to put in the configuration. Things to know:
 
