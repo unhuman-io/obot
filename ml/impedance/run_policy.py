@@ -82,7 +82,7 @@ def main():
     if len(goal) != (2 if sweep else 4):
         ap.error("--goal takes X Y for a sweep, X Y Z PITCH for a touch")
     if sweep:
-        goal = armlib.SweepGoal(xy=goal, floor_z=args.floor, force=args.press or 0.8, q_open=args.open, q_closed=0.0,
+        goal = armlib.SweepGoal(xy=goal, floor_z=args.floor, force=args.press or 0.8, q_open=args.open, q_closed=armlib.SHUT,
                                 t_down=1.0, t_close=args.close_time)
         args.seconds = goal.t_down + goal.t_close + 0.4
     held = ["wrist_roll"] if sweep else armlib.HELD
@@ -104,7 +104,7 @@ def main():
         g = int(led[4])
         if not args.dry_run and (abs(held_q[0]) > 0.1 or abs(float(s["q"][g]) - args.open) > 0.15):
             sys.exit("a sweep starts with the wrist roll at 0 and the gripper at --open")
-        gripper = armlib.Gripper(max(float(info.q_min[g]), -0.15), float(info.q_max[g]))
+        gripper = armlib.Gripper(float(info.q_min[g]), float(info.q_max[g]))
         gripper.reset(float(s["q"][g]))
     prev_a = np.zeros(armlib.SWEEP_ACTION_DIM if sweep else armlib.ACTION_DIM, np.float32)
 

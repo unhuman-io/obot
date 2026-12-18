@@ -48,13 +48,15 @@ IMPEDANCE_HZ = 200.0  # the runner's own loop: task-space coupling, filters
 
 # Joint space action scales.
 DQ = 0.04  # rad per policy step at |a| = 1 (2 rad/s at 50 Hz)
-KP_JOINT = (0.5, 20.0)  # N m / rad
+# Not softer than it takes to move a joint against its friction (0.4 N m at r1's shoulder): on r1 a
+# policy that could go softer let the arm stand still while the gripper closed (2026-12-17).
+KP_JOINT = (4.0, 20.0)  # N m / rad
 # Task space action scales.
 DX = 0.008  # m per policy step (0.4 m/s)
 DPITCH = 0.04  # rad per policy step
-KX = (20.0, 400.0)  # N / m: the servos themselves give about 450 at 25 cm
+KX = (100.0, 400.0)  # N / m: the servos themselves give about 450 at 25 cm
 LEASH = (0.05, 0.4)  # m, rad: how far the target may get from the hand (soft springs need it to beat friction)
-KPITCH = (0.2, 6.0)  # N m / rad
+KPITCH = (1.0, 6.0)  # N m / rad
 ZETA = 0.7
 # Inertia each joint sees with the arm half stretched (kg m^2), for the damping only.
 INERTIA = np.array([0.012, 0.012, 0.004, 0.0008])
@@ -343,7 +345,9 @@ def observe(arm: Arm, space, q, qd, current, goal, press: bool, force_goal: floa
 GRIPPER = "gripper"
 SWEEP_ACTION_DIM = ACTION_DIM + 2  # and the gripper's target and stiffness
 SWEEP_OBS_DIM = 42
-KP_GRIPPER = (0.2, 8.0)  # N m / rad
+KP_GRIPPER = (1.0, 8.0)  # N m / rad
+GRIPPER_MIN = -0.23  # rad, r1's stop
+SHUT = -0.2  # rad: r1's jaws meet here, the tips 2 mm apart by jaw_tips
 GRIPPER_INERTIA = 0.004
 # Where the jaws touch a floor, in the hand's plane (mm matter here; from the collision hulls of
 # the URDF's jaws, test_arm.py checks them): along = the way the hand points, out = the way the

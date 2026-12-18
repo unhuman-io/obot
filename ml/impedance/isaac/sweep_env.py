@@ -270,7 +270,7 @@ class SweepEnv(DirectRLEnv):
         pan, radius = u(-1.2, 0.4), u(0.17, 0.23)
         psi = self.arm.turn_sign * pan
         way = torch.stack([torch.cos(psi), torch.sin(psi)], 1)
-        g.xy[ids], g.force[ids], g.q_open[ids], g.q_closed[ids] = radius[:, None] * way, u(0.3, 1.5), u(0.4, 1.0), 0.0
+        g.xy[ids], g.force[ids], g.q_open[ids], g.q_closed[ids] = radius[:, None] * way, u(0.3, 1.5), u(0.4, 1.0), ref.SHUT
         g.t_down[ids], g.t_close[ids] = 1.0, u(0.8, 2.5)
         above = torch.cat([(radius[:, None] - 0.04) * way, (self.floor_z + u(0.04, 0.09))[:, None], torch.full((k, 1), -1.7, device=self.device)], 1)
         q4 = self.arm.ik(above, torch.cat([pan[:, None], self.start_q.expand(k, -1)], 1), iters=50) + 0.05 * torch.randn(k, 4, device=self.device)
