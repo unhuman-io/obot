@@ -158,14 +158,32 @@ def ready(first: bool = False) -> None:
         log("cool again, enabled")
 
 
+NOISY, MANY = 6.0, 48  # grey levels a pixel differs by from frame to frame; frames taken then
+
+
 def pictures(folder: Path, n=6) -> str:
+    """n pictures of the floor for pick.py. In a dim room the camera's gain is up and one frame is mostly
+    noise (16 grey levels in the evening of 2026-12-17, against 3 by day): then MANY frames are taken and
+    written as n averages, on which the detector found what it finds by day."""
+    import cv2
     folder.mkdir(parents=True, exist_ok=True)
     for f in folder.glob("P*.jpg"):
         f.unlink()
     time.sleep(0.8)  # the arm settled, a new frame
-    for i in range(n):
-        subprocess.run(["curl", "-s", "-m", "6", "-o", str(folder / f"P{i}.jpg"), CAMERA], check=False)
-        time.sleep(0.12)
+
+    def frame():
+        got = subprocess.run(["curl", "-s", "-m", "6", CAMERA], capture_output=True).stdout
+        time.sleep(0.07)
+        return cv2.imdecode(np.frombuffer(got, np.uint8), cv2.IMREAD_COLOR) if got else None
+    frames = [f for f in (frame() for _ in range(n)) if f is not None]
+    if len(frames) > 1:
+        noise = float(np.mean([np.abs(a.astype(np.int16) - b).mean() for a, b in zip(frames, frames[1:])])) / 1.13
+        if noise > NOISY:
+            frames += [f for f in (frame() for _ in range(MANY - n)) if f is not None]
+            log(f"  dim: {len(frames)} frames averaged (noise {noise:.0f})")
+    for k in range(min(n, len(frames))):
+        mean = np.mean(frames[k::n], 0).round().astype(np.uint8)
+        cv2.imwrite(str(folder / f"P{k}.jpg"), mean, [cv2.IMWRITE_JPEG_QUALITY, 97])
     return str(folder / "P[0-9].jpg")
 
 
