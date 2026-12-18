@@ -16,7 +16,7 @@ if [ $arch == "x86_64" ]; then
     fi
 fi
 
-usb_rt_version=0.8.0
+usb_rt_version=0.8.1
 
 # motor-realtime has packages for 32 bit arm up to release 0.19
 if [ $arch == "armv6l" ] || [ $arch == "armv7l" ]; then
