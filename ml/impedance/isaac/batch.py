@@ -28,6 +28,7 @@ class Arm:
         self.sign, self.turn_sign, self.turn_ahead = a.sign, a.turn_sign, a.turn_ahead
         self.weight = t([1, 1, 1, 0.05])
         self.eye = torch.eye(4, device=device)
+        self.weights = t(ref.GRAVITY)
 
     def fk(self, q):
         ang = self.zero + torch.cumsum(self.sign * q[:, 1:4], 1)
@@ -35,6 +36,11 @@ class Arm:
         z = (self.lengths * torch.sin(ang)).sum(1)
         psi = self.turn_sign * q[:, 0]
         return torch.stack([r * torch.cos(psi), r * torch.sin(psi), z, ang[:, 2]], 1)
+
+    def gravity(self, q):
+        ang = self.zero + torch.cumsum(self.sign * q[:, 1:4], 1)
+        m = self.sign * (self.weights[:, 1] * torch.cos(ang) - self.weights[:, 0] * torch.sin(ang))
+        return torch.cat([torch.zeros_like(m[:, :1]), m.flip(1).cumsum(1).flip(1)], 1)
 
     def jacobian(self, q):
         ang = self.zero + torch.cumsum(self.sign * q[:, 1:4], 1)
@@ -139,12 +145,12 @@ class Space:
     def command(self, q_meas):
         """q, kp, kd, tau (n, 4) for the ARM joints, and the same for the gripper (n,)."""
         if self.name == "joint":
-            kp, tau = self.k, torch.zeros_like(self.k)
+            kp, tau = self.k, self.arm.gravity(q_meas)
         else:
             J, e = self.turned(q_meas, self.arm.jacobian(q_meas), self.x_target - self.arm.fk(q_meas))
             off = self.q_target - q_meas
             kp = (J * J * self.k[:, :, None]).sum(1) + 0.05
-            tau = (J * (self.k * e)[:, :, None]).sum(1) + 0.05 * off - kp * off
+            tau = (J * (self.k * e)[:, :, None]).sum(1) + 0.05 * off - kp * off + self.arm.gravity(q_meas)
         kd = (2 * ref.ZETA * torch.sqrt(kp * self.inertia)).clamp(min=ref.KD_MIN)
         g_kd = 2 * ref.ZETA * torch.sqrt(self.g_kp * ref.GRIPPER_INERTIA)
         return (self.q_target, kp, kd, tau), (self.g_target, self.g_kp, g_kd)

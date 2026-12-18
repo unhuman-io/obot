@@ -229,6 +229,16 @@ along the hand, the way the jaws open, and across them, wherever the arm is turn
 however the hand leans. Moves that would take a joint over its speed are now slowed as a
 whole, so the hand keeps its direction (before, each joint was clipped by itself).
 
+## On r1 (2026-12-17 and 18)
+
+`trial.py`: five sweeps at one spot, no faults. The policy from sim.py (sweep_hand_cpu_5)
+came down, rested on the floor and slid the tips together within 8 mm of the point. The one
+from MuJoCo Warp (sweep_hand_mjwarp_4) stopped 8 to 9 mm above the floor and closed there:
+so soft that friction held it up. The floor there is at z -0.243 by the joints, 5 mm lower
+than told. Both left the tips 2 cm apart, as trained (0 rad; the jaws meet at -0.2). Since
+then: shut at -0.2, a least stiffness, gravity compensation, and the floor's hardness drawn
+on MuJoCo Warp.
+
 ## Before it runs on r1
 
 1. Measure the servos: done, see above.
@@ -243,8 +253,10 @@ whole, so the hand keeps its direction (before, each joint was clipped by itself
 
 - Whether the goal shift gives usable compliance with the STS3215's dead band, or PWM mode
   is needed from the start: measured in step 1.
-- Gravity: the policy now learns to hold the arm up through its targets. A gravity model
-  in the runner (masses from the URDF) as a feed-forward would free it to learn only the
-  interaction.
+- Gravity: every command now carries the torques that hold the arm up (`Arm.gravity`, from the
+  model's masses), so a soft spring does not sag (0.4 mm in a second instead of 3 in the
+  simulation). On r1 the shoulder's sag at three poses has the model's proportions; the
+  size is not checked separately from the servos' stiffness. It does not cure hovering:
+  friction holds the hand up with or without it.
 - How hard the floor is hit on landing, and whether the servo currents are clean enough on
   r1 to feel 0.5 N at the tips: the simulation's current noise (0.03 A) is a guess.

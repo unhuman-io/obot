@@ -61,7 +61,7 @@ def test_task_space_stiffness_is_jt_k_j():
     s.act(np.array([1, 0, -1, 0, 0, 0, 0, 0.0]), q)
     c = s.command(q)
     J = a.jacobian(q)
-    tau_full = J.T @ (s.kx * (s.x_target - a.fk(q))) + 0.05 * (s.q_target - q)
+    tau_full = J.T @ (s.kx * (s.x_target - a.fk(q))) + 0.05 * (s.q_target - q) + a.gravity(q)
     assert np.allclose(c.kp * (c.q - q) + c.tau, tau_full)
     assert np.allclose(c.kp, np.diag(J.T @ np.diag(s.kx) @ J) + 0.05)
 
@@ -127,6 +127,7 @@ def test_hand_space_is_along_the_gripper():
         dq = np.linalg.solve(J, np.r_[axis * 1e-4, 0])  # the hand 0.1 mm along this axis
         c2 = s.command(q + dq)  # as the runner sends it 5 ms later
         tau = c2.kp * (c2.q - q - dq) + c2.tau - (c.kp * (c.q - q) + c.tau)
+        tau -= a.gravity(q + dq) - a.gravity(q)
         f = np.linalg.solve(J.T, tau)[:3]
         assert np.allclose(f @ axis, -k * 1e-4, rtol=0.2, atol=2e-4), (f @ axis, k)
     full = s.turned(q, J, np.zeros(4))[0]
@@ -137,3 +138,15 @@ def test_hand_space_is_along_the_gripper():
     s.act(np.array([0, 1, 0, 0, 0, 0, 0, 0.0]), q)
     moved = R.T @ (s.x_target - before)[:3]
     assert moved[1] > 0.5 * np.linalg.norm(moved) > 0
+
+
+def test_gravity_holds_the_model_up():
+    a = arm.Arm.from_config()
+    e = sim.SweepEnv("hand", 0, sim.DomainRandom.exact())
+    e.draw()
+    rng = np.random.default_rng(0)
+    for _ in range(30):
+        q = rng.uniform(a.q_min, a.q_max)
+        e.data.qpos[e.qadr] = np.r_[q, 0.0, rng.uniform(-0.2, 1)]
+        mujoco.mj_forward(e.model, e.data)
+        assert np.allclose(a.gravity(q), e.data.qfrc_bias[e.dadr[:4]], atol=0.005)

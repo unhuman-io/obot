@@ -59,6 +59,10 @@ LEASH = (0.05, 0.4)  # m, rad: how far the target may get from the hand (soft sp
 KPITCH = (1.0, 6.0)  # N m / rad
 ZETA = 0.7
 # Inertia each joint sees with the arm half stretched (kg m^2), for the damping only.
+# Torque to hold the arm up, N m: the moment of everything from each of the three pitching links on,
+# as (along, across) pairs for upper arm, forearm and hand. Fitted to the MuJoCo model (to 0.003 N m,
+# wrist roll at 0, any gripper opening); r1's shoulder sags at three poses in the same proportions.
+GRAVITY = np.array([[0.0185, 0.5086], [-0.0016, 0.3901], [0.0118, 0.1359]])
 INERTIA = np.array([0.012, 0.012, 0.004, 0.0008])
 KD_MIN = 0.01
 
@@ -137,6 +141,13 @@ class Arm:
             J[2, k] = dz
             J[3, k] = self.sign
         return J
+
+    def gravity(self, q) -> np.ndarray:
+        """The torques that hold the arm up at q (the pan's is 0): every command carries them, so
+        that a soft spring does not sag and the stiffness is left for what the hand meets."""
+        ang = self.zero + np.cumsum(self.sign * np.asarray(q, float)[1:4])
+        m = self.sign * (GRAVITY[:, 1] * np.cos(ang) - GRAVITY[:, 0] * np.sin(ang))
+        return np.r_[0.0, np.cumsum(m[::-1])[::-1]]
 
     def ik_exact(self, x, q_near) -> np.ndarray | None:
         """Closed form (as obot.kinematics.Planar3R): of the elbow's two ways, the one in
@@ -229,7 +240,7 @@ class JointSpace:
 
     def command(self, q_meas) -> Command:
         """At the impedance rate."""
-        return Command(self.target.copy(), np.zeros(4), self.kp.copy(), damping(self.kp), np.zeros(4))
+        return Command(self.target.copy(), np.zeros(4), self.kp.copy(), damping(self.kp), self.arm.gravity(q_meas))
 
     def target_obs(self, q_meas) -> np.ndarray:
         """The target as the policy sees it: in its own space, relative to now."""
@@ -288,7 +299,7 @@ class TaskSpace:
         k_null = 0.05
         tau_task = J.T @ (self.kx * e) + k_null * (self.q_target - q_meas)
         kp = np.einsum("ik,i,ik->k", J, self.kx, J) + k_null
-        tau = tau_task - kp * (self.q_target - q_meas)
+        tau = tau_task - kp * (self.q_target - q_meas) + self.arm.gravity(q_meas)
         return Command(self.q_target.copy(), np.zeros(4), kp, damping(kp), tau)
 
     def target_obs(self, q_meas) -> np.ndarray:
