@@ -1,11 +1,15 @@
 name: Make jetson image
 on:
+  workflow_dispatch:
   push:
     branches:
       - jetson-images
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # in the workspace: that is where the space is made
+      build_dir: ${{ github.workspace }}/jetson_nano
     steps:
       - name: Maximize build space
         uses: easimon/maximize-build-space@master
@@ -20,10 +24,11 @@ jobs:
           echo "Free space:"
           df -h
       - name: Check out repository code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
       - run: ./make_jetson_nano.sh
       - name: Upload images
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: images
-          path: jetson_nano/Linux_for_Tegra/tools/*.zip
+          # zip -s splits them: .z01, .z02, ... and .zip
+          path: jetson_nano/Linux_for_Tegra/tools/jetson_nano_*.z*
