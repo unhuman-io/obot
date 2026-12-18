@@ -159,6 +159,7 @@ def add_ppo_args(ap, steps: float, horizon: int, epochs: int, minibatches: int):
     ap.add_argument("--ent", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--init", type=Path, help="folder of a policy to go on from")
 
 
 def ppo(env, agent: Agent, args, about: dict, device: str):
@@ -166,6 +167,8 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
     and `about` as <key>.txt files (space, task), which is all the other programs need."""
     out = args.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
+    if args.init:
+        agent.load_state_dict(torch.load(args.init.expanduser() / "policy.pt", map_location=device))
     N, T, dev = env.n, args.horizon, device
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
     obs = env.reset()

@@ -203,10 +203,10 @@ class SweepEnv(DirectRLEnv):
         on = f > 0.05
         miss = (f - g.force[:, None]).abs()
         press = torch.where(on, 0.5 + 0.5 * torch.exp(-miss / 2), 0.0)
-        follow = torch.exp(-off / 0.1)
+        follow = 0.5 * torch.exp(-off / 0.3) + 0.5 * torch.exp(-off / 0.05)
         there = torch.exp(-mid / 0.03)
-        r = 1.0 * closeness(mid) + 0.25 * (0.5 * closeness(high) + 0.5 * torch.exp(-high / 0.004)).sum(1) + 0.5 * follow
-        r = r + there * (0.4 * press.sum(1) + 1.5 * press.amin(1) * follow)
+        r = 1.0 * closeness(mid) + 0.25 * (0.5 * closeness(high) + 0.5 * torch.exp(-high / 0.004)).sum(1) + 1.5 * follow
+        r = r + there * (0.4 * press.sum(1) + 1.5 * press.amin(1)) * follow
         r = r - 0.5 * (~on).float().sum(1) * g.closing(t).float()
         r = r - 0.1 * (f - g.force[:, None] - 2.0).clamp(min=0).sum(1) - 0.05 * ((self.a - self.prev_a) ** 2).sum(1)
         r = r - 0.5 * bad - 0.2 * self.sat
@@ -272,7 +272,7 @@ class SweepEnv(DirectRLEnv):
         psi = self.arm.turn_sign * pan
         way = torch.stack([torch.cos(psi), torch.sin(psi)], 1)
         g.xy[ids], g.force[ids], g.q_open[ids], g.q_closed[ids] = radius[:, None] * way, u(*ref.SWEEP_FORCE), u(0.4, 1.0), ref.SHUT
-        g.t_down[ids], g.t_close[ids] = 1.0, u(0.8, 2.5)
+        g.t_down[ids], g.t_close[ids] = 1.0, u(*ref.SWEEP_TIME)
         above = torch.cat([(radius[:, None] - 0.04) * way, (self.floor_z + u(0.04, 0.09))[:, None], torch.full((k, 1), -1.7, device=self.device)], 1)
         q4 = self.arm.ik(above, torch.cat([pan[:, None], self.start_q.expand(k, -1)], 1), iters=50) + 0.05 * torch.randn(k, 4, device=self.device)
         q4 = torch.minimum(torch.maximum(q4, self.arm.q_min), self.arm.q_max)

@@ -360,6 +360,7 @@ KP_GRIPPER = (1.0, 8.0)  # N m / rad
 # N, each tip. The shoulder's friction alone is 1.6 N at the tips: lighter than that they touch or not
 # by chance, and no policy carried from one simulator to another.
 SWEEP_FORCE = (1.5, 4.0)
+SWEEP_TIME = (1.5, 3.5)  # s to shut in: the servos' damping makes less than that a struggle
 GRIPPER_MIN = -0.23  # rad, r1's stop
 SHUT = -0.2  # rad: r1's jaws meet here, the tips 2 mm apart by jaw_tips
 GRIPPER_INERTIA = 0.004
