@@ -200,7 +200,10 @@ void Runtime::command_joint(Joint& j, size_t index, bool fresh, float dt) {
             break;
         case JointMode::Position:
         case JointMode::Impedance: {
-            if (!is_position_mode(previous)) j.position_filter.reset(st.q, measured_velocity(j));
+            // Out of Impedance on a position servo the setpoint may be far ahead of the joint (a soft
+            // spring's target leads it): Position starts from where the joint is.
+            const bool from_spring = previous == JointMode::Impedance && wanted == JointMode::Position && c.servo_stiffness > 0;
+            if (!is_position_mode(previous) || from_spring) j.position_filter.reset(st.q, measured_velocity(j));
             const float target = c.continuous ? q_target : std::clamp(q_target, c.q_min, c.q_max);
             dc.mode = wanted;
             if (wanted == JointMode::Impedance && c.servo_stiffness > 0) {

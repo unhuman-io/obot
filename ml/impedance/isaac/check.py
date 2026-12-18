@@ -48,6 +48,13 @@ def main():
         print("RESULT on a floor that is off and tilted: heights over it off by at most mm", round(float((e.true_heights() - want).abs().max()) * 1000, 2),
               "where not minding it would give", round(float((e.true_heights() - tips[:, :, 2] + e.floor_z).abs().max()) * 1000, 2))
         dr.floor_height = dr.floor_tilt = 0.0
+        if e.mujoco:  # does the floor's hardness take? Press with a stiff arm and see how far it sinks
+            from isaaclab_newton.physics.newton_manager import NewtonManager
+
+            mjw = NewtonManager._solver.mjw_model
+            print("RESULT hardness: priority of arm geoms", sorted(set(mjw.geom_priority.numpy().tolist())),
+                  "solref of world 0 and 1 for a jaw geom", mjw.geom_solref.numpy()[:2, -1].round(4).tolist(),
+                  "drawn", e.hardness[:2].tolist())
         e.reset()
         for i in range(60):
             a = torch.zeros(16, 10, device=e.device)

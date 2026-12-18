@@ -17,8 +17,7 @@ were, the wheels at rest); every 1 / POLICY_HZ the network gives a new action fi
 into goals for the servos (servo_stiffness in the robot's configuration; without it,
 Impedance is plain Position at the target and kp, kd and tau are not used).
 
-On the arm it stops (and holds where the arm is) when a joint is more than LAG behind its
-target for LAG_S, a joint goes faster than its qd_max (obot-rtd faults at 1.5 times that and
+On the arm it stops (and holds where the arm is) when a joint goes faster than its qd_max (obot-rtd faults at 1.5 times that and
 the arm goes limp), a servo is at WARM, the finger tips go more than BELOW under the floor or
 more than AWAY from the goal across it, or somebody else commands the robot.
 
@@ -49,7 +48,6 @@ except ImportError:  # running from the repository
     from obot.layout import BaseMode, JointMode, RobotMode
 
 
-LAG, LAG_S = 0.25, 0.3  # rad, s
 WARM = 52.0  # deg C
 BELOW = 0.012  # m under the floor (where the robot thinks it is)
 AWAY = 0.08  # m across the floor from the goal
@@ -131,10 +129,7 @@ def main():
                 fast = np.abs(s["qd"][led]) / info.qd_max[led]
                 if fast.max() > 1.0:
                     raise Stop(f"{info.joint_names[led[int(fast.argmax())]]} is at {fast.max():.1f} times its top speed")
-                behind = np.abs(s["q"][led] - s["q_cmd"][led]).max()
-                late = (late or time.monotonic()) if behind > LAG else None
-                if late and time.monotonic() - late > LAG_S:
-                    raise Stop(f"a joint is {behind:.2f} rad behind its target")
+                # How far a joint is from its target says nothing here: a soft spring's target leads it.
                 tips = armlib.jaw_tips(arm, np.array(s["q"])[idx], float(s["q"][led[-1]])) if sweep else arm.fk(np.array(s["q"])[idx])[None, :3]
                 if tips[:, 2].min() < args.floor - BELOW:
                     raise Stop(f"the finger tips are {(args.floor - tips[:, 2].min()) * 1000:.0f} mm under the floor")
@@ -178,15 +173,31 @@ def main():
         why = f"STOPPED: {e}"
     finally:
         if not args.dry_run:
-            s = robot.state()
-            cmd = robot.new_command()
-            cmd["base_mode"] = BaseMode.TWIST
+            # Stop where the arm is. obot-rtd moves an Impedance target there at no more than
+            # qd_max, and a Position command would start from where that target got to, up to
+            # half a radian ahead: first a target at the arm with no spring, only damping, until
+            # obot-rtd's target is there too, then Position at the arm.
             arm_all = np.r_[led, held_idx]
-            cmd["joint_mode"][arm_all] = JointMode.POSITION
-            cmd["q"][arm_all] = np.array(s["q"])[arm_all]
-            for _ in range(5):
+            t_hold = time.monotonic() + 0.6
+            while True:
+                s = robot.state()
+                here = np.array(s["q"])[arm_all]
+                cmd = robot.new_command()
+                cmd["base_mode"] = BaseMode.TWIST
+                caught_up = np.abs(np.array(s["q_cmd"])[led] - np.array(s["q"])[led]).max() < 0.03
+                if caught_up or time.monotonic() > t_hold:
+                    cmd["joint_mode"][arm_all] = JointMode.POSITION
+                    cmd["q"][arm_all] = here
+                    for _ in range(5):
+                        robot.send(cmd)
+                        time.sleep(0.01)
+                    break
+                cmd["joint_mode"][led] = JointMode.IMPEDANCE
+                cmd["q"][led], cmd["kp"][led], cmd["kd"][led] = np.array(s["q"])[led], 0.0, 0.3
+                cmd["joint_mode"][held_idx] = JointMode.POSITION
+                cmd["q"][held_idx] = held_q
                 robot.send(cmd)
-                time.sleep(0.01)
+                time.sleep(0.005)
         print(why)
         if infer_ms:
             print(f"policy: {len(infer_ms)} steps, {np.median(infer_ms):.2f} ms median, {np.max(infer_ms):.2f} ms max")

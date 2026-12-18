@@ -4,8 +4,8 @@ The same controller, servo and bus model, observations, reward and figures (batc
 arm alone, from make_asset.py. What differs from sim.py: the floor is one plane and each
 robot stands a little higher, lower or tilted on it instead; the links' lengths and angles
 are as configured (the joints' zeros, 2 degrees off, stand in for them); friction, masses
-and armature are drawn once per environment, not per episode; the floor's hardness is the
-engine's own.
+and armature are drawn once per environment, not per episode; the floor's hardness is drawn
+on MuJoCo Warp only (PhysX's floor is rigid).
 """
 
 from __future__ import annotations
@@ -129,6 +129,26 @@ class SweepEnv(DirectRLEnv):
         mass = self.robot.data.body_mass.torch[:, bodies].clone() * u(DR.mass, 6)
         mass[:, 4:5] += u(DR.payload, 1)
         self.robot.set_masses_index(masses=mass.contiguous(), body_ids=bodies, env_ids=ids)
+        self.hardness = torch.full((n,), 0.002, device=dev)  # s, the contact's time constant: PhysX's is rigid
+        self.mujoco = "newton" in type(self.robot).__module__
+        if self.mujoco:
+            self._floor_hardness_setup()
+
+    def _floor_hardness_setup(self):
+        """MuJoCo Warp: the arm's contacts take precedence over the floor's (geom priority), so
+        the friction and hardness drawn for the arm's shapes in each environment are the floor's."""
+        import warp as wp
+        from isaaclab_newton.physics.newton_manager import NewtonManager
+
+        model, mjw = NewtonManager.get_model(), NewtonManager._solver.mjw_model
+        on_body = mjw.geom_bodyid.numpy() != 0
+        priority = mjw.geom_priority.numpy()
+        priority[on_body] = 1
+        mjw.geom_priority.assign(priority)
+        self._ke = wp.to_torch(self.robot._root_view.get_attribute("shape_material_ke", model)[:, 0])
+        self._kd = wp.to_torch(self.robot._root_view.get_attribute("shape_material_kd", model)[:, 0])
+        self._mu = wp.to_torch(self.robot._root_view.get_attribute("shape_material_mu", model)[:, 0])
+        self._changed = NewtonManager.add_model_change
 
     # --- what is so -------------------------------------------------------------------
 
@@ -218,9 +238,12 @@ class SweepEnv(DirectRLEnv):
         known = torch.cat([
             high / 0.02, torch.exp(-high.clamp(min=0) / 0.003), self.forces / 3.0, self.robot.data.joint_vel.torch[:, self.joints] * 0.5,
             self.bias / 0.03, torch.log(s.k / s.k_nominal), self.friction * 10, (s.goal - s.meas_q) * 20,
-            (self.floor_true - self.floor_z)[:, None] / 0.005, self.tilt / 0.02, 0.6 * one, one, (self.steps / self.max_steps.clamp(min=1))[:, None]], 1)
+            (self.floor_true - self.floor_z)[:, None] / 0.005, self.tilt / 0.02, self.floor_mu()[:, None], self.hardness[:, None] * 100, (self.steps / self.max_steps.clamp(min=1))[:, None]], 1)
         assert known.shape == (n, sim.SweepEnv.priv_dim)
         return {"policy": torch.nan_to_num(torch.cat([obs, known], 1))}
+
+    def floor_mu(self):
+        return self._mu.mean(1) if self.mujoco else torch.full((self.num_envs,), 0.6, device=self.device)
 
     # --- a new episode -------------------------------------------------------------------
 
@@ -236,6 +259,14 @@ class SweepEnv(DirectRLEnv):
         self.friction[ids] = torch.tensor(sim.FRICTION, dtype=torch.float32, device=self.device) * u(*DR.friction_scale, 6)
         self.tilt[ids] = u(-DR.floor_tilt, DR.floor_tilt, 2)
         self.floor_true[ids] = self.floor_z + u(-DR.floor_height, DR.floor_height)
+        if self.mujoco:  # from a hard floor to a gym mat: Newton's ke, kd for a time constant at damping ratio 1
+            from newton import ModelFlags
+
+            tc = u(*DR.floor_time)
+            self.hardness[ids] = tc
+            self._kd[ids] = (2.0 / tc)[:, None]
+            self._ke[ids] = (1.0 / tc**2)[:, None]
+            self._changed(ModelFlags.SHAPE_PROPERTIES)
         pan, radius = u(-1.2, 0.4), u(0.17, 0.23)
         psi = self.arm.turn_sign * pan
         way = torch.stack([torch.cos(psi), torch.sin(psi)], 1)
