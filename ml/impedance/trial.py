@@ -69,8 +69,9 @@ def show_and_return(r, arm, floor: float) -> None:
     go.go([*up.tolist(), 0.0, go.tgt[5]], 0.2)
     go.wait(2.0)
     now = go.measured()[5]
-    # With nothing between them r1's jaws go on to about -0.2.
-    print(f"gripper at {shut:.3f} after the sweep, {now:.3f} in the air: {'something is in it' if now > -0.17 else 'empty, or very thin'}", flush=True)
+    # The angle does not tell whether it has something: with a 16 mm tile held up it stood at -0.2, the
+    # printed jaws bent round it, as it does with nothing (r1, 2026-12-19). Look at the picture.
+    print(f"gripper at {shut:.3f} after the sweep, {now:.3f} in the air", flush=True)
     down = arm.ik(x + np.array([0, 0, 0.008, 0]), up)
     go.go([*down.tolist(), 0.0, go.tgt[5]], 0.2)
     go.go([*go.tgt[:5], 0.5], 0.8)

@@ -238,6 +238,12 @@ space policy of the same batch keeps both tips down half the time and was not tr
 `trial.py` first finds the floor: it presses down until the shoulder falls behind (-0.2426
 there). Pressed on, the printed jaws bend by some millimetres.
 
+**The first real piece (r1, 2026-12-19).** A light 2 x 2 tile (16 mm, 3 mm thick) on bare floor,
+turned 19 degrees from the arm: one sweep of sweep_joint_physx_9, aimed from the picture
+(aim.goal_for), picked it up at the first try, held it 6 cm up and put it back (`trial.py
+--grasp`). The corners were read off the picture by hand: aim.py saw the tile 3 mm too
+narrow and refused it. One try says little about how often it works.
+
 **A thin plate between the jaws (2026-12-18, simulation).** `--task pick`: a 3.2 mm plate of 12 to
 32 mm a side, turned up to 0.3 rad and 4 mm off, then a lift that is the same for every
 policy. sweep_joint_physx_9, which never saw a plate, picks up 40 % of 300. Going on
