@@ -204,7 +204,8 @@ TEST_CASE("feetech: torque on, goals, statuses and the torque limit") {
     CHECK(s->sync_writes >= 2);
 
     // A status older than stale_after_ns is not handed out.
-    CHECK_FALSE(bus.snapshot(0, now + 60'000'000, snap));
+    CHECK(bus.snapshot(0, now + 60'000'000, snap));  // a short silence is sat out
+    CHECK_FALSE(bus.snapshot(0, now + 160'000'000, snap));
 
     // Commands stop: torque off and latched until cleared.
     bus.exchange(now + 300'000'000);

@@ -106,7 +106,10 @@ struct ServoConfig {
 
 struct BusOptions {
     int period_us = 5000;                      // one exchange with every servo
-    int64_t stale_after_ns = 50'000'000;       // a status older than this is not handed out
+    // A status older than this is not handed out, and obot-rtd then faults the joint, which lets the
+    // arm drop. Meanwhile a servo holds its last goal by itself, so a short silence is better sat out.
+    int64_t stale_after_ns = 150'000'000;
+    int priority = 45;  // SCHED_FIFO, of the thread; 0: leave it
     int64_t command_timeout_ns = 200'000'000;  // no command for this long: torque off
     int reply_timeout_us = 4000;
 };

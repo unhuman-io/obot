@@ -13,6 +13,8 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "obot/rt/realtime.h"
+
 namespace obot::actuator::feetech {
 
 namespace {
@@ -359,6 +361,10 @@ void FeetechBus::exchange(int64_t now_ns) {
 }
 
 void FeetechBus::run() {
+    // Before everything that is not realtime (a burst of logins and picture copying on r1 held this
+    // thread up until all six servos counted as lost), after the control loop and the interrupts'
+    // threads (50), which bring the bytes it waits for. Without the privilege it runs as it is.
+    if (options_.priority > 0) rt::setup_thread({.cpu = -1, .priority = options_.priority});
     const auto period = std::chrono::microseconds(options_.period_us);
     auto next = std::chrono::steady_clock::now();
     while (!stop_) {
