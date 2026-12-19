@@ -238,6 +238,11 @@ space policy of the same batch keeps both tips down half the time and was not tr
 `trial.py` first finds the floor: it presses down until the shoulder falls behind (-0.2426
 there). Pressed on, the printed jaws bend by some millimetres.
 
+**Real plates (r1, 2026-12-19): 7 picks of 7.** The light 2 x 2 tile 4 times, an orange 2 x 6 plate
+(16 x 48 mm, with studs) 3 times in another place; all but the first aimed by aim.py alone, run
+by batch.py. Each was held 6 cm up for 2 s and put back, which moves it about 1 cm outward.
+Not tried: more than 20 degrees off square, nearer than 17 cm to the pan axis, wider than 18 mm.
+
 **The first real piece (r1, 2026-12-19).** A light 2 x 2 tile (16 mm, 3 mm thick) on bare floor,
 turned 19 degrees from the arm: one sweep of sweep_joint_physx_9, aimed from the picture
 (aim.goal_for), picked it up at the first try, held it 6 cm up and put it back (`trial.py
