@@ -1,0 +1,3 @@
+# The M.2 CAN FD card (ctucanfd_pci): its interfaces are m2can0 to m2can3, in the order of the
+# card's connectors, whatever else is called can0 and whichever driver loads first.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="can*", DRIVERS=="ctucanfd_pci", PROGRAM="/usr/libexec/ctucanfd-port %k", NAME="m2can%c"

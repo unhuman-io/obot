@@ -1,0 +1,16 @@
+[Unit]
+Description=pong with the motor on CAN: daemon, player and operator page on port 8081
+After=network.target systemd-modules-load.service
+# Tries for as long as it takes: the adapter or the motor board may come later.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The joint stays off until somebody presses Enable on the page.
+ExecStart=PONG_DIR/pong.sh serve
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

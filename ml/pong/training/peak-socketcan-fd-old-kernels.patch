@@ -1,0 +1,32 @@
+--- orig_netdev.c	2026-12-08 15:56:15.081489557 -0800
++++ pkg/peak-linux-driver-9.3.3/driver/src/pcan_netdev.c	2026-12-08 15:56:15.124885902 -0800
+@@ -1722,6 +1722,14 @@
+ 		priv->can.ctrlmode_supported |= CAN_CTRLMODE_FD_NON_ISO;
+ #endif
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
++		priv->can.fd.data_bittiming_const =
++#else
++		priv->can.data_bittiming_const =
++#endif
++			pcan_netdev_convert_bt_caps(&priv->fd_bt_const,
++						    pdev->fd_bittiming_caps);
++
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0)
+ 		/* tdc_const does exist since 5.13 */
+ 
+@@ -1733,14 +1741,6 @@
+ #endif
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+-		priv->can.fd.data_bittiming_const =
+-#else
+-		priv->can.data_bittiming_const =
+-#endif
+-			pcan_netdev_convert_bt_caps(&priv->fd_bt_const,
+-						    pdev->fd_bittiming_caps);
+-
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+ 		priv->can.fd.tdc_const =
+ #else
+ 		priv->can.tdc_const =

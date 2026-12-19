@@ -1,0 +1,9 @@
+#!/bin/sh
+# Which of its card's CAN cores the interface $1 is: 0 for the first. The driver registers the
+# cores in order, so it is the number of the card's interfaces that came before this one.
+me="$(cat "/sys/class/net/$1/ifindex")" || exit 1
+n=0
+for other in "/sys/class/net/$1/device/net"/*/ifindex; do
+    [ "$(cat "$other" 2> /dev/null || echo "$me")" -lt "$me" ] && n=$((n + 1))
+done
+echo "$n"

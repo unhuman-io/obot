@@ -1,0 +1,18 @@
+[Unit]
+Description=obot spoken commands and announcements
+Documentation=https://github.com/unhuman-io/obot
+After=obot-ui.service sound.target
+
+[Service]
+Type=simple
+# Set by deploy: the user whose Python environment holds the obot tools.
+User=OBOT_USER
+SupplementaryGroups=audio
+EnvironmentFile=-/etc/default/obot-voice
+ExecStart=/home/OBOT_USER/obot-venv/bin/obot --config /etc/obot/robot.toml voice $OBOT_VOICE_ARGS
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

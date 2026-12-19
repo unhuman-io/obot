@@ -1,0 +1,513 @@
+<?xml version="1.0"?>
+<!-- obot3, exported from the Fusion model obot3_claude build v49 by tools/urdf_export.py.  Do not edit: regenerate.
+     x forward, y left, z up.  The robot's own arm is left out; a bought SO-101 follower arm stands on the deck
+     top at the right front corner.  Its joints, zeros and limits are those of the official SO-101 URDF
+     (TheRobotStudio/SO-ARM100, so101_new_calib: 0 = middle of each joint's range); links have the prefix so101_.
+     SO-101 masses are estimates (servo 55 g, printed parts by volume), see tools/urdf_so101.py.
+     left_wheel is the robot's own left (+y); the CAD model calls that side R.
+     Masses marked ASSUMED in tools/urdf_export.py are not weighed (battery, hub motors, tyres, caster wheels,
+     gripper allowance).  Cables are not included.  Collision = boxes and cylinders round the big bodies. -->
+<robot name="obot3_so101">
+  <material name="alu"><color rgba="0.784 0.816 0.855 1"/></material>
+  <material name="arm"><color rgba="0.275 0.471 0.784 1"/></material>
+  <material name="mnt"><color rgba="0.235 0.627 0.627 1"/></material>
+  <material name="blk"><color rgba="0.125 0.133 0.149 1"/></material>
+  <material name="pcb"><color rgba="0.098 0.431 0.216 1"/></material>
+  <material name="stl"><color rgba="0.588 0.588 0.608 1"/></material>
+  <material name="mot"><color rgba="0.235 0.243 0.267 1"/></material>
+  <material name="red"><color rgba="0.784 0.157 0.157 1"/></material>
+  <material name="rubber"><color rgba="0.345 0.345 0.361 1"/></material>
+  <material name="camera_mount"><color rgba="0.9 0.5 0.1 1"/></material>
+
+  <link name="base_footprint"/>
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_footprint"/><child link="base_link"/>
+    <origin xyz="0 0 0.125" rpy="0 0 0"/>
+  </joint>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-0.0864966 -0.0115204 -0.00485408" rpy="0 0 0"/>
+      <mass value="9.24901"/>
+      <inertia ixx="0.139356" ixy="-0.00677117" ixz="0.000373063" iyy="0.108571" iyz="0.00371252" izz="0.236935"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_alu.stl"/></geometry>
+      <material name="alu"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_blk.stl"/></geometry>
+      <material name="blk"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_mnt.stl"/></geometry>
+      <material name="mnt"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_mot.stl"/></geometry>
+      <material name="mot"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_red.stl"/></geometry>
+      <material name="red"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_stl.stl"/></geometry>
+      <material name="stl"/>
+    </visual>
+    <visual>   <!-- front camera wedge mount, from the obot repo (ml/lego/camera_mount.py) -->
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/base_link_camera_mount.stl"/></geometry>
+      <material name="camera_mount"/>
+    </visual>
+    <collision>   <!-- battery:1 -->
+      <origin xyz="-0.124019 -0.09625 -0.0313661" rpy="0 0 0"/>
+      <geometry><box size="0.169625 0.1155 0.0366322"/></geometry>
+    </collision>
+    <collision>   <!-- battery:1 -->
+      <origin xyz="-0.124513 0.048125 -0.0316" rpy="0 0 0"/>
+      <geometry><box size="0.170173 0.17325 0.0371"/></geometry>
+    </collision>
+    <collision>   <!-- battery:1 -->
+      <origin xyz="-0.120199 0.144375 -0.0288881" rpy="0 0 0"/>
+      <geometry><box size="0.161985 0.01925 0.0316761"/></geometry>
+    </collision>
+    <collision>   <!-- P01_Deck_310x487_x9 -->
+      <origin xyz="-0.322116 0 -0.00855" rpy="0 0 0"/>
+      <geometry><box size="0.0913687 0.0948774 0.009"/></geometry>
+    </collision>
+    <collision>   <!-- P01_Deck_310x487_x9 -->
+      <origin xyz="-0.261203 0 -0.00855" rpy="0 0 0"/>
+      <geometry><box size="0.0304562 0.203656 0.009"/></geometry>
+    </collision>
+    <collision>   <!-- P01_Deck_310x487_x9 -->
+      <origin xyz="-0.0632375 0 -0.00855" rpy="0 0 0"/>
+      <geometry><box size="0.365475 0.309 0.009"/></geometry>
+    </collision>
+    <collision>   <!-- Orin_Fan_Cover -->
+      <origin xyz="-0.149 -0.10705 0.0502" rpy="0 0 0"/>
+      <geometry><box size="0.11 0.0939 0.0464"/></geometry>
+    </collision>
+    <collision>   <!-- Orin_Foot -->
+      <origin xyz="-0.149 -0.099 0.01465" rpy="0 0 0"/>
+      <geometry><box size="0.11 0.11 0.0247"/></geometry>
+    </collision>
+    <collision>   <!-- Estop_Asm:1 -->
+      <origin xyz="-0.249 0 0.02845" rpy="0 0 0"/>
+      <geometry><box size="0.0613 0.1078 0.065"/></geometry>
+    </collision>
+    <collision>   <!-- P32_Computer_Plate_110x134x6 -->
+      <origin xyz="-0.149 -0.099 -0.000875" rpy="0 0 0"/>
+      <geometry><box size="0.134 0.11 0.00635"/></geometry>
+    </collision>
+    <collision>   <!-- Orin_PCIe_Cover -->
+      <origin xyz="-0.149 -0.051975 0.0502" rpy="0 0 0"/>
+      <geometry><box size="0.11 0.01595 0.0464"/></geometry>
+    </collision>
+    <collision>   <!-- Intel_RealSense_Depth_Camera_D435:1 -->
+      <origin xyz="0.107475 5.68666e-05 0.0184499" rpy="0 0 0"/>
+      <geometry><box size="0.02505 0.0897899 0.0249999"/></geometry>
+    </collision>
+    <collision>   <!-- P05_Bearing_Cap_2x2x0.5in -->
+      <origin xyz="-0.3228 0 0.0023" rpy="0 0 0"/>
+      <geometry><box size="0.0508 0.0508 0.0127"/></geometry>
+    </collision>
+    <collision>   <!-- wheel plate:1 -->
+      <origin xyz="0 -0.135 0.00625" rpy="0 0 0"/>
+      <geometry><box size="0.045 0.04 0.009"/></geometry>
+    </collision>
+    <collision>   <!-- wheel plate:2 -->
+      <origin xyz="0 0.135 0.00625" rpy="0 0 0"/>
+      <geometry><box size="0.045 0.04 0.009"/></geometry>
+    </collision>
+    <collision>   <!-- Controller_Board_KiCad:1 -->
+      <origin xyz="-0.14 0.098 0.004705" rpy="0 0 0"/>
+      <geometry><box size="0.1 0.072 0.00151"/></geometry>
+    </collision>
+  </link>
+
+  <link name="left_wheel">
+    <inertial>
+      <origin xyz="2.15067e-06 -0.000252528 -6.93173e-08" rpy="0 0 0"/>
+      <mass value="2.62352"/>
+      <inertia ixx="0.00914358" ixy="3.19999e-09" ixz="4.05889e-11" iyy="0.0169416" iyz="3.68612e-09" izz="0.00914357"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/left_wheel_blk.stl"/></geometry>
+      <material name="blk"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/left_wheel_mnt.stl"/></geometry>
+      <material name="mnt"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/left_wheel_stl.stl"/></geometry>
+      <material name="stl"/>
+    </visual>
+    <collision>   <!-- Drive_Tyre_250x60_R -->
+      <origin xyz="-4.94085e-05 -9.31323e-10 7.45058e-09" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.125049" length="0.06"/></geometry>
+    </collision>
+    <collision>   <!-- wheel (1):1 -->
+      <origin xyz="4.86374e-05 -0.00227499 0" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.0885486" length="0.0635"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="base_link"/><child link="left_wheel"/>
+    <origin xyz="0 0.19378 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="right_wheel">
+    <inertial>
+      <origin xyz="-2.11791e-06 0.000510149 -6.86546e-08" rpy="0 0 0"/>
+      <mass value="2.64878"/>
+      <inertia ixx="0.00916433" ixy="9.21686e-10" ixz="-1.60403e-11" iyy="0.0169463" iyz="-3.68533e-09" izz="0.00916432"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/right_wheel_blk.stl"/></geometry>
+      <material name="blk"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/right_wheel_mnt.stl"/></geometry>
+      <material name="mnt"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/right_wheel_stl.stl"/></geometry>
+      <material name="stl"/>
+    </visual>
+    <collision>   <!-- Drive_Tyre_250x60_L -->
+      <origin xyz="-4.94085e-05 9.31323e-10 7.45058e-09" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.125049" length="0.06"/></geometry>
+    </collision>
+    <collision>   <!-- wheel:1 -->
+      <origin xyz="-4.86374e-05 0.00227499 0" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.0885486" length="0.0635"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="base_link"/><child link="right_wheel"/>
+    <origin xyz="0 -0.19378 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="caster_fork">
+    <inertial>
+      <origin xyz="-0.0237813 0.00236668 -0.0466807" rpy="0 0 0"/>
+      <mass value="0.384845"/>
+      <inertia ixx="0.000868159" ixy="1.0218e-05" ixz="-0.000123884" iyy="0.000318699" iyz="1.32242e-05" izz="0.000780307"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/caster_fork_arm.stl"/></geometry>
+      <material name="arm"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/caster_fork_stl.stl"/></geometry>
+      <material name="stl"/>
+    </visual>
+    <collision>   <!-- P06_Caster_Blade_0.75in -->
+      <origin xyz="-0.0144816 0 -0.0365784" rpy="0 0 0"/>
+      <geometry><box size="0.0729632 0.01905 0.0811567"/></geometry>
+    </collision>
+    <collision>   <!-- Caster_Axle_Bolt_0.5in_x6.5in -->
+      <origin xyz="-0.035 0.00299999 -0.0612" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.00950001" length="0.16985"/></geometry>
+    </collision>
+  </link>
+  <joint name="caster_swivel_joint" type="continuous">
+    <parent link="base_link"/><child link="caster_fork"/>
+    <origin xyz="-0.3228 0 -0.01305" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+
+  <link name="caster_wheels">
+    <inertial>
+      <origin xyz="-6.11949e-06 4.07861e-11 1.32152e-06" rpy="0 0 0"/>
+      <mass value="1.06"/>
+      <inertia ixx="0.00262912" ixy="5.34065e-09" ixz="-8.49038e-11" iyy="0.00133806" iyz="0" izz="0.00262898"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/caster_wheels_rubber.stl"/></geometry>
+      <material name="rubber"/>
+    </visual>
+    <collision>   <!-- 2829T85_Water-Resistant Rubber Wheel:1 -->
+      <origin xyz="4.8168e-05 -0.040475 -1.86265e-09" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.0508481" length="0.0619125"/></geometry>
+    </collision>
+    <collision>   <!-- 2829T85_Water-Resistant Rubber Wheel:2 -->
+      <origin xyz="4.8168e-05 0.040475 -1.86265e-09" rpy="-1.570796 0 0"/>
+      <geometry><cylinder radius="0.0508481" length="0.0619125"/></geometry>
+    </collision>
+  </link>
+  <joint name="caster_wheel_joint" type="continuous">
+    <parent link="caster_fork"/><child link="caster_wheels"/>
+    <origin xyz="-0.035 0 -0.0612" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="base_camera_link"/>   <!-- D435: centre of its front face, x = viewing direction (not the RealSense optical origin) -->
+  <joint name="base_camera_link_joint" type="fixed">
+    <parent link="base_link"/><child link="base_camera_link"/>
+    <origin xyz="0.12 4.5e-05 0.01845" rpy="0 0 0"/>
+  </joint>
+
+  <link name="front_camera_link"/>   <!-- front CSI camera on its wedge mount (obot ml/lego/camera_mount.py), x = viewing direction -->
+  <joint name="front_camera_link_joint" type="fixed">
+    <parent link="base_link"/><child link="front_camera_link"/>
+    <origin xyz="0.13 0.075 0.02" rpy="0 0.872665 -0.785398"/>
+  </joint>
+
+  <material name="so101_print"><color rgba="0.925 0.925 0.902 1"/></material>
+  <material name="so101_servo"><color rgba="0.118 0.118 0.133 1"/></material>
+  <material name="so101_pcb"><color rgba="0.098 0.431 0.216 1"/></material>
+  <material name="so101_steel"><color rgba="0.588 0.588 0.608 1"/></material>
+
+  <link name="so101_base_link">
+    <inertial>
+      <origin xyz="0.0094143 0.000175603 0.0350626" rpy="0 0 0"/>
+      <mass value="0.182749"/>
+      <inertia ixx="0.000153114" ixy="1.31798e-06" ixz="1.62026e-05" iyy="0.000190581" iyz="-1.72916e-07" izz="0.000185391"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_base_link_pcb.stl"/></geometry>
+      <material name="so101_pcb"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_base_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_base_link_servo.stl"/></geometry>
+      <material name="so101_servo"/>
+    </visual>
+    <collision>   <!-- Base_SO101 -->
+      <origin xyz="0.0210178 9.99998e-05 0.0363943" rpy="0 0 0"/>
+      <geometry><box size="0.087 0.110925 0.072"/></geometry>
+    </collision>
+    <collision>   <!-- Base_08p -->
+      <origin xyz="0.0128178 0.00147111 0.0541943" rpy="0 0 0"/>
+      <geometry><box size="0.0802 0.0476411 0.0314"/></geometry>
+    </collision>
+    <collision>   <!-- WaveShare_Mounting_Plate_SO101 -->
+      <origin xyz="-0.0273002 0.000891568 0.0501943" rpy="0 0 0"/>
+      <geometry><box size="0.0076 0.051 0.042"/></geometry>
+    </collision>
+  </link>
+
+  <link name="so101_shoulder_link">
+    <inertial>
+      <origin xyz="-0.030089 0.000785235 -0.0194923" rpy="0 0 0"/>
+      <mass value="0.122521"/>
+      <inertia ixx="0.000121419" ixy="1.74473e-07" ixz="-9.21631e-06" iyy="0.000126414" iyz="2.46312e-06" izz="3.30948e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_shoulder_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_shoulder_link_servo.stl"/></geometry>
+      <material name="so101_servo"/>
+    </visual>
+    <collision>   <!-- Rotation_Pitch_SO101 -->
+      <origin xyz="-0.0180819 5.57862e-07 0.000989186" rpy="0 0 0"/>
+      <geometry><box size="0.0603978 0.0460001 0.0842706"/></geometry>
+    </collision>
+    <collision>   <!-- ST3215 Servo -->
+      <origin xyz="-0.0311728 0.00302578 -0.0448529" rpy="0 0 0"/>
+      <geometry><box size="0.0250687 0.0357813 0.0453895"/></geometry>
+    </collision>
+    <collision>   <!-- Motor_holder_SO101_Base -->
+      <origin xyz="-0.0322317 0.00112714 -0.0270925" rpy="0 0 0"/>
+      <geometry><box size="0.0381329 0.0550533 0.0282923"/></geometry>
+    </collision>
+  </link>
+
+  <link name="so101_upper_arm_link">
+    <inertial>
+      <origin xyz="-0.0770898 -0.00610735 0.0206857" rpy="0 0 0"/>
+      <mass value="0.148988"/>
+      <inertia ixx="6.04548e-05" ixy="-2.06655e-05" ixz="2.19338e-06" iyy="0.00027409" iyz="7.50712e-07" izz="0.000252457"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_upper_arm_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_upper_arm_link_servo.stl"/></geometry>
+      <material name="so101_servo"/>
+    </visual>
+    <collision>   <!-- Upper_arm_SO101 -->
+      <origin xyz="-0.0583961 -0.00145632 0.0220259" rpy="0 0 0"/>
+      <geometry><box size="0.142782 0.0274708 0.0676962"/></geometry>
+    </collision>
+    <collision>   <!-- ST3215 Servo -->
+      <origin xyz="-0.112268 -0.015524 0.0228614" rpy="0 0 0"/>
+      <geometry><box size="0.0257864 0.0457256 0.0357055"/></geometry>
+    </collision>
+  </link>
+
+  <link name="so101_lower_arm_link">
+    <inertial>
+      <origin xyz="-0.0829661 0.00212099 0.0228643" rpy="0 0 0"/>
+      <mass value="0.141058"/>
+      <inertia ixx="4.36185e-05" ixy="1.08439e-05" ixz="4.94183e-06" iyy="0.000279408" iyz="-4.95181e-07" izz="0.000252781"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_lower_arm_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_lower_arm_link_servo.stl"/></geometry>
+      <material name="so101_servo"/>
+    </visual>
+    <collision>   <!-- Under_arm_SO101 -->
+      <origin xyz="-0.053341 2.48244e-06 0.0239991" rpy="0 0 0"/>
+      <geometry><box size="0.131027 0.0244417 0.0646884"/></geometry>
+    </collision>
+    <collision>   <!-- ST3215 Servo -->
+      <origin xyz="-0.121741 0.00517026 0.0248778" rpy="0 0 0"/>
+      <geometry><box size="0.0452235 0.024889 0.0358597"/></geometry>
+    </collision>
+    <collision>   <!-- Motor_holder_SO101_Wrist -->
+      <origin xyz="-0.104678 0.00346286 0.0245965" rpy="0 0 0"/>
+      <geometry><box size="0.0284472 0.0372301 0.0567445"/></geometry>
+    </collision>
+  </link>
+
+  <link name="so101_wrist_link">
+    <inertial>
+      <origin xyz="-0.000737007 -0.0349988 0.0344271" rpy="0 0 0"/>
+      <mass value="0.0848353"/>
+      <inertia ixx="4.93032e-05" ixy="-3.8845e-07" ixz="5.09935e-07" iyy="2.98278e-05" iyz="6.91598e-06" izz="2.89478e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_wrist_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_wrist_link_servo.stl"/></geometry>
+      <material name="so101_servo"/>
+    </visual>
+    <collision>   <!-- ST3215 Servo -->
+      <origin xyz="-0.000646835 -0.0409608 0.0379505" rpy="0 0 0"/>
+      <geometry><box size="0.0254471 0.0358054 0.0455521"/></geometry>
+    </collision>
+    <collision>   <!-- Wrist_Roll_Pitch_SO100 -->
+      <origin xyz="-0.0027069 -0.0262201 0.0279962" rpy="0 0 0"/>
+      <geometry><box size="0.0356291 0.0776132 0.0627174"/></geometry>
+    </collision>
+  </link>
+
+  <link name="so101_gripper_link">
+    <inertial>
+      <origin xyz="-0.000769475 0.00775525 -0.0245324" rpy="0 0 0"/>
+      <mass value="0.107503"/>
+      <inertia ixx="3.99799e-05" ixy="-1.14565e-06" ixz="-8.14193e-06" iyy="5.83456e-05" iyz="-3.21278e-07" izz="4.41861e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_gripper_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_gripper_link_servo.stl"/></geometry>
+      <material name="so101_servo"/>
+    </visual>
+    <collision>   <!-- Wrist_Roll_Follower_SO101 -->
+      <origin xyz="-0.00216464 0.00568684 -0.05149" rpy="0 0 0"/>
+      <geometry><box size="0.0659824 0.0524374 0.105682"/></geometry>
+    </collision>
+  </link>
+
+  <link name="so101_moving_jaw_link">
+    <inertial>
+      <origin xyz="-0.000777034 -0.0304455 0.0103178" rpy="0 0 0"/>
+      <mass value="0.0155194"/>
+      <inertia ixx="8.54489e-06" ixy="-3.4085e-07" ixz="-1.94655e-08" iyy="2.45622e-06" iyz="-3.16166e-07" izz="6.79764e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="meshes/so101_moving_jaw_link_print.stl"/></geometry>
+      <material name="so101_print"/>
+    </visual>
+    <collision>   <!-- Moving_Jaw_SO101 -->
+      <origin xyz="-0.000284775 -0.0360513 0.0111174" rpy="0 0 0"/>
+      <geometry><box size="0.0214675 0.0929385 0.0485456"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="so101_mount_joint" type="fixed">   <!-- arm base on the deck top; no adapter plate is modelled -->
+    <parent link="base_link"/><child link="so101_base_link"/>
+    <origin xyz="0.05496 -0.1011 -0.00405" rpy="0 0 0"/>
+  </joint>
+  <joint name="shoulder_pan" type="revolute">   <!-- -110 .. 110 deg -->
+    <parent link="so101_base_link"/><child link="so101_shoulder_link"/>
+    <origin xyz="0.0388353 -8.97657e-09 0.0624" rpy="3.14159 4.18253e-17 -3.14159"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.91986" upper="1.91986" effort="2.94" velocity="4.7"/>
+  </joint>
+  <joint name="shoulder_lift" type="revolute">   <!-- -100 .. 100 deg -->
+    <parent link="so101_shoulder_link"/><child link="so101_upper_arm_link"/>
+    <origin xyz="-0.0303992 -0.0182778 -0.0542" rpy="-1.5708 -1.5708 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.74533" upper="1.74533" effort="2.94" velocity="4.7"/>
+  </joint>
+  <joint name="elbow_flex" type="revolute">   <!-- -96.8 .. 96.8 deg -->
+    <parent link="so101_upper_arm_link"/><child link="so101_lower_arm_link"/>
+    <origin xyz="-0.11257 -0.028 1.73763e-16" rpy="-3.63608e-16 8.74301e-16 1.5708"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.69" upper="1.69" effort="2.94" velocity="4.7"/>
+  </joint>
+  <joint name="wrist_flex" type="revolute">   <!-- -95 .. 95 deg -->
+    <parent link="so101_lower_arm_link"/><child link="so101_wrist_link"/>
+    <origin xyz="-0.1349 0.0052 3.62355e-17" rpy="4.02456e-15 8.67362e-16 -1.5708"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.65806" upper="1.65806" effort="2.94" velocity="4.7"/>
+  </joint>
+  <joint name="wrist_roll" type="revolute">   <!-- -157.2 .. 162.8 deg -->
+    <parent link="so101_wrist_link"/><child link="so101_gripper_link"/>
+    <origin xyz="5.55112e-17 -0.0611 0.0181" rpy="1.5708 0.0486795 3.14159"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.74385" upper="2.84121" effort="2.94" velocity="4.7"/>
+  </joint>
+  <joint name="gripper" type="revolute">   <!-- -10 .. 100 deg -->
+    <parent link="so101_gripper_link"/><child link="so101_moving_jaw_link"/>
+    <origin xyz="0.0202 0.0188 -0.0234" rpy="1.5708 -5.24284e-08 -1.41553e-15"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-0.174533" upper="1.74533" effort="2.94" velocity="4.7"/>
+  </joint>
+
+  <link name="so101_gripper_frame_link"/>   <!-- between the jaw tips, as in the official SO-101 URDF -->
+  <joint name="gripper_frame_joint" type="fixed">
+    <parent link="so101_gripper_link"/><child link="so101_gripper_frame_link"/>
+    <origin xyz="-0.0079 -0.000218121 -0.0981274" rpy="0 3.14159 0"/>
+  </joint>
+</robot>

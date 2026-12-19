@@ -1,0 +1,1105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>obot operator</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1a1d21; --muted: #667080; --line: #d9dde3;
+    --ok: #1f8a4c; --warn: #b26a00; --bad: #c62828; --accent: #2456c9; --bar: #c9d6f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14161a; --panel: #1e2126; --ink: #e8eaed; --muted: #98a1ad; --line: #343941;
+            --ok: #4cc27f; --warn: #e0a040; --bad: #ef6b6b; --accent: #7ea2ff; --bar: #33415f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px;
+           background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; }
+  .pill { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); font-weight: 600; }
+  .pill.active { color: var(--ok); border-color: var(--ok); }
+  button.active { color: var(--ok); border-color: var(--ok); }
+  .pill.idle, .pill.init { color: var(--muted); }
+  .pill.fault, .pill.estop { color: var(--bad); border-color: var(--bad); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.stop { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 700; }
+  main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 12px; padding: 12px 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  .cameras { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+  figure { margin: 0; position: relative; }
+  /* what the segmentation network says, laid over the camera's picture: one square for each part of it */
+  figure canvas.labels { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 4 / 3; opacity: 0.45;
+                         image-rendering: pixelated; pointer-events: none; border-radius: 6px; }
+  .swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; margin: 0 0.3em 0 0.8em; vertical-align: -0.05em; }
+  figure img { width: 100%; display: block; background: #000; border-radius: 6px; aspect-ratio: 4 / 3; object-fit: contain; }
+  figcaption { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .side { display: grid; gap: 12px; align-content: start; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 3px 4px; text-align: right; white-space: nowrap; }
+  td:first-child, th:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr.selected td:first-child { color: var(--accent); font-weight: 600; }
+  .range { position: relative; height: 8px; min-width: 70px; background: var(--bar); border-radius: 4px; }
+  .range i { position: absolute; top: -2px; width: 4px; height: 12px; margin-left: -2px; background: var(--accent); border-radius: 2px; }
+  #joints.sliding th:nth-child(3), #joints.sliding td:nth-child(3), #joints.sliding th:nth-child(4), #joints.sliding td:nth-child(4) { display: none; }
+  #joints.sliding .range { min-width: 150px; }
+  .range b { display: none; }
+  #joints.sliding .range.slide { height: 14px; margin: 5px 0; cursor: ew-resize; touch-action: none; }
+  #joints.sliding .range.slide i { top: 0; height: 14px; opacity: .5; }
+  #joints.sliding .range.slide b { display: block; position: absolute; top: -4px; width: 12px; height: 20px; margin-left: -7px;
+                                   background: var(--panel); border: 2px solid var(--accent); border-radius: 5px; }
+  .range.wheel { display: none; }
+  #joints.sliding .range.wheel { display: block; background: linear-gradient(90deg, transparent calc(50% - 1px), var(--muted) calc(50% - 1px),
+                                 var(--muted) calc(50% + 1px), transparent calc(50% + 1px)), var(--bar); }
+  #joints.sliding.off .range.slide { opacity: .45; cursor: default; }
+  #slide-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; }
+  #slide-tools button { padding: 4px 10px; }
+  #slide-tools button:disabled { opacity: .45; cursor: default; }
+  #slide-tools select { font: inherit; }
+  #slide-note { flex-basis: 100%; margin: 0; }
+  .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+  dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; color: var(--muted); font-size: 13px; }
+  .keys b { color: var(--ink); font-weight: 600; }
+  #model, #arm-view { width: 100%; height: 360px; }
+  #model.world { height: 460px; }
+  h2 .tools { float: right; text-transform: none; letter-spacing: 0; }
+  h2 .tools button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
+  h2 .tools label { font-size: 12px; font-weight: 400; margin-left: 2px; }
+  h2 .tools input { font: inherit; padding: 0 2px; }
+  #marker-tools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; }
+  #marker-tools button { padding: 4px 10px; }
+  #marker-tools button:disabled { opacity: .45; cursor: default; }
+  #marker-tools select { font: inherit; }
+  #marker-note { flex-basis: 100%; margin: 0; }
+  #world-note { margin: 6px 0 0; font-size: 12px; }
+  #plan { display: block; width: 100%; height: 360px; border-radius: 6px; background: var(--bg); }
+  #plan { touch-action: none; cursor: grab; }
+  #plan.armed { cursor: crosshair; }
+  .simcam { width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; overflow: hidden; }
+  .simcam canvas { display: block; width: 100%; height: 100%; }
+  #model canvas, #arm-view canvas { display: block; border-radius: 6px; }
+  #banner { display: none; padding: 8px 16px; background: var(--bad); color: #fff; }
+  #plots { position: relative; }
+  .plot-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 8px; font-size: 13px; }
+  .plot-controls select, .plot-controls button { font: inherit; padding: 2px 8px; border-radius: 6px;
+                                                 border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  .plot-picker { position: relative; }
+  .plot-picker summary { cursor: pointer; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; list-style: none; }
+  .plot-picker summary::after { content: " ▾"; color: var(--muted); }
+  .plot-picker-list { position: absolute; z-index: 5; top: 100%; left: 0; margin-top: 4px; padding: 8px; width: max-content;
+                      max-width: min(90vw, 560px); max-height: 420px; overflow: auto; background: var(--panel);
+                      border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
+                      display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 10px; }
+  .plot-picker-list fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .plot-picker-list legend { color: var(--muted); font-size: 12px; padding: 0; margin-bottom: 2px; }
+  .plot-picker-list label { display: block; white-space: nowrap; }
+  .plot-panel { margin-top: 8px; }
+  .plot-legend { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 12px; color: var(--muted); margin-left: 56px; }
+  .plot-legend b, .plot-tip b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .plot-key i, .plot-tip i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+  .plot-canvas { display: block; width: 100%; height: 170px; cursor: crosshair; }
+  .plot-tip { display: none; position: absolute; z-index: 4; pointer-events: none; padding: 6px 8px; font-size: 12px;
+              background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+              white-space: nowrap; }
+  /* the battery: how full (estimated from the voltage), and the last hours of it */
+  #battery-pill { font-variant-numeric: tabular-nums; }
+  #battery-pill.charging { color: var(--ok); border-color: var(--ok); }
+  #battery-pill.low { color: var(--warn); border-color: var(--warn); }
+  #battery-pill.empty { color: var(--bad); border-color: var(--bad); }
+  .battery-top { display: flex; align-items: baseline; gap: 12px; }
+  #battery-percent { font-size: 34px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  #battery-state { font-weight: 600; }
+  .gauge { position: relative; height: 14px; margin: 8px 0 6px; border-radius: 7px; background: var(--bar); overflow: hidden; }
+  .gauge b { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--ok); border-radius: 7px; transition: width .6s; }
+  .gauge b.low { background: var(--warn); } .gauge b.empty { background: var(--bad); }
+  .gauge i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .45; }
+  #battery-chart { display: block; width: 100%; height: 150px; margin-top: 8px; }
+  .battery-range { display: flex; gap: 4px; margin-top: 6px; }
+  .battery-range button { padding: 1px 8px; font-size: 12px; }
+  .battery-range button.active { border-color: var(--accent); color: var(--accent); }
+  #battery-note { font-size: 12px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div id="banner"></div>
+<header>
+  <h1 id="robot">obot</h1>
+  <span id="mode" class="pill init">connecting</span>
+  <span id="faults" class="bad"></span>
+  <span id="warnings" class="warn"></span>
+  <span id="battery-pill" class="pill" title="The battery, estimated from the motor boards' voltage" style="display:none"></span>
+  <span class="spacer"></span>
+  <span id="operator" class="muted"></span>
+  <button id="arm-home" style="display:none" title="Hold it down: the arm goes up, in and folds, where it can be switched off; held on, it goes out to its starting position. From home it goes there at once. Letting go stops it. The gripper stays as it is.">Arm home (hold)</button>
+  <button data-request="enable">Enable</button>
+  <button data-request="disable">Disable</button>
+  <button data-request="clear_faults">Clear faults</button>
+  <button class="stop" data-request="estop">STOP</button>
+</header>
+<main>
+  <div class="side">
+  <section>
+    <h2>Cameras</h2>
+    <div id="cameras" class="cameras"><p class="muted">No cameras configured.</p></div>
+  </section>
+  <section id="model-section" style="display:none">
+    <h2><span id="model-title">Robot</span>
+      <span id="world-tools" class="tools" style="display:none">
+        <button id="world-colour" title="Colour the map by what the camera saw, or by height above the floor">Colour: camera</button>
+        <button id="world-level" title="Point the depth camera so that the floor fills a good part of its picture: its height and tilt are then worked out from the floor">Level to floor</button>
+        <button id="world-clear" title="Forget what was seen and start the map again">Clear map</button>
+        <button id="nav-goto" title="Then click a place on the floor in the view below: the robot drives there by itself, around what is in the map, and stops for what its camera sees in the way. Touching the controller, or Stop, ends it.">Drive to a click</button>
+        <button id="nav-look" title="Turn once on the spot, so that the camera has seen all around">Look around</button>
+        <button id="nav-explore" title="Map by itself: the robot looks around, drives to the nearest edge of what it has seen, looks around there, and so on, until there is no edge left that it can reach. It stays within the distance given of where it starts. Touching the controller, or Stop, ends it.">Map by itself</button>
+        <label class="muted" title="How far from where it starts the robot may go while mapping by itself">within <input id="nav-radius" type="number" min="1" max="15" step="0.5" value="4" style="width:3.6em"> m</label>
+        <button id="nav-stop" title="Stop driving to the point">Stop</button>
+      </span></h2>
+    <div id="model"></div>
+    <p id="world-note" class="muted"></p>
+  </section>
+  <section id="plan-section" style="display:none">
+    <h2>Map from above</h2>
+    <p id="plan-labels" class="muted" style="display:none"></p>
+    <canvas id="plan" title="Dark: something stands there (lighter: remembered to, and not in the 3D map now). Light: floor seen to be free. Shaded: free, but too close to something for the middle of the robot. Nothing: not seen yet. Wheel or two fingers: zoom. Drag: move. Double click: the whole map. With Drive to a click on, a click here sets where to go."></canvas>
+  </section>
+  <section id="arm-section" style="display:none">
+    <h2>Arm: where it is, and where it is told to be<span class="tools">
+        <button id="marker-on" style="display:none" title="A marker on the hand, to drag to where it is to go: the arrows move it, the rings turn it, the ball moves it across the view. The orange arm shows how the arm would stand; it moves only when told to.">Move by marker</button>
+      </span></h2>
+    <div id="arm-view"></div>
+    <div id="marker-tools" style="display:none">
+      <button id="marker-go" disabled>Move the arm there</button>
+      <button id="marker-stop" title="Stop the arm where it is (it stays on)" disabled>Stop</button>
+      <button id="marker-reset" title="Put the marker back on the hand">Marker to the hand</button>
+      <button id="marker-axes" title="Which way the arrows point: along the robot (X forward, Y left, Z up) or along the hand, as the rings always do">Arrows: robot</button>
+      <label title="The arm goes after the marker while it is dragged"><input id="marker-follow" type="checkbox"> follow while dragging</label>
+      <label title="Of the joint with the farthest to go">speed <select id="marker-speed">
+        <option value="0.25">slow</option><option value="0.5" selected>normal</option><option value="1.2">fast</option></select></label>
+      <p id="marker-note" class="muted"></p>
+    </div>
+    <p id="arm-note" class="muted"></p>
+    <p id="objects-note" class="muted"></p>
+  </section>
+  <section>
+    <h2>Plots</h2>
+    <div id="plots"><p class="muted">Waiting for the robot.</p></div>
+  </section>
+  </div>
+  <div class="side">
+    <section id="battery-section" style="display:none">
+      <h2>Battery</h2>
+      <div class="battery-top"><span id="battery-percent">-</span><span id="battery-state" class="muted"></span></div>
+      <div class="gauge" title="How full, roughly. The marks: low, and too low to drive"><b id="battery-gauge"></b><i id="battery-low"></i><i id="battery-empty"></i></div>
+      <dl>
+        <dt>voltage</dt><dd id="battery-volts">-</dd>
+        <dt>trend</dt><dd id="battery-rate">-</dd>
+        <dt>estimate</dt><dd id="battery-time">-</dd>
+      </dl>
+      <canvas id="battery-chart" title="How full (line), and when it was on its charger (shaded)"></canvas>
+      <div class="battery-range">
+        <button data-hours="1">1 h</button><button data-hours="6" class="active">6 h</button><button data-hours="24">24 h</button>
+      </div>
+      <p id="battery-note" class="muted">Estimated from the voltage: there is no current sensor yet. How full comes from the voltage at rest (driving, the last such estimate stands); on the charger, from the voltage less what the charger adds.</p>
+    </section>
+    <section>
+      <h2>Controller</h2>
+      <p id="pad" class="muted">No controller. Connect one and press any button, or use the keyboard.</p>
+      <div class="keys">
+        <b>hold LB</b><span>deadman: nothing moves without it</span>
+        <b>left stick</b><span>drive and turn; RT goes faster</span>
+        <b>right stick, D-pad</b><span>move the selected arm joints; RB selects the next group</span>
+        <b>A (hold)</b><span>with LB: the arm goes home and folds; held on, it goes out to its starting position (from home at once). The gripper stays as it is; letting go stops it</span>
+        <b>Start / B</b><span>enable / disable</span>
+        <b>Back / Y</b><span>clear faults / emergency stop</span>
+        <b>X</b><span>move the hand instead of the joints, and back: right stick is X (forward / back) and Y (along the wheels' axis), D-pad up / down is Z, D-pad left / right closes / opens the gripper; after RB left / right rolls and pitches the hand (always, on an arm that cannot turn)</span>
+        <b>keyboard</b><span>hold Shift as the deadman; W A S D drive, arrow keys move the arm, H folds it, Space stops</span>
+      </div>
+    </section>
+    <section>
+      <h2>Joints<span class="tools">
+        <button id="slide-on" style="display:none" title="Slide the arm's joints, the gripper too: the arm follows. The wheels' sliders are speeds, and go back to 0 when let go of. Take hold anywhere on a bar and move sideways; a touch alone moves nothing.">Move by sliding</button>
+      </span></h2>
+      <table id="joints"><thead><tr><th>joint</th><th>rad</th><th>N m</th><th>&deg;C</th><th>range</th></tr></thead><tbody></tbody></table>
+      <div id="slide-tools" style="display:none">
+        <button id="slide-stop" title="Stop the arm where it is (it stays on)" disabled>Stop</button>
+        <label title="Of the joint with the farthest to go">speed <select id="slide-speed">
+          <option value="0.25">slow</option><option value="0.5" selected>normal</option><option value="1.2">fast</option></select></label>
+        <label id="slide-wheels" title="What the other wheel does while one is slid">wheels <select id="wheels-how">
+          <option value="1" selected>together (straight)</option><option value="-1">opposite (turn)</option><option value="0">one at a time</option></select></label>
+        <p id="slide-note" class="muted"></p>
+      </div>
+    </section>
+    <section>
+      <h2>Robot</h2>
+      <dl>
+        <dt>base</dt><dd id="base">-</dd>
+        <dt>odometry</dt><dd id="odom">-</dd>
+        <dt>bus voltage</dt><dd id="voltage">-</dd>
+        <dt>control loop</dt><dd id="loop">-</dd>
+        <dt>command age</dt><dd id="age">-</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+<script type="importmap">{ "imports": { "three": "/static/vendor/three.module.min.js" } }</script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const query = location.search;   // carries ?token=... to the WebSocket and the camera streams
+
+// A depth camera's picture comes grey, nearest brightest: colouring it is cheap here and was
+// a tenth of a processor on the robot. The colours come with the page's info; they are made
+// into a filter that replaces each grey by its colour.
+function depthColours() {
+  if (!document.getElementById("depth-colours") && (info.depth_colours || []).length === 256) {
+    const channel = (k) => info.depth_colours.map((c) => (c[k] / 255).toFixed(3)).join(" ");
+    const holder = document.createElement("div");
+    holder.innerHTML = `<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <filter id="depth-colours" color-interpolation-filters="sRGB"><feComponentTransfer>
+        <feFuncR type="table" tableValues="${channel(0)}"/><feFuncG type="table" tableValues="${channel(1)}"/>
+        <feFuncB type="table" tableValues="${channel(2)}"/></feComponentTransfer></filter></svg>`;
+    document.body.append(holder.firstElementChild);
+  }
+  return "url(#depth-colours)";
+}
+let info = { joints: [], arm_joints: [], q_min: [], q_max: [], continuous: [], cameras: [] };
+let ws = null;
+let wsOpenSince = 0;
+
+function text(id, value) { const el = $(id); if (el.textContent !== value) el.textContent = value; }
+function fmt(x, digits = 2) { return x === null || x === undefined ? "-" : x.toFixed(digits); }
+
+function showInfo(next) {
+  info = next;
+  text("robot", info.robot || "obot");
+  $("slide-wheels").style.display = info.wheels ? "" : "none";
+  $("slide-on").style.display = info.arm_joints.length ? "" : "none";
+  $("arm-home").style.display = info.arm_home ? "" : "none";
+  if ((info.model || info.world) && !window.obotModelRequested) {
+    window.obotModelRequested = true;
+    $("model-section").style.display = "";
+    if (info.world) {
+      $("model").className = "world";
+      $("world-tools").style.display = "";
+      text("model-title", "Robot and what it has seen");
+    }
+    import("/static/model.js").then((m) => m.show($("model"), query, simCameras, { model: info.model, world: info.world }))
+      .then((view) => { window.obotModel = view; })
+      .catch((e) => { $("model").textContent = "3D view unavailable: " + e; });
+  }
+  if (info.model && info.arm_joints.length && !window.obotArmRequested) {
+    window.obotArmRequested = true;
+    $("arm-section").style.display = "";
+    import("/static/model.js").then((m) => m.showArm($("arm-view"), query, info.arm_joints.map((i) => info.joints[i]),
+        Object.fromEntries(info.joints.map((name, i) => [name, [info.q_min[i], info.q_max[i]]]).filter((_, i) => !info.continuous[i]))))
+      .then((view) => {
+        window.obotArm = view;
+        if (view.marker) { $("marker-on").style.display = ""; view.marker.onChange(markerMoved); }
+        pollObjects();
+      })
+      .catch((e) => { $("arm-view").textContent = "3D view unavailable: " + e; });
+  }
+  if (window.obotPlots) window.obotPlots.setCatalogue(info.plot_signals || [], info.plot_rates || []);
+  const cams = $("cameras");
+  const simCameras = info.sim_cameras || [];
+  if (info.cameras.length || simCameras.length) {
+    cams.replaceChildren(...simCameras.map((cam) => {
+      const figure = document.createElement("figure");
+      cam.element = document.createElement("div");
+      cam.element.className = "simcam";
+      const caption = document.createElement("figcaption");
+      caption.textContent = cam.name + " (simulated)";
+      figure.append(cam.element, caption);
+      return figure;
+    }), ...info.cameras.map((name) => {
+      const figure = document.createElement("figure");
+      const img = document.createElement("img");
+      img.alt = name + " camera";
+      img.src = "/camera/" + encodeURIComponent(name) + ".mjpg" + query;
+      if ((info.depth_cameras || []).includes(name)) img.style.filter = depthColours();
+      const caption = document.createElement("figcaption");
+      caption.id = "cam-" + name;
+      caption.textContent = name;
+      figure.append(img, caption);
+      return figure;
+    }));
+  }
+  const body = $("joints").tBodies[0];
+  body.replaceChildren(...info.joints.map((name, i) => {
+    const row = body.insertRow();
+    row.id = "joint-" + i;
+    for (let c = 0; c < 4; c++) row.insertCell();
+    const range = row.insertCell();
+    if (!info.continuous[i]) range.innerHTML = '<div class="range"><i></i><b></b></div>';
+    if (!info.continuous[i] && info.arm_joints.includes(i)) slider(range.firstChild, i);
+    if (info.wheels && (i === info.wheels.left || i === info.wheels.right)) {
+      range.innerHTML = '<div class="range wheel"><i></i><b></b></div>';
+      wheelSlider(range.firstChild, i);
+    }
+    row.cells[0].textContent = name;
+    return row;
+  }));
+}
+
+// Where the wheels say the robot is, moved to where the cameras found it in the map
+// (world.correction: the pose of the wheels' frame in the map's).
+let odomCorrection = [0, 0, 0];
+function inMap(odom) {
+  const c = Math.cos(odomCorrection[2]), sn = Math.sin(odomCorrection[2]);
+  return [odomCorrection[0] + c * odom[0] - sn * odom[1], odomCorrection[1] + sn * odom[0] + c * odom[1],
+          odom[2] + odomCorrection[2]];
+}
+
+// --- the battery -------------------------------------------------------------------------
+let battery = null, batteryHistory = [], batteryHours = 6, batteryFetched = 0;
+
+function hours(h) {
+  if (h === null || h === undefined) return null;
+  return h < 1 ? Math.max(1, Math.round(h * 60)) + " min" : h.toFixed(1) + " h";
+}
+
+function showBattery(b) {
+  if (!b || b.volts === null) return;
+  battery = b;
+  $("battery-section").style.display = "";
+  const pill = $("battery-pill"), level = b.empty ? "empty" : b.low ? "low" : "";
+  pill.style.display = "";
+  pill.className = "pill " + (b.charging ? "charging" : level);
+  pill.textContent = (b.percent === null ? fmt(b.volts, 1) + " V" : "≈" + b.percent + "%") +
+    (b.state === "full" ? " full" : b.charging ? " charging" : "");
+  text("battery-percent", b.percent === null ? "?" : "≈" + b.percent + "%");
+  text("battery-state", b.state === "full" ? "charged, on its charger" : b.charging ? "charging" :
+    b.state === "in use" ? "in use" + (b.held ? " (as at rest before)" : "") : "resting");
+  const gauge = $("battery-gauge");
+  gauge.style.width = (b.percent === null ? 0 : b.percent) + "%";
+  gauge.className = level;
+  const at = (v) => batteryPercentAt(v, b.limits.cells) + "%";
+  $("battery-low").style.left = at(b.limits.low);
+  $("battery-empty").style.left = at(b.limits.empty);
+  text("battery-volts", fmt(b.volts, 2) + " V" + (b.measured ? ", " + fmt(b.amps, 1) + " A" : "") +
+    (b.empty ? " — too low to drive" : b.low ? " — low" : ""));
+  text("battery-rate", b.rate === null ? (b.state === "in use" ? "driving: not now" : "settling…") :
+    (b.rate >= 0 ? "+" : "") + fmt(b.rate, 2) + " V/h standing" + (b.use_per_h !== null ? ", using " + fmt(b.use_per_h, 0) + "%/h" : ""));
+  text("battery-time", b.charging ? (b.to_full_h !== null ? "full in about " + hours(b.to_full_h) : b.state === "full" ? "full" : "-") :
+    b.to_empty_h !== null ? "about " + hours(b.to_empty_h) + " to too low, at the rate it has been used" : "not enough use seen yet");
+  if (Date.now() - batteryFetched > 60000) fetchBattery();
+}
+
+// as obot.battery.percent_at: a 10-cell lithium-ion pack at rest
+const CELL_FULL = [[3.30, 0], [3.50, 8], [3.60, 18], [3.70, 40], [3.80, 58], [3.90, 72], [4.00, 84], [4.10, 94], [4.20, 100]];
+function batteryPercentAt(volts, cells) {
+  const cell = volts / cells;
+  if (cell <= CELL_FULL[0][0]) return 0;
+  for (let k = 1; k < CELL_FULL.length; k++) {
+    const [v0, p0] = CELL_FULL[k - 1], [v1, p1] = CELL_FULL[k];
+    if (cell <= v1) return p0 + (p1 - p0) * (cell - v0) / (v1 - v0);
+  }
+  return 100;
+}
+
+async function fetchBattery() {
+  batteryFetched = Date.now();
+  try {
+    const since = Date.now() / 1000 - 24 * 3600;
+    const reply = await fetch("/api/battery" + (query ? query + "&" : "?") + "since=" + since);
+    if (reply.ok) { batteryHistory = (await reply.json()).history || []; drawBattery(); }
+  } catch (e) { /* the next state message tries again */ }
+}
+
+function drawBattery() {
+  const canvas = $("battery-chart"), css = getComputedStyle(document.documentElement);
+  const width = canvas.clientWidth, height = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
+  if (!width) return;
+  canvas.width = width * ratio; canvas.height = height * ratio;
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  g.clearRect(0, 0, width, height);
+  const now = Date.now() / 1000, from = now - batteryHours * 3600;
+  const left = 30, right = width - 4, top = 6, bottom = height - 16;
+  const x = (t) => left + (t - from) / (now - from) * (right - left), y = (p) => bottom - p / 100 * (bottom - top);
+  g.font = "11px system-ui, sans-serif";
+  g.fillStyle = css.getPropertyValue("--muted").trim();
+  g.strokeStyle = css.getPropertyValue("--line").trim();
+  g.lineWidth = 1;
+  for (const p of [0, 50, 100]) {
+    g.beginPath(); g.moveTo(left, y(p)); g.lineTo(right, y(p)); g.stroke();
+    g.fillText(p + "%", 0, y(p) + 4);
+  }
+  const step = batteryHours <= 1 ? 900 : batteryHours <= 6 ? 3600 : 6 * 3600;
+  for (let t = Math.ceil(from / step) * step; t <= now; t += step) {
+    const d = new Date(t * 1000);
+    g.fillText(d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0"), x(t) - 12, height - 3);
+  }
+  const shown = batteryHistory.filter((h) => h.t >= from - 60);
+  g.fillStyle = css.getPropertyValue("--ok").trim();
+  g.globalAlpha = 0.15;
+  for (let k = 1; k < shown.length; k++)
+    if (shown[k].charging && shown[k].t - shown[k - 1].t < 120)
+      g.fillRect(x(shown[k - 1].t), top, x(shown[k].t) - x(shown[k - 1].t) + 0.5, bottom - top);
+  g.globalAlpha = 1;
+  for (const [limit, colour] of [["low", "--warn"], ["empty", "--bad"]]) {
+    if (!battery) break;
+    g.strokeStyle = css.getPropertyValue(colour).trim();
+    g.setLineDash([3, 3]);
+    const p = y(batteryPercentAt(battery.limits[limit], battery.limits.cells));
+    g.beginPath(); g.moveTo(left, p); g.lineTo(right, p); g.stroke();
+    g.setLineDash([]);
+  }
+  g.strokeStyle = css.getPropertyValue("--accent").trim();
+  g.lineWidth = 2;
+  g.beginPath();
+  let drawing = false, last = -Infinity;
+  for (const h of shown) {
+    if (h.percent === null || h.t - last > 300) drawing = false;   // (a gap: the server was not running)
+    if (h.percent !== null) {
+      if (drawing) g.lineTo(x(h.t), y(h.percent)); else g.moveTo(x(h.t), y(h.percent));
+      drawing = true;
+    }
+    last = h.t;
+  }
+  g.stroke();
+  if (!shown.length) { g.fillStyle = css.getPropertyValue("--muted").trim(); g.fillText("no readings kept yet", left + 8, top + 18); }
+}
+
+document.querySelectorAll(".battery-range button").forEach((button) => button.addEventListener("click", () => {
+  batteryHours = Number(button.dataset.hours);
+  document.querySelectorAll(".battery-range button").forEach((other) => other.classList.toggle("active", other === button));
+  drawBattery();
+}));
+window.addEventListener("resize", () => { if (battery) drawBattery(); });
+
+// What programs have found (a Lego sorter's pieces, say), drawn in the arm's view; asked for
+// every 2 s while the page is shown.
+async function pollObjects() {
+  try {
+    if (!document.hidden) {
+      const sources = await (await fetch("/api/objects" + query)).json();
+      window.obotArm.setObjects(sources);
+      text("objects-note", Object.entries(sources).map(([name, s]) =>
+        name + ": " + (s.objects.length ? s.objects.map((o) => o.label).join(", ") : "nothing") +
+        " (" + (s.age < 90 ? Math.round(s.age) + " s" : Math.round(s.age / 60) + " min") + " ago" +
+        (s.note ? "; " + s.note : "") + ")" +
+        ((s.paths || []).length ? ". Planned way of the hand: green down to the piece, orange to the bin, grey away" : ""))
+        .join(" · "));
+    }
+  } catch (e) { /* (the server is starting again) */ }
+  setTimeout(pollObjects, 2000);
+}
+
+function showState(s) {
+  if (s.battery) showBattery(s.battery);
+  if (s.world && s.world.correction) odomCorrection = s.world.correction;
+  if (window.obotArm && s.q) text("arm-note", window.obotArm.setJoints(info.joints, s.q, s.q_cmd, s.joints.map((j) => j.mode)));
+  showMarker(s);
+  showSliders(s);
+  if (window.obotModel && s.q) window.obotModel.setJoints(info.joints, s.q, s.odom ? inMap(s.odom) : s.odom);
+  if (window.obotModel && window.obotModel.world && s.world) {
+    window.obotModel.world.setCameras(s.world.cameras);
+    const leveled = Object.entries(s.world.leveled || {}).map(([name, r]) => name + ": " + (r.error ? r.error :
+      "xyz = [" + r.xyz.join(", ") + "], rpy = [" + r.rpy.join(", ") + "] (put these in the configuration to keep them)"));
+    const m = s.world.match || {};
+    const seen = !("scan" in m) ? "" : m.used ? "cameras agree with the map (" + Math.round(m.share * 100) + " % of the view)" :
+      m.share === undefined ? "cameras: nothing known in view" : "cameras: view not matched";
+    text("world-note", [navNote(), s.world.paused ? "paused while the arm works" : "", s.world.note, s.world.voxels.toLocaleString() + " map cells, " + fmt(s.world.update_ms, 0) + " ms per update", seen,
+                        s.world.error ? "error: " + s.world.error : "", ...leveled].filter(Boolean).join(" · "));
+  }
+  if (s.nav !== undefined) showNav(s.nav);
+  if (s.odom) { plan.pose = inMap(s.odom); drawPlan(); }
+  if (s.status) {
+    text("operator", (s.status.homing ? s.status.homing + "  " : "") + (s.status.cartesian ? "moving the hand (X: joints)" +
+                      (s.status.sideways ? ", sideways: " + s.status.sideways + " (RB changes)" : "") + "  " : "") +
+         (s.status.operator ? "operator: " + s.status.operator + (s.status.moving ? " (moving)" : "") : ""));
+    const banner = $("banner");
+    const problem = s.status.robot !== "connected" ? "Robot daemon: " + s.status.robot : "";
+    banner.style.display = problem ? "block" : "none";
+    banner.textContent = problem;
+    if (problem) { const m = $("mode"); m.textContent = "no robot"; m.className = "pill init"; }
+  }
+  if (!s.mode) return;
+  const mode = $("mode");
+  mode.textContent = s.mode;
+  mode.className = "pill " + s.mode;
+  text("faults", s.faults.join(", "));
+  text("warnings", s.warnings.join(", "));
+  const group = s.status ? s.status.group : 0;
+  const selected = s.status && s.status.cartesian ? [] : info.arm_joints.slice(group * 4, group * 4 + 4);
+  s.q.forEach((q, i) => {
+    const row = $("joint-" + i);
+    if (!row) return;
+    row.className = selected.includes(i) ? "selected" : "";
+    const j = s.joints[i];
+    row.cells[0].textContent = j.name + (j.faults.length ? "  " + j.faults.join(", ") : "");
+    row.cells[0].classList.toggle("bad", j.faults.length > 0);
+    row.cells[1].textContent = fmt(q, 3);
+    row.cells[2].textContent = fmt(s.tau[i], 1);
+    row.cells[3].textContent = fmt(s.temperature[i], 0);
+    const marker = row.querySelector(".range:not(.wheel) i");
+    if (marker && q !== null) {
+      const span = info.q_max[i] - info.q_min[i];
+      marker.style.left = Math.max(0, Math.min(100, (q - info.q_min[i]) / span * 100)) + "%";
+    }
+  });
+  text("base", fmt(s.base_v) + " m/s, " + fmt(s.base_omega) + " rad/s");
+  const where = inMap(s.odom), shift = Math.hypot(odomCorrection[0], odomCorrection[1]);
+  text("odom", "x " + fmt(where[0]) + "  y " + fmt(where[1]) + "  yaw " + fmt(where[2] * 180 / Math.PI, 0) + "°" +
+    (shift > 0.005 || Math.abs(odomCorrection[2]) > 0.002 ? "  (wheels corrected by " + fmt(shift) + " m, " +
+      fmt(odomCorrection[2] * 180 / Math.PI, 1) + "°)" : ""));
+  const volts = s.battery_voltages || [];
+  text("voltage", volts.length ? fmt(Math.min(...volts), 1) + " V" : "-");
+  text("loop", "late " + fmt(s.wake_latency_us, 0) + " µs, cycle " + fmt(s.exec_us, 0) + " µs, overruns " + s.overruns);
+  text("age", s.command_age_ms === null ? "no command yet" : fmt(s.command_age_ms, 0) + " ms");
+  for (const [name, cam] of Object.entries(s.cameras || {})) {
+    const caption = $("cam-" + name);
+    if (caption) caption.textContent = name + (cam.error ? ": " + cam.error : cam.fps ? " · " + fmt(cam.fps, 0) + " fps" : "");
+  }
+}
+
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws" + query);
+  ws.onopen = () => { wsOpenSince = Date.now(); if (window.obotPlots) window.obotPlots.resubscribe(); };
+  ws.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type === "info") showInfo(message);
+    else if (message.type === "state") showState(message);
+    else if (message.type === "wheels") { wheelError = message.error || ""; showSliders(armState); }
+    else if (message.type === "arm") {
+      if (slideAsked) { slideError = message.error || ""; if (slideError) slideWanted = {}; } else markerError = message.error || "";
+      if (armState) { showMarker(armState); showSliders(armState); }
+    }
+    else if (message.type === "plot" && window.obotPlots) window.obotPlots.addBatch(message);
+  };
+  ws.onclose = () => {
+    $("banner").style.display = "block";
+    $("banner").textContent = "Connection to the robot lost. Reconnecting...";
+    setTimeout(connect, 1000);
+  };
+}
+
+function send(message) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
+
+document.querySelectorAll("button[data-request]").forEach((button) => {
+  button.addEventListener("click", () => send({ type: "request", request: button.dataset.request }));
+});
+
+// --- the arm to where a marker is dragged -----------------------------------------------------
+let armState = null, markerError = "", markerSent = 0, markerFresh = true;   // (fresh: dragged since it was last gone to)
+const armGoing = (s) => !!(s.status && (s.status.arm || "").startsWith("on its way"));
+function markerGo() {
+  const goal = window.obotArm.marker.check();      // (the arm may have moved since the marker was)
+  if (!goal || goal.problem) return;
+  markerSent = performance.now();
+  markerFresh = slideAsked = false;
+  send({ type: "arm", action: "goto", q: goal.q, speed: parseFloat($("marker-speed").value) });
+}
+function markerMoved(dragging) {
+  if (dragging) { markerError = ""; markerFresh = true; }
+  if (armState) showMarker(armState);
+  const goal = window.obotArm.marker.goal;
+  if (!$("marker-follow").checked || goal.problem || !armState || armState.mode !== "active") return;
+  if (dragging && performance.now() - markerSent > 100) {
+    markerSent = performance.now();
+    slideAsked = false;
+    send({ type: "arm", action: "goto", q: goal.q, speed: parseFloat($("marker-speed").value) });
+  }
+}
+function showMarker(s) {
+  armState = s;
+  const marker = window.obotArm && window.obotArm.marker;
+  if (!marker || !marker.on) return;
+  const goal = marker.goal, active = s.mode === "active", going = armGoing(s);
+  $("marker-go").disabled = !active || !!goal.problem || marker.dragging;
+  $("marker-stop").disabled = !going;
+  const [x, y, z] = marker.place.map((v) => (v * 100).toFixed(1));
+  const note = $("marker-note");
+  note.className = goal.problem || markerError ? "bad" : "muted";
+  note.textContent = [
+    goal.problem ? "The arm cannot go there: " + goal.problem : "Hand to " + x + " cm ahead, " + y.replace("-", "") + " cm " + (y < 0 ? "right" : "left") + ", " + z + " cm up",
+    !goal.problem && !marker.turns ? "this arm cannot turn its hand quite like that (" + (goal.askew * 180 / Math.PI).toFixed(0) + "° off)" : "",
+    markerError ? "not moving: " + markerError : active ? (going || !markerFresh) && s.status.arm || "" : "enable the robot to move it",
+  ].filter(Boolean).join(" · ");
+}
+$("marker-on").addEventListener("click", () => {
+  const marker = window.obotArm.marker;
+  marker.on = !marker.on;
+  if (!marker.on) send({ type: "arm", action: "stop" });
+  $("marker-on").textContent = marker.on ? "Hide the marker" : "Move by marker";
+  $("marker-tools").style.display = marker.on ? "" : "none";
+  if (armState) showMarker(armState);
+});
+$("marker-go").addEventListener("click", markerGo);
+$("marker-stop").addEventListener("click", () => send({ type: "arm", action: "stop" }));
+$("marker-reset").addEventListener("click", () => window.obotArm.marker.reset());
+$("marker-axes").addEventListener("click", () => {
+  const marker = window.obotArm.marker;
+  marker.alongHand = !marker.alongHand;
+  $("marker-axes").textContent = marker.alongHand ? "Arrows: hand" : "Arrows: robot";
+});
+// Followed while dragged, the arm gets the last of it when the marker is let go of.
+window.addEventListener("pointerup", () => {
+  const marker = window.obotArm && window.obotArm.marker;
+  if (marker && marker.on && $("marker-follow").checked && marker.dragging) setTimeout(markerGo, 0);
+}, true);
+
+// --- the arm's joints by sliding them -------------------------------------------------------
+// What is asked for is kept until the arm is there, for all joints: one slid while another is still
+// on its way does not leave that one where it is.
+let slideWanted = {}, slideHeld = null, slideDue = false, slideSent = 0, slideError = "", slideBlocked = "", slideAsked = false;
+const sliding = () => $("joints").classList.contains("sliding");
+const toldAngle = (s, i) => ["position", "impedance"].includes(s.joints[i].mode) && s.q_cmd[i] !== null ? s.q_cmd[i] : s.q[i];
+function slider(bar, i) {
+  const name = info.joints[i];
+  bar.classList.add("slide");
+  bar.addEventListener("pointerdown", (e) => {
+    if (!sliding() || e.button !== 0 || slideHeld || !armState || armState.mode !== "active") return;
+    const from = slideWanted[name] ?? toldAngle(armState, i);
+    if (from === null) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    slideHeld = { id: e.pointerId, x: e.clientX, from };
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!slideHeld || slideHeld.id !== e.pointerId || !bar.hasPointerCapture(e.pointerId)) return;
+    const span = info.q_max[i] - info.q_min[i];
+    const to = slideHeld.from + (e.clientX - slideHeld.x) / bar.clientWidth * span;
+    if (e.clientX === slideHeld.x && !(name in slideWanted)) return;
+    slideWanted[name] = Math.max(info.q_min[i], Math.min(info.q_max[i], to));
+    slideDue = true;
+    slideError = "";
+    showSliders(armState);
+  });
+  for (const over of ["pointerup", "pointercancel", "lostpointercapture"]) bar.addEventListener(over, (e) => {
+    if (!slideHeld || slideHeld.id !== e.pointerId) return;
+    slideHeld = null;
+    if (slideDue) slideSent = 0;                   // (the last of it goes at once)
+    showSliders(armState);
+    if (slideBlocked) delete slideWanted[name];    // back to where the arm is
+  });
+}
+// The wheels' sliders are speeds, 0 in the middle: held, they are said again and again (the robot
+// stops the wheels when it hears nothing), and let go of they go back to 0.
+let wheelHeld = null, wheelError = "";
+function wheelSlider(bar, i) {
+  bar.classList.add("slide");
+  bar.addEventListener("pointerdown", (e) => {
+    if (!sliding() || e.button !== 0 || wheelHeld || !armState || armState.mode !== "active") return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    wheelError = "";
+    wheelHeld = { id: e.pointerId, i, x: e.clientX, speed: 0, timer: setInterval(wheelSay, 80) };
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!wheelHeld || wheelHeld.id !== e.pointerId) return;
+    const part = (e.clientX - wheelHeld.x) / (bar.clientWidth / 2);
+    // (a few pixels round the middle are 0, so that 0 is found again without letting go)
+    wheelHeld.speed = Math.abs(e.clientX - wheelHeld.x) < 5 ? 0 : Math.max(-1, Math.min(1, part)) * info.wheels.most;
+    showSliders(armState);
+  });
+  for (const over of ["pointerup", "pointercancel", "lostpointercapture"]) bar.addEventListener(over, (e) => {
+    if (wheelHeld && wheelHeld.id === e.pointerId) wheelLetGo();
+  });
+}
+function wheelSpeeds() {                            // [left, right], rad/s
+  if (!wheelHeld) return [0, 0];
+  const other = wheelHeld.speed * parseFloat($("wheels-how").value);
+  return wheelHeld.i === info.wheels.left ? [wheelHeld.speed, other] : [other, wheelHeld.speed];
+}
+function wheelSay() {
+  const [left, right] = wheelSpeeds();
+  send({ type: "wheels", left, right });
+}
+function wheelLetGo() {
+  if (!wheelHeld) return;
+  clearInterval(wheelHeld.timer);
+  wheelHeld = null;
+  wheelSay();
+  showSliders(armState);
+}
+window.addEventListener("blur", wheelLetGo);
+document.addEventListener("visibilitychange", () => { if (document.hidden) wheelLetGo(); });
+
+function slideGo(s) {
+  slideDue = false;
+  const arm = window.obotArm && window.obotArm.solver;
+  if (arm) {
+    const now = Object.fromEntries(info.joints.map((name, i) => [name, toldAngle(s, i) || 0]));
+    slideBlocked = arm.inTheWay(now, { ...now, ...slideWanted });
+    if (slideBlocked) return;
+  }
+  slideSent = performance.now();
+  slideAsked = true;
+  send({ type: "arm", action: "goto", q: slideWanted, speed: parseFloat($("slide-speed").value) });
+}
+function showSliders(s) {
+  if (!sliding() || !s || !s.q) return;
+  const active = s.mode === "active", going = armGoing(s);
+  if (!active) { slideWanted = {}; slideDue = false; slideBlocked = ""; wheelLetGo(); }
+  if (slideDue && performance.now() - slideSent > 100) slideGo(s);
+  else if (!slideHeld && !slideDue && !going && performance.now() - slideSent > 500) slideWanted = {};
+  $("joints").classList.toggle("off", !active);
+  $("slide-stop").disabled = !going && !wheelHeld;
+  info.arm_joints.forEach((i) => {
+    const thumb = document.querySelector("#joint-" + i + " .range.slide b");
+    const to = slideWanted[info.joints[i]] ?? toldAngle(s, i);
+    if (thumb && to !== null) thumb.style.left = Math.max(0, Math.min(100, (to - info.q_min[i]) / (info.q_max[i] - info.q_min[i]) * 100)) + "%";
+  });
+  const speeds = wheelSpeeds();
+  if (info.wheels) [info.wheels.left, info.wheels.right].forEach((i, k) => {
+    const bar = document.querySelector("#joint-" + i + " .range.wheel"), at = (v) => 50 + 50 * Math.max(-1, Math.min(1, v / info.wheels.most)) + "%";
+    if (!bar) return;
+    bar.querySelector("b").style.left = at(speeds[k]);
+    bar.querySelector("i").style.left = at(s.qd && s.qd[i] !== null ? s.qd[i] : 0);
+  });
+  const note = $("slide-note");
+  note.className = slideError || slideBlocked || wheelError ? "bad" : "muted";
+  note.textContent = wheelError ? "wheels not moving: " + wheelError
+    : wheelHeld ? "wheels: left " + fmt(speeds[0] * info.wheels.radius) + " m/s, right " + fmt(speeds[1] * info.wheels.radius) + " m/s; let go to stop"
+    : slideBlocked ? "The arm stays: " + slideBlocked + " is in the way" : slideError ? "not moving: " + slideError
+    : !active ? "enable the robot to move it" : slideAsked && s.status.arm ? s.status.arm : "slide a joint and the arm follows";
+}
+$("slide-on").addEventListener("click", () => {
+  const on = $("joints").classList.toggle("sliding");
+  if (!on && armState && armGoing(armState) && slideAsked) send({ type: "arm", action: "stop" });
+  slideWanted = {}; slideDue = false; slideError = slideBlocked = wheelError = "";
+  wheelLetGo();
+  $("slide-on").textContent = on ? "Done sliding" : "Move by sliding";
+  $("slide-tools").style.display = on ? "" : "none";
+  showSliders(armState);
+});
+$("slide-stop").addEventListener("click", () => { slideWanted = {}; slideDue = false; send({ type: "arm", action: "stop" }); });
+
+// --- driving to a place clicked on the floor --------------------------------------------------
+let navArmed = false, navLast = null;
+function showNav(nav) {
+  navLast = nav;
+  if (window.obotModel && window.obotModel.setNav) window.obotModel.setNav(nav);
+  $("nav-stop").disabled = !nav || !(nav.exploring || ["planning", "driving", "looking", "backing", "moving"].includes(nav.state));
+  $("nav-explore").classList.toggle("active", !!(nav && nav.exploring));
+}
+function navNote() {
+  if (navArmed) return "click a place on the floor to drive there";
+  if (!navLast || navLast.state === "idle") return navLast && navLast.note ? navLast.note : "";
+  const what = { planning: "finding a way", driving: "driving there", looking: "looking around", backing: "backing up", moving: "moving by the wheels", arrived: "arrived",
+                 failed: "did not get there" }[navLast.state] || navLast.state;
+  if (navLast.exploring) return "mapping by itself: " + (navLast.note.replace(/^mapping: /, "") || what);
+  if (navLast.state === "arrived" && navLast.note) return navLast.note;
+  return what + (navLast.note ? ": " + navLast.note : "");
+}
+function armNav(on) {
+  navArmed = on;
+  $("nav-goto").classList.toggle("active", on);
+  $("plan").classList.toggle("armed", on);
+  if (window.obotModel && window.obotModel.onFloorClick) {
+    window.obotModel.onFloorClick(on ? (x, y) => { send({ type: "nav", action: "goto", x, y }); armNav(false); } : null);
+  }
+}
+$("nav-goto").addEventListener("click", () => armNav(!navArmed));
+
+// --- the map from above --------------------------------------------------------------------
+// Fetched once a second (see WorldView.grid for the layout); the robot, its way and where it
+// is going are drawn over it with every state.
+// zoom: 1 shows the whole map; centre: the map square in the middle of the view (null: the map's middle)
+const plan = { grid: null, picture: document.createElement("canvas"), pose: null, view: null, busy: false,
+               zoom: 1, centre: null };
+window.obotPlan = plan;
+async function pollPlan() {
+  if (plan.busy || document.hidden) return;
+  plan.busy = true;
+  try {
+    const response = await fetch("/api/grid" + location.search);
+    if (!response.ok) return;
+    const buffer = await response.arrayBuffer(), head = new DataView(buffer);
+    if (head.getUint32(0, true) !== 0x3147424F) return;
+    const grid = { i0: head.getInt32(4, true), j0: head.getInt32(8, true), width: head.getUint32(12, true),
+                   height: head.getUint32(16, true), cell: head.getFloat32(20, true) };
+    $("plan-section").style.display = "";
+    if (!grid.width || !grid.height) return;
+    const cells = new Uint8Array(buffer, 24), style = getComputedStyle(document.documentElement);
+    const shade = (name, alpha) => {
+      const probe = document.createElement("canvas").getContext("2d");
+      probe.fillStyle = style.getPropertyValue(name).trim() || "#888";
+      probe.fillRect(0, 0, 1, 1);
+      const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+      return [r, g, b, alpha];
+    };
+    // not seen, free floor, something there, free but too close, something remembered to be there
+    const colours = [[0, 0, 0, 0], shade("--panel", 255), shade("--ink", 235), shade("--muted", 70), shade("--ink", 130)];
+    plan.picture.width = grid.width;
+    plan.picture.height = grid.height;
+    const context = plan.picture.getContext("2d"), image = context.createImageData(grid.width, grid.height);
+    for (let j = 0; j < grid.height; j++) {
+      const row = (grid.height - 1 - j) * grid.width * 4;      // y up on the page
+      for (let i = 0; i < grid.width; i++) image.data.set(colours[cells[j * grid.width + i]] || colours[0], row + i * 4);
+    }
+    context.putImageData(image, 0, 0);
+    plan.grid = grid;
+    if (window.obotModel && window.obotModel.world) window.obotModel.world.setFloorPlan(plan.picture, grid);
+    drawPlan();
+  } catch (e) { /* the next second will do */ } finally { plan.busy = false; }
+}
+function drawPlan() {
+  const canvas = $("plan"), grid = plan.grid;
+  if (!grid || !canvas.clientWidth) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * ratio;
+  canvas.height = canvas.clientHeight * ratio;
+  const context = canvas.getContext("2d");
+  const scale = Math.min(canvas.width / grid.width, canvas.height / grid.height) * plan.zoom;
+  // (the centre is in squares counted from the map's origin, so it stays put when the map grows)
+  const centre = plan.centre || [grid.i0 + grid.width / 2, grid.j0 + grid.height / 2];
+  const left = canvas.width / 2 - (centre[0] - grid.i0) * scale;
+  const top = canvas.height / 2 - (grid.height - (centre[1] - grid.j0)) * scale;
+  // metres on the map <-> pixels of the canvas
+  const px = (x, y) => [left + (x / grid.cell - grid.i0) * scale, top + (grid.height - (y / grid.cell - grid.j0)) * scale];
+  plan.view = { scale, left, top, ratio, centre };
+  context.imageSmoothingEnabled = false;
+  context.drawImage(plan.picture, left, top, grid.width * scale, grid.height * scale);
+  if (labels && labels.squares.length) {      // what the network says the things are, in its colours
+    context.globalAlpha = 0.85;
+    for (const [i, j, kind] of labels.squares) {
+      context.fillStyle = "rgb(" + (labels.colours[kind] || [128, 128, 128]).join(",") + ")";
+      context.fillRect(left + (i - grid.i0) * scale, top + (grid.height - 1 - (j - grid.j0)) * scale,
+                       Math.ceil(scale), Math.ceil(scale));
+    }
+    context.globalAlpha = 1;
+  }
+  const style = getComputedStyle(document.documentElement);
+  const ok = style.getPropertyValue("--ok").trim() || "#2f9e44", accent = style.getPropertyValue("--accent").trim() || "#36c";
+  if (navLast && navLast.goal && ["planning", "driving", "looking"].includes(navLast.state)) {
+    context.strokeStyle = ok;
+    context.lineWidth = 2 * ratio;
+    context.beginPath();
+    if (plan.pose) context.moveTo(...px(plan.pose[0], plan.pose[1]));
+    for (const [x, y] of navLast.path) context.lineTo(...px(x, y));
+    context.stroke();
+    context.beginPath();
+    context.arc(...px(navLast.goal[0], navLast.goal[1]), 6 * ratio, 0, 2 * Math.PI);
+    context.stroke();
+  }
+  if (plan.pose) {
+    // the robot, to scale: its model from above with the arm as it is now, over a nose in front
+    const [x, y, yaw] = plan.pose, c = Math.cos(yaw), s = Math.sin(yaw);
+    const model = window.obotModel && window.obotModel.top, metre = scale / grid.cell;
+    const drawn = model && model.ready && metre * 0.45 > 12 * ratio;
+    // (without a model, or too small to make it out: the base's outline, 0.45 m wide, the wheel axis
+    // 0.16 m behind the front)
+    const shape = drawn ? [[0.30, 0], [0.23, 0.05], [0.23, -0.05]]
+                        : [[0.22, 0], [0.10, 0.22], [-0.34, 0.22], [-0.34, -0.22], [0.10, -0.22]];
+    plan.model = drawn;
+    const corner = (fx, fy) => px(x + c * fx - s * fy, y + s * fx + c * fy);
+    context.fillStyle = accent;
+    context.beginPath();
+    shape.forEach(([fx, fy], k) => {
+      const [u, v] = corner(fx, fy);
+      if (k) context.lineTo(u, v); else context.moveTo(u, v);
+    });
+    context.closePath();
+    context.fill();
+    if (drawn) {
+      context.save();
+      context.translate(...px(x, y));
+      context.rotate(-yaw);
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
+      context.shadowColor = accent;             // an edge, so that it stands out from the map
+      context.shadowBlur = 5 * ratio;
+      const half = model.half * metre;
+      for (let k = 0; k < 2; k++) context.drawImage(model.canvas, -half, -half, 2 * half, 2 * half);
+      context.restore();
+    }
+  }
+}
+// Zoom with the wheel (or two fingers) about where the pointer is, drag to move, double click
+// for the whole map again. A click without dragging, with "Drive to a click" on, sets the goal.
+function planSquare(clientX, clientY) {      // which map square (not whole) a place on the page is
+  const box = $("plan").getBoundingClientRect(), { scale, left, top, ratio } = plan.view, grid = plan.grid;
+  return [((clientX - box.left) * ratio - left) / scale + grid.i0,
+          grid.height - ((clientY - box.top) * ratio - top) / scale + grid.j0];
+}
+function planZoom(factor, clientX, clientY) {
+  if (!plan.grid || !plan.view) return;
+  const under = planSquare(clientX, clientY), before = plan.zoom;
+  plan.zoom = Math.max(1, Math.min(40, plan.zoom * factor));
+  const k = before / plan.zoom, c = plan.view.centre;        // what was under the pointer stays there
+  plan.centre = plan.zoom === 1 ? null : [under[0] + (c[0] - under[0]) * k, under[1] + (c[1] - under[1]) * k];
+  drawPlan();
+}
+const planTouch = new Map();
+let planDrag = null;
+$("plan").addEventListener("wheel", (e) => {
+  e.preventDefault();
+  planZoom(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+}, { passive: false });
+$("plan").addEventListener("pointerdown", (e) => {
+  $("plan").setPointerCapture(e.pointerId);
+  planTouch.set(e.pointerId, [e.clientX, e.clientY]);
+  planDrag = { from: [e.clientX, e.clientY], moved: 0 };
+});
+$("plan").addEventListener("pointermove", (e) => {
+  const last = planTouch.get(e.pointerId);
+  if (!last || !plan.view) return;
+  if (planTouch.size === 2) {                                // two fingers: their distance is the zoom
+    const [other] = [...planTouch].filter(([id]) => id !== e.pointerId).map(([, p]) => p);
+    const was = Math.hypot(last[0] - other[0], last[1] - other[1]);
+    const now = Math.hypot(e.clientX - other[0], e.clientY - other[1]);
+    if (was > 1) planZoom(now / was, (e.clientX + other[0]) / 2, (e.clientY + other[1]) / 2);
+  } else if (planDrag) {
+    planDrag.moved += Math.hypot(e.clientX - last[0], e.clientY - last[1]);
+    if (planDrag.moved > 4 && plan.zoom > 1) {
+      const per = plan.view.ratio / plan.view.scale, c = plan.view.centre;
+      plan.centre = [c[0] - (e.clientX - last[0]) * per, c[1] + (e.clientY - last[1]) * per];
+      drawPlan();
+    }
+  }
+  planTouch.set(e.pointerId, [e.clientX, e.clientY]);
+});
+const planRelease = (e) => {
+  const click = planTouch.size === 1 && planDrag && planDrag.moved <= 4 && e.type === "pointerup";
+  planTouch.delete(e.pointerId);
+  planDrag = null;
+  if (!click || !navArmed || !plan.grid || !plan.view) return;
+  const [i, j] = planSquare(e.clientX, e.clientY);
+  send({ type: "nav", action: "goto", x: i * plan.grid.cell, y: j * plan.grid.cell });
+  armNav(false);
+};
+$("plan").addEventListener("pointerup", planRelease);
+$("plan").addEventListener("pointercancel", planRelease);
+$("plan").addEventListener("dblclick", () => { plan.zoom = 1; plan.centre = null; drawPlan(); });
+setInterval(pollPlan, 1000);
+
+// What a network on the robot's GPU says is in the colour camera's picture (if one runs):
+// laid over that picture, one translucent square for each part the network speaks of, and
+// on the map from above, the squares it has seen things of a kind standing in.
+let labels = null;
+async function pollLabels() {
+  if (!info.labels || pollLabels.busy) return;
+  pollLabels.busy = true;
+  try {
+    const response = await fetch("/api/labels" + location.search);
+    if (!response.ok) return;
+    labels = await response.json();
+    const swatch = (kind) => `<span class="swatch" style="background:rgb(${(labels.colours[kind] || [128, 128, 128]).join(",")})"></span>`
+      + labels.names[kind].split("/")[0];
+    const figure = [...document.querySelectorAll("#cameras figure")]
+      .find((f) => f.querySelector("img") && f.querySelector("img").alt === labels.camera + " camera");
+    if (figure && labels.columns && labels.said.length === labels.columns * labels.rows) {
+      let canvas = figure.querySelector("canvas.labels"), note = figure.querySelector(".labels-note");
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        canvas.className = "labels";
+        note = document.createElement("div");
+        note.className = "muted labels-note";
+        figure.append(canvas, note);
+      }
+      canvas.style.visibility = labels.paused ? "hidden" : "";   // (paused: what it said is of an old picture)
+      canvas.width = labels.columns;
+      canvas.height = labels.rows;
+      const context = canvas.getContext("2d"), image = context.createImageData(labels.columns, labels.rows);
+      const area = new Map();
+      labels.said.forEach((kind, k) => {
+        image.data.set([...(labels.colours[kind] || [128, 128, 128]), labels.sure[k] >= 128 ? 255 : 90], k * 4);
+        area.set(kind, (area.get(kind) || 0) + 1);
+      });
+      context.putImageData(image, 0, 0);
+      const most = [...area.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+      note.innerHTML = labels.paused ? "The network pauses while the arm works" : "The network sees:" + most.map(([kind, n]) =>
+        swatch(kind) + " " + Math.round(100 * n / labels.said.length) + " %").join("") + ` (${labels.ms} ms)`;
+    }
+    const kinds = [...new Set(labels.squares.map((square) => square[2]))].sort((a, b) => a - b);
+    $("plan-labels").style.display = kinds.length ? "" : "none";
+    $("plan-labels").innerHTML = "On the map, by what the network says they are:" + kinds.map(swatch).join("");
+    drawPlan();
+  } catch (e) { /* the next second will do */ } finally { pollLabels.busy = false; }
+}
+setInterval(pollLabels, 1000);
+new ResizeObserver(drawPlan).observe($("plan"));
+$("nav-look").addEventListener("click", () => send({ type: "nav", action: "look" }));
+$("nav-explore").addEventListener("click", () => {
+  armNav(false);
+  send({ type: "nav", action: "explore", radius: Math.max(1, Math.min(15, parseFloat($("nav-radius").value) || 4)) });
+});
+$("nav-stop").addEventListener("click", () => { armNav(false); send({ type: "nav", action: "cancel" }); });
+
+$("world-clear").addEventListener("click", () => send({ type: "world", action: "clear" }));
+$("world-level").addEventListener("click", () => send({ type: "world", action: "level" }));
+$("world-colour").addEventListener("click", () => {
+  const world = window.obotModel && window.obotModel.world;
+  if (!world) return;
+  world.colourByHeight(!world.byHeight);
+  $("world-colour").textContent = world.byHeight ? "Colour: height" : "Colour: camera";
+});
+
+// --- input: a real gamepad if there is one, otherwise the keyboard --------------------------
+const keys = new Set();
+const moveKeys = ["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"];
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space") send({ type: "request", request: "disable" });
+  keys.add(e.code);
+  if (moveKeys.includes(e.code)) e.preventDefault();
+});
+window.addEventListener("keyup", (e) => keys.delete(e.code));
+window.addEventListener("blur", () => keys.clear());   // a hidden page must not keep driving
+
+// "Arm home" on the page, held down, is the controller's LB and A.
+let armHome = false;
+$("arm-home").addEventListener("pointerdown", (e) => { $("arm-home").setPointerCapture(e.pointerId); armHome = true; });
+for (const over of ["pointerup", "pointercancel", "lostpointercapture"]) $("arm-home").addEventListener(over, () => { armHome = false; });
+window.addEventListener("blur", () => { armHome = false; });
+
+function keyboardPad() {
+  const axes = [0, 0, 0, 0];
+  const buttons = new Array(17).fill(0);
+  const shift = keys.has("ShiftLeft") || keys.has("ShiftRight");
+  if (!shift && !armHome) return null;
+  buttons[4] = 1;
+  buttons[0] = armHome || keys.has("KeyH") ? 1 : 0;
+  if (armHome) return { axes, buttons };
+  axes[1] = (keys.has("KeyS") ? 1 : 0) - (keys.has("KeyW") ? 1 : 0);
+  axes[0] = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
+  axes[3] = (keys.has("ArrowDown") ? 1 : 0) - (keys.has("ArrowUp") ? 1 : 0);
+  axes[2] = (keys.has("ArrowRight") ? 1 : 0) - (keys.has("ArrowLeft") ? 1 : 0);
+  return { axes, buttons };
+}
+
+function gamepad() {
+  for (const pad of navigator.getGamepads ? navigator.getGamepads() : []) {
+    if (pad && pad.connected && pad.mapping === "standard") return pad;
+  }
+  return null;
+}
+
+let sentNeutral = true;
+setInterval(() => {
+  const pad = document.hidden || armHome ? null : gamepad();
+  let state = null;
+  if (pad) {
+    state = { axes: Array.from(pad.axes).slice(0, 4), buttons: pad.buttons.map((b) => b.value) };
+    text("pad", pad.id);
+  } else {
+    state = document.hidden ? null : keyboardPad();
+    text("pad", armHome ? "Arm home" : state ? "Keyboard" : "No controller. Connect one and press any button, or use the keyboard.");
+  }
+  // Send while there is input, and one neutral message when it ends.
+  if (state) { send({ type: "gamepad", ...state }); sentNeutral = false; }
+  else if (!sentNeutral) { send({ type: "gamepad", axes: [0, 0, 0, 0], buttons: [] }); sentNeutral = true; }
+}, 25);
+
+import("/static/plots.js").then((m) => {
+  window.obotPlots = m.createPlots($("plots"), send);
+  if (info.plot_signals) window.obotPlots.setCatalogue(info.plot_signals, info.plot_rates || []);
+}).catch((e) => { $("plots").textContent = "Plots unavailable: " + e; });
+
+connect();
+</script>
+</body>
+</html>
