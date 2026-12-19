@@ -3,7 +3,7 @@
     python aim.py "FRONT*.jpg" [--thin 0.006] [--out PICTURE.jpg]
 
 The Lego sorter's eyes (ml/lego find.py, good to about 3 mm) find the pieces; a sweep can take one
-that lies free, is thin, no wider than the jaws open, and has a side square to the arm to 0.3 rad:
+that lies free, is thin, no wider than the jaws open, and has a side square to the arm to 0.45 rad:
 the wrist roll stays at 0, so the jaws shut along the line from the pan axis. The goal is in arm.py's
 terms, as the policy wants it: the place for which the real tips (real.Arm, which knows that they
 are 7 mm to the side and where the arm stands) come together around the piece. Prints JSON, the
@@ -22,7 +22,7 @@ import numpy as np
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "lego")]
 import arm as armlib  # noqa: E402
 
-TURN = 0.3  # rad off square, as trained (sim.PickEnv)
+TURN = 0.45  # rad off square: the jaws turn a plate square as they shut (in sim.PickEnv 0.3 was the most)
 RADIUS = (0.155, 0.245)  # m from the pan axis, a little more than trained
 PAN = (-1.3, 0.5)
 WIDE = (0.008, 0.034)  # m
