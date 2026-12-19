@@ -60,6 +60,23 @@ def find_floor(go: Runner, arm, xy, floor: float, opening: float) -> float:
     return heights[-2]
 
 
+def show_and_return(r, arm, floor: float) -> None:
+    go = Runner(r, JOINTS, tether=True)
+    go.begin(dict(name="lift", start=[0.0] * 5, loose=10.0))
+    shut = go.measured()[5]
+    q0, x = go.tgt[:4].copy(), arm.fk(go.tgt[:4])
+    up = arm.ik(x + np.array([0, 0, 0.06, 0]), q0)
+    go.go([*up.tolist(), 0.0, go.tgt[5]], 0.2)
+    go.wait(2.0)
+    now = go.measured()[5]
+    # With nothing between them r1's jaws go on to about -0.2.
+    print(f"gripper at {shut:.3f} after the sweep, {now:.3f} in the air: {'something is in it' if now > -0.17 else 'empty, or very thin'}", flush=True)
+    down = arm.ik(x + np.array([0, 0, 0.008, 0]), up)
+    go.go([*down.tolist(), 0.0, go.tgt[5]], 0.2)
+    go.go([*go.tgt[:5], 0.5], 0.8)
+    go.wait(0.3)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("policy", type=Path)
@@ -70,6 +87,7 @@ def main() -> int:
     ap.add_argument("--above", type=float, default=0.06, help="m over the floor to start from")
     ap.add_argument("--floor", type=float, default=-0.238)
     ap.add_argument("--times", type=int, default=1, help="sweeps, each from the start again")
+    ap.add_argument("--grasp", action="store_true", help="hold on, lift 6 cm, wait 2 s for the camera, put it back and let go")
     ap.add_argument("--probe-only", action="store_true")
     ap.add_argument("--config", type=Path, default=here / "obot1_so101.toml")
     ap.add_argument("--shm", default="obot")
@@ -109,8 +127,10 @@ def main() -> int:
                 go.wait(0.5)
             run = subprocess.run([sys.executable, str(here / "run_policy.py"), str(a.policy), "--goal", *map(str, a.goal), "--press",
                                   str(a.press), "--open", str(a.open), "--close-time", str(a.close_time), "--floor", f"{floor:.4f}",
-                                  "--config", str(a.config), "--shm", a.shm], stdin=subprocess.DEVNULL)
+                                  "--config", str(a.config), "--shm", a.shm, *(["--grasp"] if a.grasp else [])], stdin=subprocess.DEVNULL)
             result = run.returncode
+            if a.grasp and not result:
+                show_and_return(r, arm, floor)
             if result:
                 break
     except Stopped as e:

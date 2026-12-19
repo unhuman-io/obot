@@ -50,6 +50,7 @@ except ImportError:  # running from the repository
 
 WARM = 52.0  # deg C
 BELOW = 0.012  # m under the floor (where the robot thinks it is)
+SQUEEZE = 0.12  # rad past where the jaws stand, as the Lego sorter does
 AWAY = 0.08  # m across the floor from the goal
 
 
@@ -68,6 +69,7 @@ def main():
     ap.add_argument("--floor", type=float, default=-0.238, help="sweep: the floor's height in the task frame, m")
     ap.add_argument("--config", type=Path, default=armlib.CONFIG)
     ap.add_argument("--shm", default="obot")
+    ap.add_argument("--grasp", action="store_true", help="sweep: at the end the gripper goes on squeezing what it has")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -178,22 +180,28 @@ def main():
             # half a radian ahead: first a target at the arm with no spring, only damping, until
             # obot-rtd's target is there too, then Position at the arm.
             arm_all = np.r_[led, held_idx]
+            squeeze = args.grasp and sweep and why == "done"
+            still = led[:4] if squeeze else led
             t_hold = time.monotonic() + 0.6
             while True:
                 s = robot.state()
                 here = np.array(s["q"])[arm_all]
                 cmd = robot.new_command()
                 cmd["base_mode"] = BaseMode.TWIST
-                caught_up = np.abs(np.array(s["q_cmd"])[led] - np.array(s["q"])[led]).max() < 0.03
+                caught_up = np.abs(np.array(s["q_cmd"])[still] - np.array(s["q"])[still]).max() < 0.03
                 if caught_up or time.monotonic() > t_hold:
                     cmd["joint_mode"][arm_all] = JointMode.POSITION
                     cmd["q"][arm_all] = here
+                    if squeeze:
+                        cmd["q"][g] = max(float(s["q"][g]) - SQUEEZE, armlib.GRIPPER_MIN + 0.005)
                     for _ in range(5):
                         robot.send(cmd)
                         time.sleep(0.01)
                     break
                 cmd["joint_mode"][led] = JointMode.IMPEDANCE
                 cmd["q"][led], cmd["kp"][led], cmd["kd"][led] = np.array(s["q"])[led], 0.0, 0.3
+                if squeeze:
+                    cmd["q"][g], cmd["kp"][g] = armlib.GRIPPER_MIN, armlib.KP_GRIPPER[1]
                 cmd["joint_mode"][held_idx] = JointMode.POSITION
                 cmd["q"][held_idx] = held_q
                 robot.send(cmd)
@@ -201,6 +209,8 @@ def main():
         print(why)
         if infer_ms:
             print(f"policy: {len(infer_ms)} steps, {np.median(infer_ms):.2f} ms median, {np.max(infer_ms):.2f} ms max")
+    if why != "done":
+        sys.exit(3)
 
 
 if __name__ == "__main__":
