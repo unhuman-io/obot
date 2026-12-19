@@ -3,8 +3,8 @@
     python batch.py OUT_DIR [--tries 5] [--look]
 
 Every try: pictures with the arm folded, aim.py picks the piece, trial.py --grasp on the robot picks it
-up, shows it for 2 s and puts it back. --look only says what it would go for. Enables the robot before
-the first try and disables it at the end, whatever happens; the arm must be free (ask first). It stops
+up, shows it for 2 s and puts it back. --look only says what it would go for. The robot is enabled
+only while the arm moves, and disabled at the end, whatever happens; the arm must be free (ask first). It stops
 at the first try that does not end with the arm home, and when nothing lies right. OUT_DIR/N.jpg
 shows each piece on the floor before, held up and after: whether it was picked up is for the eye,
 the gripper does not tell.
@@ -13,6 +13,7 @@ the gripper does not tell.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import subprocess
 import sys
@@ -45,9 +46,13 @@ def robot(host: str, command: str, timeout: float = 30) -> str:
     return "".join(lines)
 
 
-def picture(host: str, path: Path):
-    path.write_bytes(subprocess.run([*SSH, host, "curl -s http://localhost:8080/camera/front.jpg"], stdin=subprocess.DEVNULL,
-                                    capture_output=True, timeout=15, check=True).stdout)
+def pictures(host: str, paths: list[Path]):
+    """All in one connection: while four were made one after another obot-rtd lost the servos for a
+    moment (a fault, the arm limp; it was folded; r1, 2026-12-19)."""
+    raw = subprocess.run([*SSH, host, f"for i in $(seq {len(paths)}); do curl -s http://localhost:8080/camera/front.jpg | base64 -w0; echo; sleep 0.2; done"],
+                         stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True).stdout
+    for path, line in zip(paths, raw.split(), strict=True):
+        path.write_bytes(base64.b64decode(line))
 
 
 def main() -> int:
@@ -69,8 +74,7 @@ def main() -> int:
     log, enabled = [], False
     try:
         for n in range(1, o.tries + 1):
-            for k in range(4):
-                picture(o.host, o.out / f"{n}_P{k}.jpg")
+            pictures(o.host, [o.out / f"{n}_P{k}.jpg" for k in range(4)])
             found = aim.look(str(o.out / f"{n}_P*.jpg"), lens, net, arm, real_arm)
             good = [f for f in found if f[1] is not None]
             if not good:
@@ -80,19 +84,21 @@ def main() -> int:
             print(f"{n}: {width * 1000:.0f} mm at {p.at.round(3).tolist()}, turned {np.degrees(turn):.0f} degrees, goal {goal.round(4).tolist()}", flush=True)
             if o.look:
                 break
-            if not enabled:
-                enabled = True
-                print(robot(o.host, f"{PY} ~/lego/arm_goto.py enable").strip())
             frames = f"{o.there}/batch/{n}"
             robot(o.host, f"mkdir -p {frames} && rm -f {frames}/*.jpg")
+            enabled = True
+            print(robot(o.host, f"{PY} ~/lego/arm_goto.py enable").strip())
             camera = threading.Thread(target=robot, args=(o.host, f"cd {o.there} && {PY} frames.py batch/{n} 40", 60), daemon=True)
             camera.start()
             said = robot(o.host, f"cd {o.there} && {PY} record.py batch/{n}.npz 38 & cd {o.there} && {PY} trial.py policy --goal {goal[0]:.4f} "
                                  f"{goal[1]:.4f} --press 2.5 --open 0.6 --close-time 2.5 --grasp", 60)
             print("   " + said.strip().replace("\n", "\n   "), flush=True)
             home = any(x.startswith("home") for x in said.splitlines())
-            picture(o.host, o.out / f"{n}_after.jpg")
+            if home:  # folded: idle while pictures go back and forth
+                robot(o.host, f"{PY} ~/lego/arm_goto.py disable")
+                enabled = False
             camera.join(50)
+            pictures(o.host, [o.out / f"{n}_after.jpg"])
             subprocess.run(["rsync", "-a", "-e", "ssh -q", f"{o.host}:{o.there.replace('~/', '')}/batch/", str(o.out / "robot")], check=False)
             log.append(dict(n=n, at=p.at.tolist(), width=width, turn=turn, goal=goal.tolist(), home=home, said=said))
             (o.out / "log.json").write_text(json.dumps(log, indent=1))
