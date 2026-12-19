@@ -47,14 +47,17 @@ def goal_for(arm: armlib.Arm, real_arm, at, width: float, floor: float = -0.2426
     return g, miss
 
 
-def by_shape(mask, lens, pieces) -> list:
-    """Plates the detector passes over (a black one lying quite alone on 2026-12-18): what is not floor,
-    1 to 4 cm either way, and fills its rectangle. Taken to be a plate, 3.2 mm high."""
+def by_shape(mask, lens) -> list:
+    """Plates by their outline: what is not floor, 1 to 4 cm either way, and fills its rectangle. Taken to
+    be 3.2 mm high. The detector passes some over (a black one lying quite alone on 2026-12-18) and
+    sees others too small: of a light tile its top only, 12.6 mm of 16, for the line between the top
+    and the shaded side is floor-coloured. Such gaps are closed here first."""
     import cv2
     import find
 
     out = []
-    n, label, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8))
+    mask = cv2.morphologyEx((mask > 0).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+    n, label, stats, _ = cv2.connectedComponentsWithStats(mask)
     for k in range(1, n):
         if stats[k, cv2.CC_STAT_AREA] < 400:
             continue
@@ -64,8 +67,6 @@ def by_shape(mask, lens, pieces) -> list:
         if not (10 < min(a, b) and max(a, b) < 40) or cv2.contourArea(cv2.convexHull(flat)) < 0.8 * a * b:
             continue
         at, t = np.array([x, y]) / 1000, np.radians(turn)
-        if any(np.linalg.norm(at - q.at) < 0.012 for q in pieces):
-            continue
         c = np.array([np.cos(t), np.sin(t)])
         piece = find.Piece(at, 0.0032, 0.0, (a / 1000, b / 1000), [c, np.array([-c[1], c[0]])], True)
         rest = (mask > 0) & (label != k)
@@ -114,6 +115,20 @@ def targets(pieces, arm, real_arm, thin: float):
     return sorted(out, key=lambda x: (x[1] is None, x[3] + 5 * abs(np.linalg.norm(x[0].at - real.SHOULDER) - 0.2)))
 
 
+def look(pictures: str, lens, net, arm, real_arm, thin: float = 0.006, out: Path | None = None):
+    """targets() of what lies in the pictures."""
+    import find
+
+    pieces, view, mask = find.find(find.load(pictures), net, lens)
+    plates = by_shape(mask, lens)
+    # Of a thin piece the outline knows more than the detector; a higher one's outline is not its foot.
+    pieces = [p for p in pieces if not (p.top <= thin and any(np.linalg.norm(p.at - q.at) < 0.012 for q in plates))]
+    pieces += [q for q in plates if not any(np.linalg.norm(p.at - q.at) < 0.012 for p in pieces)]
+    if out:
+        find.draw(view, mask, lens, pieces, out)
+    return targets(pieces, arm, real_arm, thin)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pictures")
@@ -126,12 +141,7 @@ def main() -> int:
     from detect_net import Detector
 
     cam = real.camera()
-    bgr, lens = find.load(o.pictures), find.Lens(cam)
-    pieces, view, mask = find.find(bgr, Detector(o.net, "cpu"), lens)
-    pieces += by_shape(mask, lens, pieces)
-    if o.out:
-        find.draw(view, mask, lens, pieces, o.out)
-    found = targets(pieces, armlib.Arm.from_config(), real.Arm(), o.thin)
+    found = look(o.pictures, find.Lens(cam), Detector(o.net, "cpu"), armlib.Arm.from_config(), real.Arm(), o.thin, o.out)
     for p, goal, width, turn, why in found:
         print(json.dumps(dict(goal=None if goal is None else goal.round(4).tolist(), at=p.at.round(4).tolist(), width=round(width, 4),
                               high=round(p.top, 4), turned=round(turn, 3), score=round(float(p.score), 2), why=why)))
