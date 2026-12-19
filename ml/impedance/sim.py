@@ -658,9 +658,12 @@ class PickEnv(SweepEnv):
         if done:
             got = False
             if not info["fault"]:
-                z = self.data.xpos[self.plate_body][2]
                 self.lift()
-                got = self.data.xpos[self.plate_body][2] - z > 0.03
+                # Up in the air between the two jaws. (Not how far it rose in the lift: a sweep that had
+                # it 1 to 2 cm up by then, held fast, counted as having lost it.)
+                p = self.data.xpos[self.plate_body] - self.origin
+                self.jaw_forces()
+                got = all(self.grip) and p[2] - self.floor_at(p) > 0.015
             r += 60.0 * got
             info["log"]["picked"] = float(got)
         return o, r, done, info
