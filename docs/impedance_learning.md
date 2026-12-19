@@ -238,6 +238,14 @@ space policy of the same batch keeps both tips down half the time and was not tr
 `trial.py` first finds the floor: it presses down until the shoulder falls behind (-0.2426
 there). Pressed on, the printed jaws bend by some millimetres.
 
+**A thin plate between the jaws (2026-12-18, simulation).** `--task pick`: a 3.2 mm plate of 12 to
+32 mm a side, turned up to 0.3 rad and 4 mm off, then a lift that is the same for every
+policy. sweep_joint_physx_9, which never saw a plate, picks up 40 % of 300. Going on
+training with the plate did nothing (39 % after 2e7 steps, its return falling all the way).
+What helps is aim: with the plate where the hand really goes, to 3 mm, and turned by less
+than 0.1 rad, the same policy gets 58 of 100; blind, the joints' errors put the jaws beside
+it about a quarter of the time.
+
 **Found later (2026-12-18):** on MuJoCo Warp the servos' damping was missing altogether, from
 the day the measured servos went in: that, more than the floor, is why policies from there
 failed elsewhere (sweep_joint_mjwarp_7: 96 % of the closing there, 41 % in PhysX, 54 % in
