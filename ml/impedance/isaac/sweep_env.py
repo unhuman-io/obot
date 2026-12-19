@@ -182,7 +182,7 @@ class SweepEnv(DirectRLEnv):
             (q, kp, kd, tau), (gq, gkp, gkd) = self.space.command(s.meas_q[:, :4])
             z = torch.zeros(self.num_envs, 1, device=self.device)
             six = lambda a, g: torch.cat([a, z, g[:, None]], 1)  # noqa: E731
-            s.command(six(q, gq), torch.zeros(self.num_envs, 6, device=self.device), six(kp, gkp), six(kd, gkd), six(tau, z[:, 0]), self.impedance)
+            s.command(torch.cat([q, self.goal.roll[:, None], gq[:, None]], 1), torch.zeros(self.num_envs, 6, device=self.device), six(kp, gkp), six(kd, gkd), six(tau, z[:, 0]), self.impedance)
         self.sub += 1
         tau = s.step(self.believed(), self.robot.data.joint_vel.torch[:, self.joints])
         self.sat += (s.tau_out[:, :4].abs() >= s.tau_lim[:, :4] * 0.99).float().mean(1) / sim.SUBSTEPS
@@ -196,7 +196,7 @@ class SweepEnv(DirectRLEnv):
         f = self.forces = up[:, :, self.jaw_feels].mean(1)
         bad = (up[:, :, self.others_feel] > 0.01).any(2).float().mean(1)
         q = self.believed()
-        mid = (batch.jaw_tips(self.arm, q[:, :4], q[:, 5])[:, :, :2].mean(1) - g.xy).norm(dim=1)
+        mid = (batch.jaw_tips(self.arm, q[:, :4], q[:, 5], g.roll)[:, :, :2].mean(1) - g.xy).norm(dim=1)
         self.high = self.true_heights()
         high = (self.high - 0.002).clamp(min=0)
         off = (q[:, 5] - g.gripper_at(t)).abs()
@@ -268,15 +268,18 @@ class SweepEnv(DirectRLEnv):
             self._kd[ids] = (2.0 / tc)[:, None]
             self._ke[ids] = (1.0 / tc**2)[:, None]
             self._changed(ModelFlags.SHAPE_PROPERTIES)
-        pan, radius = u(-1.2, 0.4), u(0.17, 0.23)
+        pan, radius = u(-1.2, 0.4), u(*sim.SweepEnv.RADIUS)
+        roll = g.roll[ids] = u(-ref.ROLL, ref.ROLL) * (u(0, 1) > 0.15)  # some straight, as before
         psi = self.arm.turn_sign * pan
         way = torch.stack([torch.cos(psi), torch.sin(psi)], 1)
         g.xy[ids], g.force[ids], g.q_open[ids], g.q_closed[ids] = radius[:, None] * way, u(*ref.SWEEP_FORCE), u(0.4, 1.0), ref.SHUT
+        g.q_open[ids] = 0.4 + (g.q_open[ids] - 0.4) * (0.3 + 0.7 * torch.cos(roll) ** 2)  # see sim.SweepEnv
         g.t_down[ids], g.t_close[ids] = 1.0, u(*ref.SWEEP_TIME)
-        above = torch.cat([(radius[:, None] - 0.04) * way, (self.floor_z + u(0.04, 0.09))[:, None], torch.full((k, 1), -1.7, device=self.device)], 1)
-        q4 = self.arm.ik(above, torch.cat([pan[:, None], self.start_q.expand(k, -1)], 1), iters=50) + 0.05 * torch.randn(k, 4, device=self.device)
+        above = batch.sweep_pose(g.xy[ids], self.floor_z + u(0.035, 0.085), g.q_open[ids], roll)
+        near = torch.atan2(above[:, 1], above[:, 0]) / self.arm.turn_sign
+        q4 = self.arm.ik(above, torch.cat([near[:, None], self.start_q.expand(k, -1)], 1), iters=50) + 0.05 * torch.randn(k, 4, device=self.device)
         q4 = torch.minimum(torch.maximum(q4, self.arm.q_min), self.arm.q_max)
-        q = torch.cat([q4, torch.zeros(k, 1, device=self.device), g.q_open[ids][:, None]], 1)
+        q = torch.cat([q4, roll[:, None], g.q_open[ids][:, None]], 1)
         e = ids.int()
         pose = torch.zeros(k, 7, device=self.device)
         pose[:, :3] = self.scene.env_origins[ids]

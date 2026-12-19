@@ -95,6 +95,58 @@ def test_jaw_tips_are_where_the_jaws_touch():
             assert abs(t[0] - low[0]) < 0.003, (qg, t, low)
 
 
+def test_wrist_roll():
+    """jaw_tips follows the model's jaws as the wrist rolls, sweep_pose puts their middle on the point
+    and levels them where it can, and they open along the pan's bearing + roll."""
+    a = arm.Arm.from_config()
+    e = sim.SweepEnv("joint", 0)
+    for roll in (-1.5, -0.9, -0.4, 0.0, 0.5, 1.0, 1.57):
+        for qg in (-0.1, 0.3, 0.6):
+            xy = np.array([0.18, 0.06])
+            x = arm.sweep_pose(a, xy, -0.2, qg, roll)
+            q = a.ik_exact(x, np.array([0, 0.8, 0.4, 0.4]))
+            e.data.qpos[:] = 0
+            e.data.qpos[e.qadr] = np.r_[q, roll, qg]
+            mujoco.mj_forward(e.model, e.data)
+            tips = arm.jaw_tips(a, q, qg, roll)
+            assert np.abs(tips - e.true_tips()).max() < 0.0025, (roll, qg, tips - e.true_tips())
+            assert np.allclose(tips.mean(0), [*xy, -0.2], atol=1e-6)
+            if abs(roll) < 1.1 or qg < 0.5:
+                assert abs(tips[1, 2] - tips[0, 2]) < 0.003, (roll, qg, tips)
+            if qg > 0:
+                opens = tips[1] - tips[0]
+                want = np.arctan2(x[1], x[0]) + roll
+                assert abs((np.arctan2(opens[1], opens[0]) - want + np.pi) % (2 * np.pi) - np.pi) < 0.03
+
+
+def test_the_plate_lies_where_the_jaws_shut():
+    e = sim.PickEnv("joint", 1, sim.DomainRandom.exact())
+    e.TURN = e.OFF = 0.0
+    a = e.arm
+    for _ in range(20):
+        e.reset()
+        g = e.goal
+        q = a.ik_exact(arm.sweep_pose(a, g.xy, g.floor_z + 0.002, 0.3, g.roll), np.array([0, 0.8, 0.4, 0.4]))
+        if q is None:
+            continue
+        e.data.qpos[e.qadr] = np.r_[q, g.roll, 0.3]
+        mujoco.mj_forward(e.model, e.data)
+        tip = []
+        for b in e.jaws:  # the real jaws' lowest millimetre
+            v = []
+            for i in range(e.model.ngeom):
+                if e.model.geom_bodyid[i] == b and e.model.geom_contype[i]:
+                    k = e.model.geom_dataid[i]
+                    at = e.model.mesh_vertadr[k]
+                    v.append(e.model.mesh_vert[at:at + e.model.mesh_vertnum[k]] @ e.data.geom_xmat[i].reshape(3, 3).T + e.data.geom_xpos[i])
+            v = np.concatenate(v)
+            tip.append(v[v[:, 2] < v[:, 2].min() + 0.0015].mean(0))
+        assert np.linalg.norm((tip[0] + tip[1])[:2] / 2 - e.data.xpos[e.plate_body][:2]) < 0.004, g.roll
+        side = e.data.xmat[e.plate_body].reshape(3, 3)[:2, 0]
+        way = (tip[1] - tip[0])[:2]
+        assert abs(side @ way) / np.linalg.norm(way) > 0.99, g.roll
+
+
 def test_drawn_robots_differ_from_the_configured_one_and_exact_ones_do_not():
     for dr, lo, hi in ((sim.DomainRandom.exact(), 0.0, 0.002), (None, 0.004, 0.05)):
         e = sim.SweepEnv("joint", 3, dr)
@@ -102,7 +154,7 @@ def test_drawn_robots_differ_from_the_configured_one_and_exact_ones_do_not():
         for _ in range(20):
             e.reset()
             q = e.believed_q()
-            err.append(np.linalg.norm((e.true_tips() - arm.jaw_tips(e.arm, q[:4], q[5]))[:, [0, 2]], axis=1).max())
+            err.append(np.linalg.norm((e.true_tips() - arm.jaw_tips(e.arm, q[:4], q[5], e.goal.roll))[:, [0, 2]], axis=1).max())
             p = e.data.geom_xpos[e.floor] + e.data.geom_xmat[e.floor].reshape(3, 3) @ np.array([0.2, 0.1, 0]) - e.origin
             assert abs(p[2] - e.floor_at(p)) < 1e-4
         assert lo <= np.median(err) <= hi, np.median(err)

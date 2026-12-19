@@ -355,7 +355,7 @@ def observe(arm: Arm, space, q, qd, current, goal, press: bool, force_goal: floa
 
 GRIPPER = "gripper"
 SWEEP_ACTION_DIM = ACTION_DIM + 2  # and the gripper's target and stiffness
-SWEEP_OBS_DIM = 42
+SWEEP_OBS_DIM = 44
 KP_GRIPPER = (1.0, 8.0)  # N m / rad
 # N, each tip. The shoulder's friction alone is 1.6 N at the tips: lighter than that they touch or not
 # by chance, and no policy carried from one simulator to another.
@@ -372,32 +372,45 @@ FIXED_TIP = (0.006, 0.0)  # along, out from the finger tip frame, m
 JAW_PIVOT = (-0.0747, 0.0281)
 JAW_RADIUS = 0.083
 JAW_ZERO = 0.12  # the moving tip is straight ahead of its pivot with the gripper at this angle
+ROLL_AXIS = 0.0079  # m out from the finger tip frame: the line along the hand that the wrist roll turns about
+ROLL = math.pi / 2  # rad either way: the jaws then shut along any line on the floor
+LEVEL = 0.012  # m: how wide apart along the arm the tips have to be for a lean of the hand to level them
 
 
-def jaw_tips(arm: Arm, q, q_gripper: float) -> np.ndarray:
-    """(x, y, z) of the fixed and the moving jaw's tips (2, 3), task frame, wrist roll at 0."""
+def in_hand(q_gripper: float, roll: float) -> np.ndarray:
+    """(along, out, across) of the fixed and the moving jaw's tips (2, 3) in hand_frame's axes, from the
+    finger tip frame. A positive roll turns the way the jaws open from out towards minus across, which
+    with the hand down is counter-clockwise from above: they shut along the pan's bearing + roll."""
+    b, c, s = q_gripper - JAW_ZERO, math.cos(roll), math.sin(roll)
+    tips = (FIXED_TIP, (JAW_PIVOT[0] + JAW_RADIUS * math.cos(b), JAW_PIVOT[1] + JAW_RADIUS * math.sin(b)))
+    return np.array([[a, ROLL_AXIS + (o - ROLL_AXIS) * c, -(o - ROLL_AXIS) * s] for a, o in tips])
+
+
+def jaw_tips(arm: Arm, q, q_gripper: float, roll: float = 0.0) -> np.ndarray:
+    """(x, y, z) of the fixed and the moving jaw's tips (2, 3), task frame."""
     x = arm.fk(q)
     psi = arm.turn_sign * q[0]
     c, s = math.cos(x[3] + HAND_LEAN), math.sin(x[3] + HAND_LEAN)
     along, out = np.array([c, s]), np.array([-s, c])  # radial, up
-    b = q_gripper - JAW_ZERO
     tips = []
-    for a, o in (FIXED_TIP, (JAW_PIVOT[0] + JAW_RADIUS * math.cos(b), JAW_PIVOT[1] + JAW_RADIUS * math.sin(b))):
+    for a, o, w in in_hand(q_gripper, roll):
         r, z = a * along + o * out
-        tips.append([x[0] + r * math.cos(psi), x[1] + r * math.sin(psi), x[2] + z])
+        tips.append([x[0] + r * math.cos(psi) + w * math.sin(psi), x[1] + r * math.sin(psi) - w * math.cos(psi), x[2] + z])
     return np.array(tips)
 
 
-def sweep_pose(arm: Arm, xy, z: float, q_gripper: float) -> np.ndarray:
-    """The hand's (x, y, z, pitch) that has both jaw tips at height z with their middle at xy."""
-    b = q_gripper - JAW_ZERO
-    moving = np.array([JAW_PIVOT[0] + JAW_RADIUS * math.cos(b), JAW_PIVOT[1] + JAW_RADIUS * math.sin(b)])
-    along, out = moving - np.array(FIXED_TIP)
-    lean = math.atan2(-out, along)
+def sweep_pose(arm: Arm, xy, z: float, q_gripper: float, roll: float = 0.0) -> np.ndarray:
+    """The hand's (x, y, z, pitch) that has the jaw tips' middle at xy and height z, and the two on one
+    level as far as a lean in the arm's plane can do that: with the wrist rolled a quarter turn it
+    cannot, and the moving tip is 7 mm up with the gripper at 0.6, 1 mm down at 0.3."""
+    tips = in_hand(q_gripper, roll)
+    along, out, _ = tips[1] - tips[0]
+    lean = -math.pi / 2 + along * out / (out**2 + LEVEL**2)
     c, s = math.cos(lean), math.sin(lean)
-    ma, mo = 0.5 * (moving + np.array(FIXED_TIP))
-    r = math.hypot(*xy) - (ma * c - mo * s)
-    psi = math.atan2(xy[1], xy[0])
+    ma, mo, mw = tips.mean(0)
+    ahead = math.sqrt(xy[0] ** 2 + xy[1] ** 2 - mw**2)  # the middle is mw to the right of the arm's plane
+    r = ahead - (ma * c - mo * s)
+    psi = math.atan2(xy[1], xy[0]) + math.atan2(mw, ahead)
     return np.array([r * math.cos(psi), r * math.sin(psi), z - (ma * s + mo * c), lean - HAND_LEAN])
 
 
@@ -413,6 +426,7 @@ class SweepGoal:
     q_closed: float
     t_down: float
     t_close: float
+    roll: float = 0.0  # rad, where the wrist roll is held
 
     def gripper_at(self, t: float) -> float:
         u = min(max((t - self.t_down) / self.t_close, 0.0), 1.0)
@@ -447,7 +461,7 @@ def observe_sweep(arm: Arm, space, gripper: Gripper, q, qd, current, goal: Sweep
     q = np.asarray(q, float)
     qa, qg = q[:4], q[4]
     x = arm.fk(qa)
-    tips = jaw_tips(arm, qa, qg)
+    tips = jaw_tips(arm, qa, qg, goal.roll)
     ref = goal.gripper_at(t)
     return np.concatenate([
         qa, qd[:4], np.asarray(current[:4], float) * 0.5, [qg, qd[4], current[4] * 0.5],
@@ -456,6 +470,7 @@ def observe_sweep(arm: Arm, space, gripper: Gripper, q, qd, current, goal: Sweep
         (goal.xy - tips[:, :2].mean(0)) / 0.05, (tips[:, 2] - goal.floor_z) / 0.02,
         [ref, (ref - qg) * 5, goal.force / 3.0, float(goal.closing(t))],
         prev_a,
+        [math.sin(goal.roll), 1 - math.cos(goal.roll)],  # last, and 0 at 0: see train.grow
     ]).astype(np.float32)
 
 

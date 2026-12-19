@@ -161,18 +161,36 @@ class Space:
         return self.turned(q_meas, torch.zeros(len(q_meas), 4, 4, device=q_meas.device), self.x_target - self.arm.fk(q_meas))[1]
 
 
-def jaw_tips(arm: Arm, q, qg):
+def in_hand(qg, roll):
+    """(n, 2, 3), as arm.in_hand."""
+    b, c, s, up = qg - ref.JAW_ZERO, torch.cos(roll), torch.sin(roll), ref.ROLL_AXIS
+    tips = ((torch.full_like(b, ref.FIXED_TIP[0]), torch.full_like(b, ref.FIXED_TIP[1])),
+            (ref.JAW_PIVOT[0] + ref.JAW_RADIUS * torch.cos(b), ref.JAW_PIVOT[1] + ref.JAW_RADIUS * torch.sin(b)))
+    return torch.stack([torch.stack([a, up + (o - up) * c, -(o - up) * s], 1) for a, o in tips], 1)
+
+
+def sweep_pose(xy, z, qg, roll):
+    """(n, 4), as arm.sweep_pose."""
+    tips = in_hand(qg, roll)
+    along, out, _ = (tips[:, 1] - tips[:, 0]).unbind(1)
+    lean = -math.pi / 2 + along * out / (out**2 + ref.LEVEL**2)
+    c, s = torch.cos(lean), torch.sin(lean)
+    ma, mo, mw = tips.mean(1).unbind(1)
+    ahead = torch.sqrt((xy**2).sum(1) - mw**2)
+    r = ahead - (ma * c - mo * s)
+    psi = torch.atan2(xy[:, 1], xy[:, 0]) + torch.atan2(mw, ahead)
+    return torch.stack([r * torch.cos(psi), r * torch.sin(psi), z - (ma * s + mo * c), lean - ref.HAND_LEAN], 1)
+
+
+def jaw_tips(arm: Arm, q, qg, roll=None):
     """(n, 2, 3), as arm.jaw_tips."""
     x = arm.fk(q)
     psi = arm.turn_sign * q[:, 0]
     c, s = torch.cos(x[:, 3] + ref.HAND_LEAN), torch.sin(x[:, 3] + ref.HAND_LEAN)
-    b = qg - ref.JAW_ZERO
-    tips = []
-    for a, o in ((torch.full_like(b, ref.FIXED_TIP[0]), torch.full_like(b, ref.FIXED_TIP[1])),
-                 (ref.JAW_PIVOT[0] + ref.JAW_RADIUS * torch.cos(b), ref.JAW_PIVOT[1] + ref.JAW_RADIUS * torch.sin(b))):
-        r, z = a * c - o * s, a * s + o * c
-        tips.append(torch.stack([x[:, 0] + r * torch.cos(psi), x[:, 1] + r * torch.sin(psi), x[:, 2] + z], 1))
-    return torch.stack(tips, 1)
+    a, o, w = in_hand(qg, torch.zeros_like(qg) if roll is None else roll).unbind(2)
+    c, s, cp, sp = c[:, None], s[:, None], torch.cos(psi)[:, None], torch.sin(psi)[:, None]
+    r, z = a * c - o * s, a * s + o * c
+    return torch.stack([x[:, :1] + r * cp + w * sp, x[:, 1:2] + r * sp - w * cp, x[:, 2:3] + z], 2)
 
 
 class SweepGoal:
@@ -180,7 +198,7 @@ class SweepGoal:
 
     def __init__(self, n, floor_z, device):
         z = lambda *s: torch.zeros(n, *s, device=device)  # noqa: E731
-        self.xy, self.force, self.q_open, self.q_closed, self.t_down, self.t_close = z(2), z(), z(), z(), z(), z()
+        self.xy, self.force, self.q_open, self.q_closed, self.t_down, self.t_close, self.roll = z(2), z(), z(), z(), z(), z(), z()
         self.floor_z = floor_z
 
     def gripper_at(self, t):
@@ -195,7 +213,7 @@ def observe_sweep(arm: Arm, space: Space, q, qd, current, goal: SweepGoal, t, pr
     """q, qd, current (n, 5): the ARM joints, then the gripper."""
     qa, qg = q[:, :4], q[:, 4:]
     x = arm.fk(qa)
-    tips = jaw_tips(arm, qa, q[:, 4])
+    tips = jaw_tips(arm, qa, q[:, 4], goal.roll)
     want = goal.gripper_at(t)[:, None]
     return torch.cat([
         qa, qd[:, :4], current[:, :4] * 0.5, qg, qd[:, 4:], current[:, 4:] * 0.5,
@@ -203,7 +221,7 @@ def observe_sweep(arm: Arm, space: Space, q, qd, current, goal: SweepGoal, t, pr
         space.target_obs(qa) * torch.tensor([10, 10, 10, 2.0], device=q.device), (space.g_target[:, None] - qg) * 10,
         (goal.xy - tips[:, :, :2].mean(1)) / 0.05, (tips[:, :, 2] - goal.floor_z) / 0.02,
         want, (want - qg) * 5, goal.force[:, None] / 3.0, goal.closing(t).float()[:, None],
-        prev_a,
+        prev_a, torch.sin(goal.roll)[:, None], 1 - torch.cos(goal.roll)[:, None],
     ], 1)
 
 

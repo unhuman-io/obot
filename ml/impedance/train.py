@@ -165,6 +165,18 @@ def add_ppo_args(ap, steps: float, horizon: int, epochs: int, minibatches: int):
                          "(with the old one, which had seen other numbers, the first updates ruined the policy)")
 
 
+def grow(old: dict, agent: Agent, at: int) -> dict:
+    """A policy from before the observation got longer: its new numbers come in at `at`, without
+    any weight yet, so that it does what it did."""
+    new = agent.state_dict()
+    for k, v in old.items():
+        more = new[k].shape[-1] - v.shape[-1] if v.ndim else 0
+        if more:
+            fill = torch.full((*v.shape[:-1], more), 0.4 if k.endswith("var") else 0.0, device=v.device)
+            old[k] = torch.cat([v[..., :at], fill, v[..., at:]], -1)
+    return old
+
+
 def ppo(env, agent: Agent, args, about: dict, device: str):
     """Trains agent on env and writes the best policy to args.out: policy.pt, policy.onnx, log.csv
     and `about` as <key>.txt files (space, task), which is all the other programs need."""
@@ -174,7 +186,7 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
         old = torch.load(args.init.expanduser() / "policy.pt", map_location=device)
         if args.fresh_critic:
             old = {k: v for k, v in old.items() if not k.startswith(("v.", "norm_v."))}
-        agent.load_state_dict(old, strict=not args.fresh_critic)
+        agent.load_state_dict(grow(old, agent, 42), strict=not args.fresh_critic)  # the wrist roll, at the end of observe_sweep's
     N, T, dev = env.n, args.horizon, device
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
     obs = env.reset()

@@ -27,6 +27,11 @@ def test_kinematics():
     assert np.allclose(b.jacobian(T(q)), [a.jacobian(x) for x in q], atol=1e-5)
     g = np.linspace(0, 1, N)
     assert np.allclose(batch.jaw_tips(b, T(q), T(g)), [arm.jaw_tips(a, x, y) for x, y in zip(q, g, strict=True)], atol=1e-5)
+    r = np.linspace(-1.5, 1.5, N)
+    assert np.allclose(batch.jaw_tips(b, T(q), T(g), T(r)), [arm.jaw_tips(a, *x) for x in zip(q, g, r, strict=True)], atol=1e-5)
+    at = np.random.default_rng(3).uniform(0.1, 0.2, (N, 2))
+    assert np.allclose(batch.sweep_pose(T(at), T(g) * 0 - 0.2, T(g), T(r)),
+                       [arm.sweep_pose(a, i, -0.2, j, k) for i, j, k in zip(at, g, r, strict=True)], atol=1e-5)
     x = a.fk(q) + np.random.default_rng(1).normal(0, 0.03, q.shape)  # some out of reach
     got, want = b.ik(T(x), T(q)).numpy(), np.array([a.ik(i, j) for i, j in zip(x, q, strict=True)])
     reach = np.array([a.ik_exact(i, j) is not None for i, j in zip(x, q, strict=True)])
@@ -51,9 +56,9 @@ def test_spaces_and_what_is_seen():
             g.reset(y)
         many.reset(torch.arange(N), T(q), T(g0))
         hist, many_hist = [arm.History() for _ in range(N)], batch.History(N, 5, 10, "cpu")
-        goals = [arm.SweepGoal(rng.uniform(-0.2, 0.2, 2), -0.2376, 0.7, 0.8, 0.0, 1.0, 1.5) for _ in range(N)]
+        goals = [arm.SweepGoal(rng.uniform(-0.2, 0.2, 2), -0.2376, 0.7, 0.8, 0.0, 1.0, 1.5, roll) for roll in np.linspace(-1.5, 1.5, N)]
         mg = batch.SweepGoal(N, -0.2376, "cpu")
-        for k in ("xy", "force", "q_open", "q_closed", "t_down", "t_close"):
+        for k in ("xy", "force", "q_open", "q_closed", "t_down", "t_close", "roll"):
             setattr(mg, k, T([getattr(g, k) for g in goals]))
         for i in range(45):
             act = rng.uniform(-1.2, 1.2, (N, 10))

@@ -6,7 +6,7 @@
 
 POLICY_DIR has policy.onnx, space.txt (joint or task) and task.txt (touch or sweep) from
 train.py. For a sweep the goal is the point on the floor the gripper closes around (x, y),
---press is for each jaw tip, the wrist roll has to be at 0 and the gripper at --open; the
+--press is for each jaw tip, the wrist roll has to be at --roll and the gripper at --open; the
 time is the sweep's own. For a touch the goal is the
 finger tips' (x, y, z, pitch) in arm.py's task frame: x forward, y left, z up from where the
 pan axis meets the shoulder lift axis's height (the floor is at about z = -0.238 on r1).
@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--press", type=float, default=0.0, help="N: press the floor at the goal this hard")
     ap.add_argument("--seconds", type=float, default=3.0)
     ap.add_argument("--open", type=float, default=0.8, help="sweep: the gripper at the start, rad")
+    ap.add_argument("--roll", type=float, default=0.0, help="sweep: where the wrist roll is held, rad")
     ap.add_argument("--close-time", type=float, default=1.5, help="sweep: s")
     ap.add_argument("--floor", type=float, default=-0.238, help="sweep: the floor's height in the task frame, m")
     ap.add_argument("--config", type=Path, default=armlib.CONFIG)
@@ -85,7 +86,7 @@ def main():
         ap.error("--goal takes X Y for a sweep, X Y Z PITCH for a touch")
     if sweep:
         goal = armlib.SweepGoal(xy=goal, floor_z=args.floor, force=args.press or 2.0, q_open=args.open, q_closed=armlib.SHUT,
-                                t_down=1.0, t_close=args.close_time)
+                                t_down=1.0, t_close=args.close_time, roll=args.roll)
         args.seconds = goal.t_down + goal.t_close + 0.4
     held = ["wrist_roll"] if sweep else armlib.HELD
 
@@ -104,10 +105,13 @@ def main():
     gripper = None
     if sweep:
         g = int(led[4])
-        if not args.dry_run and (abs(held_q[0]) > 0.1 or abs(float(s["q"][g]) - args.open) > 0.15):
-            sys.exit("a sweep starts with the wrist roll at 0 and the gripper at --open")
+        if not args.dry_run and (abs(held_q[0] - args.roll) > 0.1 or abs(float(s["q"][g]) - args.open) > 0.15):
+            sys.exit("a sweep starts with the wrist roll at --roll and the gripper at --open")
         gripper = armlib.Gripper(float(info.q_min[g]), float(info.q_max[g]))
         gripper.reset(float(s["q"][g]))
+    sees = sess.get_inputs()[0].shape[1]
+    if sweep and sees != armlib.with_history(armlib.SWEEP_OBS_DIM, 5, armlib.SWEEP_ACTION_DIM):
+        sys.exit(f"this policy takes {sees} numbers, arm.py gives others: it belongs to another version of arm.py")
     prev_a = np.zeros(armlib.SWEEP_ACTION_DIM if sweep else armlib.ACTION_DIM, np.float32)
 
     history = armlib.History()
@@ -132,7 +136,7 @@ def main():
                 if fast.max() > 1.0:
                     raise Stop(f"{info.joint_names[led[int(fast.argmax())]]} is at {fast.max():.1f} times its top speed")
                 # How far a joint is from its target says nothing here: a soft spring's target leads it.
-                tips = armlib.jaw_tips(arm, np.array(s["q"])[idx], float(s["q"][led[-1]])) if sweep else arm.fk(np.array(s["q"])[idx])[None, :3]
+                tips = armlib.jaw_tips(arm, np.array(s["q"])[idx], float(s["q"][led[-1]]), args.roll) if sweep else arm.fk(np.array(s["q"])[idx])[None, :3]
                 if tips[:, 2].min() < args.floor - BELOW:
                     raise Stop(f"the finger tips are {(args.floor - tips[:, 2].min()) * 1000:.0f} mm under the floor")
                 if np.linalg.norm(tips[:, :2].mean(0) - centre) > AWAY:

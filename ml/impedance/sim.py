@@ -460,12 +460,14 @@ class SweepEnv(TouchEnv):
     """Both jaw tips go down on the floor and slide along it, staying on it, while the gripper
     closes around a point: how a hand picks a thin thing up off a floor. The moving jaw swings
     on an arc, so the hand has to lean back by half a radian with the gripper open and come
-    upright and forward as it closes. Wrist roll stays at 0 (the jaws open in the arm's plane).
+    upright and forward as it closes. The wrist roll is held at some angle (arm.ROLL either way).
     Where the floor is and what the joints' zeros are it only knows roughly (DomainRandom)."""
 
     act_dim = armlib.SWEEP_ACTION_DIM
     obs_dim = armlib.with_history(armlib.SWEEP_OBS_DIM, 5, act_dim)
     HOLD_S = 0.4  # after closing
+    RADIUS = (0.155, 0.24)  # m, the goal from the pan axis
+    ROLL = armlib.ROLL  # rad either way; a test may set it to 0
     plate = -1  # PickEnv's
     TIP_SIZE = 0.02  # m: a floor contact farther than this from a jaw's tip is not the tip's
 
@@ -482,15 +484,19 @@ class SweepEnv(TouchEnv):
     def reset(self):
         m, d, r = self.model, self.data, self.rng
         self.draw()
-        pan, radius = r.uniform(-1.2, 0.4), r.uniform(0.17, 0.23)
+        pan, radius = r.uniform(-1.2, 0.4), r.uniform(*self.RADIUS)
+        roll = r.uniform(-self.ROLL, self.ROLL) * (r.random() > 0.15)
         psi = self.arm.turn_sign * pan
         self.goal = armlib.SweepGoal(xy=radius * np.array([np.cos(psi), np.sin(psi)]), floor_z=self.floor_z, force=r.uniform(*armlib.SWEEP_FORCE),
-                                     q_open=r.uniform(0.4, 1.0), q_closed=armlib.SHUT, t_down=1.0, t_close=r.uniform(*armlib.SWEEP_TIME))
+                                     # Less open the more it is rolled: no lean of the hand levels the tips then.
+                                     q_open=0.4 + r.uniform(0, 0.6) * (0.3 + 0.7 * np.cos(roll) ** 2), q_closed=armlib.SHUT, t_down=1.0,
+                                     t_close=r.uniform(*armlib.SWEEP_TIME), roll=roll)
         g = self.goal
         # Begins some centimetres above the goal, the hand down, the gripper open.
-        above = np.r_[(radius - 0.04) * np.array([np.cos(psi), np.sin(psi)]), self.floor_z + r.uniform(0.04, 0.09), -1.7]
-        q0 = self.arm.clamp_q(self.arm.ik(above, np.array([pan, 0.6, 0.4, 0.4]), iters=50) + r.normal(0, 0.05, 4))
-        d.qpos[self.qadr] = np.r_[q0, 0.0, g.q_open]
+        above = armlib.sweep_pose(self.arm, g.xy, self.floor_z + r.uniform(0.035, 0.085), g.q_open, roll)
+        near = np.arctan2(above[1], above[0]) / self.arm.turn_sign
+        q0 = self.arm.clamp_q(self.arm.ik(above, np.array([near, 0.6, 0.4, 0.4]), iters=50) + r.normal(0, 0.05, 4))
+        d.qpos[self.qadr] = np.r_[q0, roll, g.q_open]
         mujoco.mj_forward(m, d)
         self.servos.reset(self.believed_q(), d.time)
         self.space.reset(self.servos.meas_q[:4])
@@ -550,7 +556,7 @@ class SweepEnv(TouchEnv):
         for k in range(SUBSTEPS):
             if k % IMP_EVERY == 0:
                 c, h = self.space.command(s.meas_q[:4]), self.gripper
-                s.command(np.r_[c.q, 0.0, h.target], np.zeros(6), np.r_[c.kp, 0, h.kp], np.r_[c.kd, 0, h.kd], np.r_[c.tau, 0, 0],
+                s.command(np.r_[c.q, g.roll, h.target], np.zeros(6), np.r_[c.kp, 0, h.kp], np.r_[c.kd, 0, h.kd], np.r_[c.tau, 0, 0],
                           self.impedance)
             d.xfrc_applied[self.wrist, :3] = self.push if self.push_left > 0 else 0
             d.ctrl[:] = s.step(d.time, self.believed_q(), d.qvel[self.dadr])
@@ -564,7 +570,7 @@ class SweepEnv(TouchEnv):
         t = self.steps / armlib.POLICY_HZ
         tips = self.true_tips()
         q = self.believed_q()  # for the middle, as in the touch task
-        mid = float(np.linalg.norm(armlib.jaw_tips(self.arm, q[:4], q[5])[:, :2].mean(0) - g.xy))
+        mid = float(np.linalg.norm(armlib.jaw_tips(self.arm, q[:4], q[5], g.roll)[:, :2].mean(0) - g.xy))
         high = np.array([max(x[2] - self.floor_at(x) - 0.002, 0) for x in tips])
         off = abs(q[5] - g.gripper_at(t))
         on = f > 0.05
@@ -605,7 +611,7 @@ class PickEnv(SweepEnv):
     as the sweep's, so that it can go on from one."""
 
     THICK = 0.0032
-    ASIDE = 0.009  # m: the jaws' tips are this far left of the plane arm.jaw_tips has them in (wrist roll 0)
+    ASIDE = 0.009  # m: the jaws' tips are this far left, seen along the way they open, of where arm.jaw_tips has them
     ALONG, ACROSS = (0.012, 0.032), (0.012, 0.032)  # m, along the jaws' way and across
     TURN, OFF = 0.3, 0.004  # rad either way, m (standard deviation)
 
@@ -629,7 +635,8 @@ class PickEnv(SweepEnv):
         m.body_mass[self.plate_body] = mass
         m.body_inertia[self.plate_body] = mass / 12 * (np.sum(size**2) - size**2)
         mujoco.mj_setConst(m, mujoco.MjData(m))
-        side = np.arctan2(g.xy[1], g.xy[0])
+        x = armlib.sweep_pose(self.arm, g.xy, self.floor_z, 0.2, g.roll)
+        side = np.arctan2(x[1], x[0]) + g.roll  # the way the jaws open
         xy = g.xy + r.normal(0, self.OFF, 2) + self.ASIDE * np.array([-np.sin(side), np.cos(side)])
         a = (side + r.uniform(-self.TURN, self.TURN)) / 2
         d.qpos[self.plate_q:self.plate_q + 7] = [*(xy + self.origin[:2]), self.floor_at(xy) + self.origin[2] + self.THICK / 2 + 0.001,
@@ -646,7 +653,7 @@ class PickEnv(SweepEnv):
         for k in range(int((seconds + 0.3) / TIMESTEP)):
             if k % IMP_EVERY == 0:
                 q = arm.ik(x0 + np.array([0, 0, height * min(1, k * TIMESTEP / seconds), 0]), q)
-                s.command(np.r_[q, 0, armlib.GRIPPER_MIN], np.zeros(6), np.r_[kp, 0, armlib.KP_GRIPPER[1]], np.r_[armlib.damping(kp), 0, 0.2],
+                s.command(np.r_[q, self.goal.roll, armlib.GRIPPER_MIN], np.zeros(6), np.r_[kp, 0, armlib.KP_GRIPPER[1]], np.r_[armlib.damping(kp), 0, 0.2],
                           np.r_[arm.gravity(s.meas_q[:4]), 0, 0], self.impedance)
             d.ctrl[:] = s.step(d.time, self.believed_q(), d.qvel[self.dadr])
             mujoco.mj_step(m, d)

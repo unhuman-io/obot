@@ -60,6 +60,7 @@ def main() -> int:
     ap.add_argument("out", type=Path)
     ap.add_argument("--tries", type=int, default=5)
     ap.add_argument("--plates", action="store_true", help="only plates lie there, nothing higher")
+    ap.add_argument("--bins", type=Path, help="the Lego sorter's bins (JSON: the front edges in the wide picture): drop it in the nearest, instead of putting it back")
     ap.add_argument("--look", action="store_true")
     ap.add_argument("--host", default="r1")
     ap.add_argument("--there", default="~/impedance2", help="trial.py, the policy and the configuration on the robot")
@@ -71,7 +72,13 @@ def main() -> int:
     from detect_net import Detector
 
     o.out.mkdir(parents=True, exist_ok=True)
-    lens, net, arm, real_arm = find.Lens(real.camera()), Detector(o.net, "cpu"), aim.armlib.Arm.from_config(), real.Arm()
+    cam = real.camera()
+    bins = []
+    if o.bins:
+        import brick_test
+
+        bins = [brick_test.Bin(cam, np.array(b, float)) for b in json.loads(o.bins.read_text())]
+    lens, net, arm, real_arm = find.Lens(cam), Detector(o.net, "cpu"), aim.armlib.Arm.from_config(), real.Arm()
     log, enabled = [], False
     try:
         for n in range(1, o.tries + 1):
@@ -81,8 +88,19 @@ def main() -> int:
             if not good:
                 print("nothing lies right:", "; ".join(sorted({f[4] for f in found})))
                 break
-            p, goal, width, turn, _ = good[0]
-            print(f"{n}: {width * 1000:.0f} mm at {p.at.round(3).tolist()}, turned {np.degrees(turn):.0f} degrees, goal {goal.round(4).tolist()}", flush=True)
+            p, goal, width, roll, _ = good[0]
+            opening = 0.6 if abs(roll) < 0.6 else 0.5  # see sim.SweepEnv.reset
+            print(f"{n}: {width * 1000:.0f} mm at {p.at.round(3).tolist()}, wrist at {np.degrees(roll):.0f} degrees, goal {goal.round(4).tolist()}", flush=True)
+            into = ""
+            if bins:
+                q = arm.ik_exact(aim.armlib.sweep_pose(arm, goal, -0.2426, real_arm.gripper_for(width), roll), np.array([0, 0.8, 0.4, 0.4]))
+                try:
+                    way, k = aim.into_bin(real_arm, cam, bins, p.at, width, np.r_[q, roll, 0.0])
+                except SystemExit as e:
+                    print(f"   no way into a bin: {e}")
+                    break
+                print(f"   then into bin {k}")
+                into = f" --into '{json.dumps(way)}'"
             if o.look:
                 break
             frames = f"{o.there}/batch/{n}"
@@ -92,7 +110,7 @@ def main() -> int:
             camera = threading.Thread(target=robot, args=(o.host, f"cd {o.there} && {PY} frames.py batch/{n} 40", 60), daemon=True)
             camera.start()
             said = robot(o.host, f"cd {o.there} && {PY} record.py batch/{n}.npz 38 & cd {o.there} && {PY} trial.py policy --goal {goal[0]:.4f} "
-                                 f"{goal[1]:.4f} --press 2.5 --open 0.6 --close-time 2.5 --grasp", 60)
+                                 f"{goal[1]:.4f} --roll {roll:.3f} --press 2.5 --open {opening} --close-time 2.5 --grasp{into}", 60)
             print("   " + said.strip().replace("\n", "\n   "), flush=True)
             home = any(x.startswith("home") for x in said.splitlines())
             if home:  # folded: idle while pictures go back and forth
@@ -101,7 +119,7 @@ def main() -> int:
             camera.join(50)
             pictures(o.host, [o.out / f"{n}_after.jpg"])
             subprocess.run(["rsync", "-a", "-e", "ssh -q", f"{o.host}:{o.there.replace('~/', '')}/batch/", str(o.out / "robot")], check=False)
-            log.append(dict(n=n, at=p.at.tolist(), width=width, turn=turn, goal=goal.tolist(), home=home, said=said))
+            log.append(dict(n=n, at=p.at.tolist(), width=width, roll=roll, goal=goal.tolist(), home=home, said=said))
             (o.out / "log.json").write_text(json.dumps(log, indent=1))
             strip(o.out, n, cv2)
             if not home or "STOPPED" in said:
