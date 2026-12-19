@@ -10,27 +10,38 @@ if [[ -z $branch ]]; then
 fi
 echo "repo branch $branch"
 
+script_dir=$(cd ${BASH_SOURCE%/*} && pwd)
 cd rootfs
 sudo cp /usr/bin/qemu-aarch64-static usr/bin
+# the install-obot.sh of this checkout, not the one of main
+sudo cp ${script_dir}/install-obot.sh .
 sudo cp --remove-destination -L /etc/resolv.conf etc/
 sudo systemd-nspawn -D . -M tmpjetson --resolv-conf off --pipe /bin/bash << EOF
 set -eo pipefail
 apt update || true           # note some nvidia does not have a release file error
+apt remove -y blueman || true
 apt upgrade -y || true
 apt install -y curl || true  # note some blueman error
 cd /usr/src/linux-headers-${1}/kernel-4.9
-make scripts -j10   # fix scripts that were not compiled correctly
+make scripts -j`nproc`   # fix scripts that were not compiled correctly
 add-apt-repository universe
 add-apt-repository multiverse
 add-apt-repository restricted
-echo "deb http://packages.ros.org/ros/ubuntu bionic main" > /etc/apt/sources.list.d/ros-latest.list
-curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | sudo apt-key add -
 apt update || true
-apt install -y ros-melodic-ros-base || true # same errors as above
-curl https://raw.githubusercontent.com/unhuman-io/obot/main/install-obot.sh > install-obot.sh
-chmod +x install-obot.sh
-./install-obot.sh    # note won't really configure dkms build correct until system restart
-# obot system build
+# The usb_rt driver package reloads udev and the module, and runs depmod and dkms for the
+# running kernel. In here there is no udev and the running kernel is the one of the build
+# machine: stand-ins for the time of the install, then the module is built for the
+# image's kernel.
+printf '#!/bin/sh\n[ \$# -eq 0 ] && exec /sbin/depmod ${1} || exec /sbin/depmod "\$@"\n' > /usr/local/sbin/depmod
+printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/udevadm
+printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/modprobe
+chmod +x /usr/local/sbin/depmod /usr/local/sbin/udevadm /usr/local/sbin/modprobe
+/install-obot.sh
+rm /usr/local/sbin/depmod /usr/local/sbin/udevadm /usr/local/sbin/modprobe /install-obot.sh
+dkms install usb_rt/\$(dpkg-query -W usb_rt_driver | cut -f2) -k ${1}
+dkms status
+dpkg -s usb_rt_driver motor-realtime | grep -E "^(Package|Status|Version)"
+# obot source
 cd /usr/local/src
 sh -c 'curl https://storage.googleapis.com/git-repo-downloads/repo > repo'
 chmod a+rx repo
@@ -39,8 +50,6 @@ git config --global user.email "root@root.com"
 git config --global color.ui true
 ./repo init -b main -u https://github.com/unhuman-io/obot-manifest
 ./repo sync
-./obot/install_obot_build_deps.sh
-./obot/build_obot.sh
 EOF
 sudo rm usr/bin/qemu-aarch64-static
 sudo rm etc/resolv.conf

@@ -1,21 +1,26 @@
 #!/bin/bash
 set -eo pipefail
 
-version=r32.6.1
-release=6.1
+# Runs on ubuntu 22.04 (needs qemu-user-static), as the workflow make_jetson.yml does.
+
+# R32.7.6 is the last release of L4T 32, the last that has the Jetson Nano
+version=R32.7.6
+release=7.6
+toolchain=gcc-linaro-7.3.1-2018.05-x86_64_aarch64-linux-gnu
 
 pushd ${BASH_SOURCE%/*}/
 script_dir=`pwd`
 export branch=`git branch --show-current`
 popd
-build_dir=$HOME/jetson_nano
+build_dir=${build_dir:-$HOME/jetson_nano}
 l4t_dir=${build_dir}/Linux_for_Tegra
 
 sudo apt-get update 
-sudo apt-get install -y libncurses5-dev wget
+sudo apt-get install -y libncurses-dev wget zip
 sudo apt-get install -y build-essential bc 
 sudo apt-get install -y lbzip2
 sudo apt-get install -y qemu-user-static systemd-container
+sudo apt-get install -y libxml2-utils   # the disk image tool of nvidia
 
 # keep sudo alive
 while true; do
@@ -24,28 +29,23 @@ while true; do
   kill -0 "$$" 2>/dev/null || exit
 done &
 
-# Create build folder
-# manually download from here:
-# https://developer.nvidia.com/embedded/downloads
-# L4T sample filesystem https://developer.nvidia.com/embedded/L4T/r32_Release_v5.0/T210/Tegra_Linux_Sample-Root-Filesystem_R32.5.0_aarch64.tbz2
-# L4T Jetson driver package https://developer.nvidia.com/embedded/L4T/r32_Release_v5.0/T210/Tegra210_Linux_R32.5.0_aarch64.tbz2
-# L4T Sources Jetson https://developer.nvidia.com/embedded/L4T/r32_Release_v5.0/sources/T210/public_sources.tbz2
-# 
-# https://releases.linaro.org/components/toolchain/binaries/7.3-2018.05/aarch64-linux-gnu/gcc-linaro-7.3.1-2018.05-x86_64_aarch64-linux-gnu.tar.xz
-
+# Create build folder. The downloads are listed at
+# https://developer.nvidia.com/embedded/linux-tegra-r3276
 sudo rm -rf ${build_dir}
 mkdir ${build_dir}
 cd ${build_dir}
-wget https://developer.nvidia.com/embedded/L4T/r32_Release_v${release}/T210/Tegra_Linux_Sample-Root-Filesystem_${version}_aarch64.tbz2
-wget https://developer.nvidia.com/embedded/L4T/r32_Release_v${release}/T210/Tegra210_Linux_${version}_aarch64.tbz2
-wget https://developer.nvidia.com/embedded/L4T/r32_Release_v${release}/sources/T210/public_sources.tbz2
-wget https://releases.linaro.org/components/toolchain/binaries/7.3-2018.05/aarch64-linux-gnu/gcc-linaro-7.3.1-2018.05-x86_64_aarch64-linux-gnu.tar.xz
+nvidia=https://developer.download.nvidia.com/embedded/L4T/r32_Release_v${release}
+wget -nv ${nvidia}/T210/Tegra_Linux_Sample-Root-Filesystem_${version}_aarch64.tbz2
+wget -nv ${nvidia}/T210/Tegra210_Linux_${version}_aarch64.tbz2
+wget -nv ${nvidia}/sources/T210/public_sources.tbz2
+# the compiler that nvidia names for this kernel, linaro no longer has it for download
+wget -nv -O ${toolchain}.tar.xz https://developer.nvidia.com/embedded/dlc/l4t-gcc-7-3-1-toolchain-64-bit
 
 sudo tar xpf Tegra210_Linux_${version}_aarch64.tbz2 
 cd ${l4t_dir}/rootfs/ 
 sudo tar xpf ../../Tegra_Linux_Sample-Root-Filesystem_${version}_aarch64.tbz2 
 cd ${build_dir} 
-tar -xvf gcc-linaro-7.3.1-2018.05-x86_64_aarch64-linux-gnu.tar.xz
+tar -xf ${toolchain}.tar.xz
 sudo tar -xjf public_sources.tbz2
 tar -xjf Linux_for_Tegra/source/public/kernel_src.tbz2
 
@@ -53,13 +53,17 @@ cd kernel/kernel-4.9/
 ./scripts/rt-patch.sh apply-patches 
 #some sort of bug
 sed -i 's/YYLTYPE yylloc;//' scripts/dtc/dtc-lexer.lex.c_shipped
+#make v4.3: https://forums.developer.nvidia.com/t/failed-to-make-l4t-kernel-dts/116399/7
+sed -i 's/the-space :=/E =/' scripts/Kbuild.include 
+sed -i 's/the-space += /the-space = $E $E/' scripts/Kbuild.include
+
 
 # Compile kernel
 TEGRA_KERNEL_OUT=jetson_nano_kernel 
 mkdir $TEGRA_KERNEL_OUT 
-export CROSS_COMPILE=$HOME/jetson_nano/gcc-linaro-7.3.1-2018.05-x86_64_aarch64-linux-gnu/bin/aarch64-linux-gnu-
+export CROSS_COMPILE=${build_dir}/${toolchain}/bin/aarch64-linux-gnu-
 make ARCH=arm64 O=$TEGRA_KERNEL_OUT tegra_defconfig
-make ARCH=arm64 O=$TEGRA_KERNEL_OUT -j10
+make ARCH=arm64 O=$TEGRA_KERNEL_OUT -j`nproc`
 
 # Copy results
 sudo cp jetson_nano_kernel/arch/arm64/boot/Image ${l4t_dir}/kernel/Image 
