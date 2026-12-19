@@ -202,3 +202,16 @@ def test_gravity_holds_the_model_up():
         e.data.qpos[e.qadr] = np.r_[q, 0.0, rng.uniform(-0.2, 1)]
         mujoco.mj_forward(e.model, e.data)
         assert np.allclose(a.gravity(q), e.data.qfrc_bias[e.dadr[:4]], atol=0.005)
+
+
+def test_an_older_policy_goes_on_as_it_was():
+    torch = __import__("pytest").importorskip("torch")
+    import train
+
+    new, old = train.Agent(52, 10, 5), train.Agent(50, 10, 5)
+    old.see(torch.randn(100, 55) * 3)
+    new.load_state_dict(train.grow({k: v.clone() for k, v in old.state_dict().items()}, new, 42))
+    x = torch.randn(20, 57)
+    without = [i for i in range(57) if i not in (42, 43)]
+    for a, b in zip((new.dist(x)[0].mean, new.dist(x)[1]), (old.dist(x[:, without])[0].mean, old.dist(x[:, without])[1]), strict=True):
+        assert torch.allclose(a, b, atol=1e-5)

@@ -156,10 +156,13 @@ def add_ppo_args(ap, steps: float, horizon: int, epochs: int, minibatches: int):
     ap.add_argument("--gamma", type=float, default=0.98)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip", type=float, default=0.2)
+    ap.add_argument("--kl", type=float, default=0.0, help="keep each update's change of the policy near this (0.01), by the learning rate; "
+                    "0: the learning rate just falls. Going on from a policy without it ruined it")
     ap.add_argument("--ent", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--init", type=Path, help="folder of a policy to go on from")
+    ap.add_argument("--std", type=float, help="with --init: how far the actions are drawn from the policy's again (a finished one's 0.07 finds nothing new)")
     ap.add_argument("--fresh-critic", type=int, default=0, metavar="N",
                     help="with --init from another task or simulator: a new critic, and the policy held for the first N iterations "
                          "(with the old one, which had seen other numbers, the first updates ruined the policy)")
@@ -187,6 +190,8 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
         if args.fresh_critic:
             old = {k: v for k, v in old.items() if not k.startswith(("v.", "norm_v."))}
         agent.load_state_dict(grow(old, agent, 42), strict=not args.fresh_critic)  # the wrist roll, at the end of observe_sweep's
+    if args.std:
+        agent.log_std.data.fill_(float(np.log(args.std)))
     N, T, dev = env.n, args.horizon, device
     opt = torch.optim.Adam(agent.parameters(), lr=args.lr)
     obs = env.reset()
@@ -197,6 +202,7 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
     w = csv.writer(log)
     ep_ret, ret_hist, hist = torch.zeros(N, device=dev), [], {}
     recent = max(200, N)  # episodes the figures are averaged over
+    rate = args.lr
     step, t0, it, best, said = 0, time.time(), 0, -1e9, 0.0
     while step < args.steps:
         with torch.no_grad():
@@ -239,6 +245,12 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
                 vl = 0.5 * ((v - b_ret[j]) ** 2).mean()
                 if it < args.fresh_critic:
                     pl = 0.0 * pl
+                elif args.kl:
+                    with torch.no_grad():
+                        kl = float((ratio - 1 - (logp - b["logp"][j])).mean())
+                    rate = max(rate / 1.5, 1e-6) if kl > 2 * args.kl else min(rate * 1.5, args.lr) if kl < args.kl / 2 else rate
+                    for p in opt.param_groups:
+                        p["lr"] = min(rate, args.lr * max(0.1, 1 - step / args.steps))
                 loss = pl + 0.5 * vl - args.ent * d.entropy().sum(-1).mean()
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -248,12 +260,13 @@ def ppo(env, agent: Agent, args, about: dict, device: str):
                 nn.utils.clip_grad_norm_(agent.parameters(), 1.0)
                 opt.step()
         step += T * N
-        for p in opt.param_groups:
-            p["lr"] = args.lr * max(0.1, 1 - step / args.steps)
+        if not args.kl:
+            for p in opt.param_groups:
+                p["lr"] = args.lr * max(0.1, 1 - step / args.steps)
         it += 1
         if it % 5 == 0 and ret_hist:
             R = float(np.mean(ret_hist))
-            row = {"step": step, "return": R, **{k: float(np.mean(v)) for k, v in sorted(hist.items())}, "fps": step / (time.time() - t0)}
+            row = {"step": step, "return": R, **{k: float(np.mean(v)) for k, v in sorted(hist.items())}, "lr": opt.param_groups[0]["lr"], "std": float(agent.log_std.exp().mean()), "fps": step / (time.time() - t0)}
             if log.tell() == 0:
                 w.writerow(row)
             w.writerow([f"{x:.4g}" for x in row.values()])
