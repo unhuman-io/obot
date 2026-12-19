@@ -59,6 +59,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path)
     ap.add_argument("--tries", type=int, default=5)
+    ap.add_argument("--plates", action="store_true", help="only plates lie there, nothing higher")
     ap.add_argument("--look", action="store_true")
     ap.add_argument("--host", default="r1")
     ap.add_argument("--there", default="~/impedance2", help="trial.py, the policy and the configuration on the robot")
@@ -75,7 +76,7 @@ def main() -> int:
     try:
         for n in range(1, o.tries + 1):
             pictures(o.host, [o.out / f"{n}_P{k}.jpg" for k in range(4)])
-            found = aim.look(str(o.out / f"{n}_P*.jpg"), lens, net, arm, real_arm)
+            found = aim.look(str(o.out / f"{n}_P*.jpg"), lens, net, arm, real_arm, plates_only=o.plates)
             good = [f for f in found if f[1] is not None]
             if not good:
                 print("nothing lies right:", "; ".join(sorted({f[4] for f in found})))
